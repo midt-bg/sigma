@@ -153,3 +153,122 @@ test('listing topology survives identical republications, but never names, filen
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('quarantined mismatch and ambiguous records retain company entities only, never securities or person names', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sigma-quarantine-entities-'));
+  const raw = path.join(dir, 'raw');
+  const staging = path.join(dir, 'staging');
+  const folder = path.join(raw, '2025');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(raw, '.corpus-complete.json'), '{}');
+
+  const listedA = 'Иван Петров Тестов';
+  const listedB = 'Георги Николов Примеров';
+  const actual = 'Димитър Стоянов Другов';
+  const relative = 'Мария Иванова Роднинска';
+
+  const assetsXml = `<?xml version="1.0"?>
+<PublicPerson>
+  <Personal><Name>${actual}</Name><Work>Тест институция</Work><Position>Директор</Position></Personal>
+  <DeclarationData><Year>2025</Year><ControlHash>AAAA1111</ControlHash><DeclarationType>Annualy</DeclarationType></DeclarationData>
+  <Tables>
+    <Table Num="10" Declared="True" Description="Дялове в дружества с ограничена отговорност">
+      <Row><Cell Num="1">1</Cell><Cell Num="4" Description="Наименование на дружеството">„ТЕСТ ДЯЛ“ ЕООД</Cell><Cell Num="7" Description="Име: собствено, бащино, фамилно">${actual}</Cell></Row>
+      <Row><Cell Num="1">2</Cell><Cell Num="4">„ТЕСТ ДЯЛ“ ЕООД</Cell><Cell Num="7">${relative}</Cell></Row>
+      <Row><Cell Num="1">3</Cell><Cell Num="4">„ТЕСТ ВТОРИ“ ООД</Cell><Cell Num="7">${relative}</Cell></Row>
+    </Table>
+    <Table Num="11" Declared="True" Description="Ценни книги, поименни акции в акционерни дружества">
+      <Row><Cell Num="1">1</Cell><Cell Num="6" Description="Емитент">„ТЕСТ ЦЕННИ КНИЖА“ АД</Cell><Cell Num="7" Description="Име: собствено, бащино, фамилно">${actual}</Cell></Row>
+    </Table>
+  </Tables>
+</PublicPerson>`;
+
+  const interestsXml = `<?xml version="1.0"?>
+<PublicPersonDekl2>
+  <Personal><Name>${actual}</Name><Position>Член</Position></Personal>
+  <DeclarationData><DeclarationDate>10.04.2025</DeclarationDate><ControlHash>BBBB2222</ControlHash></DeclarationData>
+  <Tables>
+    <Table Num="15" Declared="True" Description="Към датата на избирането: Имам участие в следните търговски дружества">
+      <Row><Cell Num="1">1</Cell><Cell Num="2" Description="Дружество">ТЕСТ УЧАСТИЕ ООД</Cell><Cell Num="3">50%</Cell></Row>
+    </Table>
+    <Table Num="16" Declared="True" Description="Към датата на избирането: Съм управител или член на орган на управление или контрол на търговски дружества">
+      <Row><Cell Num="1">1</Cell><Cell Num="2" Description="Дружество">ТЕСТ УПРАВЛЕНИЕ ЕООД</Cell><Cell Num="3">управител</Cell></Row>
+    </Table>
+    <Table Num="17" Declared="True" Description="Към датата на избирането: Развивам дейност като едноличен търговец">
+      <Row><Cell Num="1">1</Cell><Cell Num="2" Description="Наименование на ЕТ">ЕТ ТЕСТ ЕДНОЛИЧЕН</Cell><Cell Num="3">търговия</Cell></Row>
+    </Table>
+    <Table Num="22" Declared="True" Description="Данни за свързани лица, към дейността на които">
+      <Row><Cell Num="1">1</Cell><Cell Num="2" Description="Трите имена на лицето">${relative}</Cell><Cell Num="3">търговия</Cell></Row>
+    </Table>
+  </Tables>
+</PublicPersonDekl2>`;
+
+  const namelessXml = `<?xml version="1.0"?>
+<PublicPerson>
+  <Personal><Name></Name></Personal>
+  <DeclarationData><Year>2025</Year><ControlHash>CCCC3333</ControlHash></DeclarationData>
+  <Tables>
+    <Table Num="10" Declared="True" Description="Дялове в дружества с ограничена отговорност">
+      <Row><Cell Num="1">1</Cell><Cell Num="4" Description="Наименование на дружеството">„ТЕСТ БЕЗИМЕНЕН“ ЕООД</Cell><Cell Num="7" Description="Име: собствено, бащино, фамилно">${actual}</Cell></Row>
+    </Table>
+  </Tables>
+</PublicPerson>`;
+
+  fs.writeFileSync(
+    path.join(folder, 'list.xml'),
+    `<root><MainCategory><Category Name="Годишни"><Institution Name="Тест институция">
+      <Person><Name>${listedA}</Name><Position><Name>Директор</Name>
+        <Declaration><xmlFile>mismatch-assets.xml</xmlFile></Declaration>
+        <Declaration><xmlFile>mismatch-interests.xml</xmlFile></Declaration>
+        <Declaration><xmlFile>ambiguous.xml</xmlFile></Declaration>
+        <Declaration><xmlFile>missing-declarant.xml</xmlFile></Declaration>
+      </Position></Person>
+      <Person><Name>${listedB}</Name><Position><Name>Директор</Name>
+        <Declaration><xmlFile>ambiguous.xml</xmlFile></Declaration>
+      </Position></Person>
+    </Institution></Category></MainCategory></root>`,
+  );
+  fs.writeFileSync(path.join(folder, 'mismatch-assets.xml'), assetsXml);
+  fs.writeFileSync(path.join(folder, 'mismatch-interests.xml'), interestsXml);
+  fs.writeFileSync(path.join(folder, 'ambiguous.xml'), assetsXml);
+  fs.writeFileSync(path.join(folder, 'missing-declarant.xml'), namelessXml);
+
+  try {
+    execFileSync(process.execPath, ['scripts/cacbg/extract.mjs'], {
+      env: { ...process.env, CACBG_RAW: raw, CACBG_STAGING: staging },
+      stdio: 'pipe',
+    });
+    const rawQuarantine = fs.readFileSync(path.join(staging, 'source-quarantine.jsonl'), 'utf8');
+    const records = rawQuarantine.trim().split('\n').filter(Boolean).map(JSON.parse);
+    assert.deepEqual(records, [
+      {
+        folder: '2025',
+        xmlFile: 'ambiguous.xml',
+        reason: 'ambiguous_listing',
+        entities: ['„ТЕСТ ДЯЛ“ ЕООД', '„ТЕСТ ВТОРИ“ ООД'],
+      },
+      {
+        folder: '2025',
+        xmlFile: 'mismatch-assets.xml',
+        reason: 'declarant_mismatch',
+        entities: ['„ТЕСТ ДЯЛ“ ЕООД', '„ТЕСТ ВТОРИ“ ООД'],
+      },
+      {
+        folder: '2025',
+        xmlFile: 'mismatch-interests.xml',
+        reason: 'declarant_mismatch',
+        entities: ['ТЕСТ УЧАСТИЕ ООД', 'ТЕСТ УПРАВЛЕНИЕ ЕООД', 'ЕТ ТЕСТ ЕДНОЛИЧЕН'],
+      },
+      {
+        folder: '2025',
+        xmlFile: 'missing-declarant.xml',
+        reason: 'missing_declarant',
+      },
+    ]);
+    for (const personName of [listedA, listedB, actual, relative])
+      assert.ok(!rawQuarantine.includes(personName), `must not leak person name: ${personName}`);
+    assert.ok(!rawQuarantine.includes('ТЕСТ ЦЕННИ КНИЖА'), 'must exclude securities');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -88,6 +88,10 @@ async function assertCorpusComplete(store) {
   );
 }
 
+// Company-bearing interest kinds whose names may already have been searched or fetched before a
+// declaration is re-quarantined during Pass-2 convergence (never third-party people or securities).
+const QUARANTINE_COMPANY_KINDS = new Set(['shares', 'participation', 'sole_trader', 'management']);
+
 /**
  * Decide over one folder's parse records (extract-parse.mjs) and write its six parts. This is where the
  * register and the identity rules meet the parsed documents (`identify`), where a document republished
@@ -141,7 +145,24 @@ export async function resolveFolder(records, { identify, seenHash, stats, out })
     // so its rate stays visible; everything else is quarantined for review.
     if (!['matched', 'registry_alias', 'name_variant'].includes(attribution)) {
       stats[attribution] = (stats[attribution] ?? 0) + 1;
-      quarantineOut.write(JSON.stringify({ folder, xmlFile: file, reason: attribution }) + '\n');
+      const entities =
+        attribution === 'declarant_mismatch' || attribution === 'ambiguous_listing'
+          ? [
+              ...new Set(
+                (d.interests ?? [])
+                  .filter((it) => QUARANTINE_COMPANY_KINDS.has(it.kind) && it.entity?.trim())
+                  .map((it) => it.entity.trim()),
+              ),
+            ]
+          : [];
+      quarantineOut.write(
+        JSON.stringify({
+          folder,
+          xmlFile: file,
+          reason: attribution,
+          ...(entities.length ? { entities } : {}),
+        }) + '\n',
+      );
       continue;
     }
     if (attribution === 'registry_alias') stats.registryAliases = (stats.registryAliases ?? 0) + 1;
@@ -374,7 +395,7 @@ export async function run({ store = corpusStore(RAW), yieldAfterFolders = Infini
   const fingerprint = checkpointFingerprint([
     digest(Buffer.from(JSON.stringify(stamp?.inventory ?? []))),
     identityRules ?? 'no-identity',
-    'schema-9',
+    'schema-10',
     registryDigest,
   ]);
   let head = { fingerprint, folders: [] };

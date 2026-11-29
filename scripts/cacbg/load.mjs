@@ -7,7 +7,7 @@ import { buildPersonRegistryLinks } from './person-registry-links.mjs';
 import { IDENTITY_RULES_VERSION, declaredCompanyResolver } from './registry-identity.mjs';
 import { recordBuild } from './build-proof.mjs';
 import { namesCompany } from './resolve-company.mjs';
-import { companyCandidates } from './extract-companies.mjs';
+import { companyCandidates, declaredEiks } from './extract-companies.mjs';
 // Phase 1 — productionized loader/resolver. Reads the extracted staging (holdings.jsonl / related.jsonl),
 // resolves each declared interest to a winning bidder's ЕИК via the ONE production normalizer, and
 // persists the свързани-лица domain (persons / declarations / declared_interests / interest_links /
@@ -398,14 +398,31 @@ const holdersOf = (h, did) =>
     : h.holderRelation === 'unknown'
       ? []
       : [h.person];
+const sourceQuarantine = readJsonl(path.join(STAGING, 'source-quarantine.jsonl'));
 const hasRegistryRequests = db
   .prepare("SELECT 1 FROM sqlite_master WHERE name='registry_requested_companies'")
   .get();
 if (hasRegistryRequests) {
-  db.exec('DELETE FROM registry_requested_companies');
+  db.exec('BEGIN; DELETE FROM registry_requested_companies;');
   const putRequest = db.prepare('INSERT OR IGNORE INTO registry_requested_companies VALUES(?,?,?)');
   for (const r of readJsonl(path.join(STAGING, 'registry-requests.jsonl')))
     putRequest.run(r.eik, r.declarationId, r.declaredName);
+  // Keep already-read declared EIKs from quarantined declarations in scope so deeds fetched before
+  // Pass-2 re-quarantine remain accounted for without requesting unread deeds.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='registry_deeds'").get()) {
+    const hasOkDeed = db.prepare("SELECT 1 FROM registry_deeds WHERE eik = ? AND outcome = 'ok'");
+    for (const q of sourceQuarantine) {
+      if (!Array.isArray(q.entities)) continue;
+      const declarationId = `quarantine:${q.folder}:${q.xmlFile}`;
+      for (const entity of q.entities) {
+        if (!entity) continue;
+        for (const eik of declaredEiks(entity)) {
+          if (eik.length === 9 && hasOkDeed.get(eik)) putRequest.run(eik, declarationId, entity);
+        }
+      }
+    }
+  }
+  db.exec('COMMIT;');
 }
 const sourceHoldings = readJsonl(path.join(STAGING, 'holdings.jsonl'));
 const hasRegistryNames = db
@@ -417,11 +434,10 @@ if (hasRegistryNames) {
   const putName = db.prepare(
     'INSERT OR IGNORE INTO registry_requested_names (name_key, declaration_id, declared_name) VALUES(?,?,?)',
   );
-  db.exec('BEGIN; DELETE FROM registry_requested_names;');
-  for (const h of sourceHoldings) {
-    if (!companyKinds.has(h.kind) || !h.entity) continue;
-    const candidates = companyCandidates(h.entity);
-    for (const candidate of candidates.length ? candidates : [h.entity]) {
+  const requestedNameKeys = (entity) => {
+    const candidates = companyCandidates(entity);
+    const keys = [];
+    for (const candidate of candidates.length ? candidates : [entity]) {
       const nameKey = companyNameStem(candidate);
       if (
         nameKey.length >= 2 &&
@@ -429,7 +445,32 @@ if (hasRegistryNames) {
         /[А-ЯA-Z]/u.test(nameKey) &&
         !placeholders.has(nameKey)
       )
-        putName.run(nameKey, `decl:${h.folder}:${h.xmlFile}`, h.entity);
+        keys.push(nameKey);
+    }
+    return keys;
+  };
+  db.exec('BEGIN; DELETE FROM registry_requested_names;');
+  for (const h of sourceHoldings) {
+    if (!companyKinds.has(h.kind) || !h.entity) continue;
+    const declarationId = `decl:${h.folder}:${h.xmlFile}`;
+    for (const nameKey of requestedNameKeys(h.entity))
+      putName.run(nameKey, declarationId, h.entity);
+  }
+  // Keep already-found company searches from quarantined declarations in scope so deeds fetched
+  // before Pass-2 re-quarantine remain accounted for without triggering new searches.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='registry_company_searches'").get()) {
+    const hasFoundSearch = db.prepare(
+      "SELECT 1 FROM registry_company_searches WHERE name_key = ? AND outcome = 'found'",
+    );
+    for (const q of sourceQuarantine) {
+      if (!Array.isArray(q.entities)) continue;
+      const declarationId = `quarantine:${q.folder}:${q.xmlFile}`;
+      for (const entity of q.entities) {
+        if (!entity) continue;
+        for (const nameKey of requestedNameKeys(entity)) {
+          if (hasFoundSearch.get(nameKey)) putName.run(nameKey, declarationId, entity);
+        }
+      }
     }
   }
   db.exec('COMMIT;');
