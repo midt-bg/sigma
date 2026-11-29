@@ -11,6 +11,7 @@ export const ACCEPTED_KEYS = [
   '2025/a.xml',
   '2025/.index.json',
   `checkpoints/${RUN}/head.json`,
+  `checkpoints/${RUN}/${FP}/head.json`,
   `checkpoints/${RUN}/${FP}/2025/filings.jsonl.gz`,
   `checkpoints/${RUN}/${FP}/2025y/source-groups.jsonl.gz`,
   `parse-cache/${FP}/2025/${INPUTS}.jsonl.gz`,

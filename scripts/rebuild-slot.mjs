@@ -5,7 +5,7 @@
 // read. The flip is a redeploy with the idle slot's id (docs/deploy.md).
 //
 //   SIGMA_D1_NAME/SIGMA_D1_ID           the idle slot, the only one written
-//   SIGMA_LIVE_D1_NAME/SIGMA_LIVE_D1_ID the live slot, read for the published-link gate
+//   SIGMA_LIVE_D1_NAME/SIGMA_LIVE_D1_ID the live slot, read for the published-link and registry gates
 //   SIGMA_REBUILD_RESUME=1              continue what an earlier run of the build left in the slot
 //   SIGMA_REBUILD_VERIFY=1              only verify what the slot already holds, and stamp it once it passes
 import { execFileSync, spawn } from 'node:child_process';
@@ -760,8 +760,12 @@ export function slotReader(
       () => {
         const got = answer(name, sql);
         // An answer that lacks what was asked is a read that failed, not a verdict on the slot.
-        if (complete && !complete(got.results ?? []))
-          throw new Error(`Incomplete answer from ${name}: ${JSON.stringify(got.results ?? null)}`);
+        if (
+          got.success === false ||
+          !Array.isArray(got.results) ||
+          (complete && !complete(got.results))
+        )
+          throw new Error(`Incomplete answer from ${name}`);
         return got;
       },
       {
@@ -774,7 +778,7 @@ export function slotReader(
     );
     beat();
     if (Number(meta?.rows_read ?? 0) >= HEAVY_ROWS) sleep(BREATHER_MS);
-    return results ?? [];
+    return results;
   };
 }
 
@@ -820,11 +824,9 @@ function refreshedSince(read, builtAt) {
 }
 
 /**
- * A slot is ready only with the register's baseline accepted: the catch-up pass after the declarations read
- * every company the candidate pass asked for, and the daily run reads the register's new entries from where the
- * build left off. With the baseline open the daily run skips those reads until it closes it, and the slot
- * may lack partidas the declarations' links were decided against. A verdict, never retried, and before the
- * slot gets its version.
+ * A slot is ready when the register has an accepted baseline and every requested company has a
+ * lookup. The daily run reads new entries from the accepted baseline. An open baseline can leave
+ * the slot without deeds the declarations' links need.
  *
  * A slot with no register at all needs no baseline: every registry table but the cursors counts nothing in
  * the ship's receipt — nothing was asked of the register and nothing read from it (a snapshot with no
@@ -844,19 +846,93 @@ function refuseOpenBaseline(name, read, counts) {
         'again without resume',
     );
   if (!counts.registry_requested_companies) return;
-  // Declaration requests are fixed by extraction. Ownership can discover further requests after
-  // catch-up; the native baseline already enforces lookups for the ownership requests it received.
-  // An explicit source absence has a deed row and is a completed lookup.
   const missing = read(
-    `SELECT COUNT(DISTINCT r.eik) AS n FROM registry_requested_companies r
-      WHERE length(r.eik) = 9 AND r.declaration_id NOT GLOB 'ownership:*'
-        AND NOT EXISTS (SELECT 1 FROM registry_deeds d WHERE d.eik = r.eik)`,
+    `SELECT COUNT(DISTINCT r.eik) AS n ${UNREAD_REGISTRY_REQUESTS}`,
     ([row]) => Number.isInteger(row?.n) && row.n >= 0,
   )[0].n;
   if (missing)
     throw new SlotVerdict(
-      `${name} holds ${missing} declaration-requested company EIK(s) with no registry lookup. ` +
+      `${name} holds ${missing} requested company EIK(s) with no registry lookup. ` +
         'The slot is not ready — build it again without resume',
+    );
+}
+
+// Both declaration and ownership requests need a lookup. An explicit source absence completes it.
+const UNREAD_REGISTRY_REQUESTS = `FROM registry_requested_companies r
+  WHERE length(r.eik) = 9 AND r.eik NOT GLOB '*[^0-9]*'
+    AND NOT EXISTS (SELECT 1 FROM registry_deeds d WHERE d.eik = r.eik)`;
+
+const REGISTRY_VERIFY_PAGE_SIZE = 500;
+
+function* registryPages(read, { select, table, key, condition, valid = () => true }) {
+  let cursor = null;
+  for (;;) {
+    const where = [condition, cursor === null ? null : `${key} > ${sqlLiteral(cursor)}`]
+      .filter(Boolean)
+      .join(' AND ');
+    const page = read(
+      `SELECT ${select} FROM ${table}${where ? ` WHERE ${where}` : ''}` +
+        ` ORDER BY ${key} LIMIT ${REGISTRY_VERIFY_PAGE_SIZE}`,
+      (rows) =>
+        rows.length <= REGISTRY_VERIFY_PAGE_SIZE &&
+        rows.every((row, i) => {
+          const previous = i === 0 ? cursor : rows[i - 1][key];
+          return (
+            typeof row?.[key] === 'string' &&
+            (previous === null || row[key] > previous) &&
+            valid(row)
+          );
+        }),
+    );
+    if (!page.length) return;
+    yield* page;
+    cursor = page.at(-1)[key];
+  }
+}
+
+function refuseRegistryRegression(name, read, liveRead) {
+  const [{ deeds, links }] = liveRead(
+    `SELECT
+       EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_deeds') AS deeds,
+       EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_registry_links') AS links`,
+    ([row]) => [0, 1].includes(row?.deeds) && [0, 1].includes(row?.links),
+  );
+  let absent = 0;
+  let unread = 0;
+  if (deeds) {
+    const pages = { table: 'registry_deeds', key: 'eik' };
+    const built = new Map();
+    for (const row of registryPages(read, {
+      ...pages,
+      select: 'eik, outcome',
+      valid: ({ outcome }) => outcome === 'ok' || outcome === 'absent',
+    }))
+      built.set(row.eik, row.outcome);
+    for (const { eik } of registryPages(liveRead, {
+      ...pages,
+      select: 'eik',
+      condition: "outcome = 'ok'",
+    })) {
+      if (built.get(eik) === 'absent') absent++;
+      else if (!built.has(eik)) unread++;
+    }
+  }
+  let missingIndents = 0;
+  if (links) {
+    const pages = {
+      table: 'person_registry_links',
+      key: 'registry_indent',
+      select: 'DISTINCT registry_indent',
+    };
+    const built = new Set();
+    for (const row of registryPages(read, pages)) built.add(row.registry_indent);
+    for (const row of registryPages(liveRead, pages))
+      if (!built.has(row.registry_indent)) missingIndents++;
+  }
+  if (absent || unread || missingIndents)
+    throw new SlotVerdict(
+      `${name} is missing ${absent + unread} live registry deed(s) (${absent} absent, ${unread} unread) ` +
+        `and ${missingIndents} live person-registry link indent(s).`,
     );
 }
 
@@ -881,14 +957,15 @@ function refuseNamelessPeople(name, read) {
 }
 
 /**
- * The verification, a stage of its own: it needs nothing but the slot, so it runs right after the ship and
- * again later on the same slot without building anything (`SIGMA_REBUILD_VERIFY=1`). The ship's receipt says
- * what the slot must hold and which rules built it; the slot is counted against it, the integrity gate runs,
- * and only then the slot gets its `data_version` — in one file with the verification's own receipt, so the
- * version exists exactly when a verification passed. The version and the commit are the build's, not those
- * of the code that verifies.
+ * Verification runs right after the ship and can run again without building anything
+ * (`SIGMA_REBUILD_VERIFY=1`). The slot is counted against its ship receipt, compared to the live registry,
+ * and checked for integrity before it gets its `data_version` in one file with the verification's receipt.
+ * The version and the commit come from the ship receipt.
  */
-export async function verifySlot(name, { read, apply, runId, check = assertIntegrity, now }) {
+export async function verifySlot(
+  name,
+  { read, liveRead, apply, runId, check = assertIntegrity, now },
+) {
   const shipped =
     read("SELECT 1 AS found FROM sqlite_master WHERE name='rebuild_state'").length &&
     read("SELECT run_id, detail FROM rebuild_state WHERE stage='ship'")[0];
@@ -919,6 +996,7 @@ export async function verifySlot(name, { read, apply, runId, check = assertInteg
     );
   refuseOpenBaseline(name, read, counts);
   refuseNamelessPeople(name, read);
+  refuseRegistryRegression(name, read, liveRead);
   let results;
   try {
     results = await check(read, { label: `rebuilt slot ${name}`, exit: false });
@@ -961,7 +1039,7 @@ export async function finishBuild(
   name,
   snapshotPath,
   work,
-  { apply, read = d1Json, verifyRead, runId, version, commit, check, now },
+  { apply, read = d1Json, verifyRead, liveRead, runId, version, commit, check, now },
 ) {
   apply('ship-start', SHIP_START_SQL);
   fillSlot(name, snapshotPath, work, {
@@ -979,7 +1057,7 @@ export async function finishBuild(
     },
   });
   stage('verify');
-  return verifySlot(name, { read: verifyRead, apply, runId, check, now });
+  return verifySlot(name, { read: verifyRead, liveRead, apply, runId, check, now });
 }
 
 /**
@@ -1029,7 +1107,7 @@ export async function runRebuild({ verify = false, resume = false }, ops) {
  *   work, today         the local work directory and the day the procurement import reads up to
  *   apply, read         a file into the slot, one read of it (`wranglerFileSender`, `d1Json`)
  *   verifyRead          the verification's reader (`slotReader`)
- *   liveSleep           pause between live link queries and retries
+ *   liveSleep           pause between live queries and retries
  *   wrangler, step, sqlite, emit   the CLI, a child step, the sqlite3 shell, `emit-refresh-group`
  *   version             the data version of the code that builds
  *   check, now          the integrity gate and the clock, for the ship's verification
@@ -1058,12 +1136,17 @@ export function slotOps({
   const jobDir = join(work, 'declarations');
   const snapshot = join(jobDir, 'backfill.sqlite');
   const receipt = (name, detail = null) => receiptSql(name, runId, now(), detail);
+  const liveRead = slotReader(live.name, {
+    answer: (name, sql) => d1Answer(name, sql, cli),
+    sleep: liveSleep,
+    beat: () => liveSleep(BREATHER_MS),
+  });
   return {
     // A verification on its own: the slot was shipped by an earlier run and nothing is built or written
     // but the stamp. The run's audit is this verification; what it publishes is the slot's version.
     verify: () => {
       stage('verify');
-      return verifySlot(target.name, { read: verifyRead, apply, runId, check, now });
+      return verifySlot(target.name, { read: verifyRead, liveRead, apply, runId, check, now });
     },
     // 0. The slot is the durable store of this rebuild. It is emptied and shaped once; from there on
     // every stage that writes it leaves its rows and its receipt there, so a stopped container resumes
@@ -1087,16 +1170,8 @@ export function slotOps({
 
     // 1. The procurement corpus, from the open data, into a fresh file with every migration.
     import: async () => {
-      const capture = slotReader(live.name, {
-        answer: (name, sql) => d1Answer(name, sql, cli),
-        sleep: liveSleep,
-      });
       const idsPath = join(work, 'ocds-legacy-contract-ids.json');
-      const legacyIds = readLegacyOcdsContractIds((sql) => {
-        const rows = capture(sql);
-        liveSleep(BREATHER_MS);
-        return rows;
-      });
+      const legacyIds = readLegacyOcdsContractIds(liveRead);
       writeFileSync(idsPath, JSON.stringify(legacyIds), { mode: 0o600 });
       await child('import', [
         'scripts/import.mjs',
@@ -1162,7 +1237,7 @@ export function slotOps({
       // register was read for the winners and the declarations name companies no winner list contains
       // (measured on the first full rebuild: 13,121 partidas against the live slot's 14,118, and 33
       // published links lost). The first half stops once the declarations have said which companies they
-      // mean; the register is read for those; the second half decides against the fuller register.
+      // mean; the register is read for those; the second half extracts and decides against the fuller register.
       const declarations = (...extra) =>
         child(
           'declarations',
@@ -1178,30 +1253,43 @@ export function slotOps({
           { SIGMA_REBUILD: '1', SIGMA_CHECKPOINT_RUN_ID: checkpointRun(done, runId, commit) },
         );
       await declarations('--until', 'candidates');
-      // The catch-up pass reads the requested companies and accepts the baseline for winners and
-      // requested together. Checkpoint searches in the slot. Keep the catch-up deeds in the snapshot
-      // so a resume still extracts against the same deeds and can reuse its extraction checkpoint.
-      await child('declarations', [
-        'scripts/tr/rebuild-registry.mjs',
-        '--db',
-        snapshot,
-        '--search-checkpoint-slot',
-        target.name,
-      ]);
-      // Newly read owner deeds can change ownership without requiring further lookups.
-      // Decisions and the shipped company labels must use the same completed register.
-      await shell(
-        'declarations',
-        snapshot,
-        [
-          ...PUBLIC_OWNERSHIP_SQL.map((sql) => `${sql};`),
-          ownershipStatements(readFileSync(resolve(root, 'scripts/refresh-slice.sql'), 'utf8')),
-          `UPDATE company_totals SET ownership_kind = b.ownership_kind
-             FROM bidders b WHERE company_totals.bidder_id = b.id
-             AND company_totals.ownership_kind IS NOT b.ownership_kind;`,
-        ].join('\n'),
-      );
-      await declarations('--from', 'decide');
+      // The catch-up reads the requested companies into the declaration snapshot and accepts the
+      // combined baseline. Search results survive a resume in the slot. Each extraction can reuse
+      // its checkpoint when its registry inputs agree with the earlier attempt.
+      const catchUp = async (...extra) => {
+        await child('declarations', [
+          'scripts/tr/rebuild-registry.mjs',
+          '--db',
+          snapshot,
+          '--search-checkpoint-slot',
+          target.name,
+          ...extra,
+        ]);
+        await shell(
+          'declarations',
+          snapshot,
+          [
+            ...PUBLIC_OWNERSHIP_SQL.map((sql) => `${sql};`),
+            ownershipStatements(readFileSync(resolve(root, 'scripts/refresh-slice.sql'), 'utf8')),
+            `UPDATE company_totals SET ownership_kind = b.ownership_kind
+               FROM bidders b WHERE company_totals.bidder_id = b.id
+               AND company_totals.ownership_kind IS NOT b.ownership_kind;`,
+          ].join('\n'),
+        );
+      };
+      await catchUp();
+      await declarations('--from', 'extract');
+
+      // Load can request an unread owner discovered in a newly read partida. Settle those requests
+      // and refresh the company labels before indexing or shipping the snapshot.
+      const local = new DatabaseSync(snapshot, { readOnly: true });
+      let unread;
+      try {
+        unread = local.prepare(`SELECT 1 ${UNREAD_REGISTRY_REQUESTS} LIMIT 1`).get();
+      } finally {
+        local.close();
+      }
+      if (unread) await catchUp('--extend-baseline');
 
       // 6. The people in the search index.
       stage('search');
@@ -1235,6 +1323,7 @@ export function slotOps({
         apply,
         read,
         verifyRead,
+        liveRead,
         runId,
         version: version(),
         commit,

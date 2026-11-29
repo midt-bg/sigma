@@ -142,7 +142,7 @@ test('an unknown environment is refused before anything is read', () => {
 });
 
 test('the code’s data version is the one in packages/db/data-version.json', () => {
-  assert.equal(codeDataVersion(), 8);
+  assert.equal(codeDataVersion(), 9);
 });
 
 test('the deploy checks the environment before the schema and names the web Worker even unset', async () => {

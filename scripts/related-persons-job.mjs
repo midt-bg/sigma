@@ -46,8 +46,8 @@ const setStage = (next) => {
   progress(stage, 0, undefined, true);
 };
 // A slot rebuild runs the job in two halves: `--until candidates` writes the companies the declarations
-// name, the register is read for them, and `--from decide` finishes against the fuller register. Both
-// halves share one work directory, so the second one keeps the snapshot and the extraction of the first.
+// name. Once the registry has read those deeds into the snapshot, `--from extract` reuses that snapshot
+// and runs identity resolution again against the fuller register.
 const ORDER = [
   'fetch',
   'snapshot',

@@ -7,7 +7,7 @@ const folder = /^20\d{2}[A-Za-z0-9_]{0,8}\/$/;
 // extract writes and the parse cache it keeps across runs; the shared accept/reject list is asserted
 // from both sides in the tests.
 const keyPattern =
-  /^(?:\.corpus-complete\.json|accepted\.json|fetch-events\/[0-9a-f-]{36}\/[1-9]\d*\.json|parse-cache\/[0-9a-f]{16}\/20\d{2}[A-Za-z0-9_]{0,8}\/[0-9a-f]{64}\.jsonl\.gz|checkpoints\/[0-9a-f-]{36}\/(?:head\.json|[0-9a-f]{16}\/20\d{2}[A-Za-z0-9_]{0,8}\/(?:holdings|related|filings|source-groups|registry-requests|source-quarantine)\.jsonl\.gz)|20\d{2}[A-Za-z0-9_]{0,8}\/(?:[A-Za-z0-9._-]+\.xml|\.index\.json))$/;
+  /^(?:\.corpus-complete\.json|accepted\.json|fetch-events\/[0-9a-f-]{36}\/[1-9]\d*\.json|parse-cache\/[0-9a-f]{16}\/20\d{2}[A-Za-z0-9_]{0,8}\/[0-9a-f]{64}\.jsonl\.gz|checkpoints\/[0-9a-f-]{36}\/(?:head\.json|[0-9a-f]{16}\/(?:head\.json|20\d{2}[A-Za-z0-9_]{0,8}\/(?:holdings|related|filings|source-groups|registry-requests|source-quarantine)\.jsonl\.gz))|20\d{2}[A-Za-z0-9_]{0,8}\/(?:[A-Za-z0-9._-]+\.xml|\.index\.json))$/;
 
 // A loopback entrypoint used only by the Container's private outbound handler.
 export class DeclarationCorpus extends WorkerEntrypoint<DeclarationEnv> {
