@@ -38,6 +38,7 @@ import {
   slotOps,
   slotReader,
   slotState,
+  SlotVerdict,
   sqlite,
   UNVERIFY_SQL,
   VERIFY_ATTEMPTS,
@@ -436,11 +437,13 @@ function builtSlot(t) {
   };
 }
 const passes = async () => [{ name: 'test', ok: true, skipped: false }];
+const noLiveRegistry = () => [{ deeds: 0, links: 0 }];
 const build = (s, extra = {}) =>
   finishBuild('sigma-test', s.snapshot, s.dir, {
     apply: s.apply,
     read: s.read,
     verifyRead: s.reader(),
+    liveRead: noLiveRegistry,
     runId: 'run-build',
     version: 7,
     commit: 'c0ffee1',
@@ -493,6 +496,7 @@ test('a verification D1 refuses past the bound leaves no stamp, and a verificati
   const sentBefore = s.sent.length;
   const result = await verifySlot('sigma-test', {
     read: s.reader(),
+    liveRead: noLiveRegistry,
     apply: s.apply,
     runId: 'run-verify',
     check: passes,
@@ -528,7 +532,13 @@ test('a real failure is not tried again and leaves no version', async (t) => {
   lost.slot.exec("DELETE FROM bidders WHERE id='bidder:test'");
   const readsBefore = lost.reads.count;
   await assert.rejects(
-    verifySlot('sigma-test', { read: lost.reader(), apply: lost.apply, runId: 'r', check: passes }),
+    verifySlot('sigma-test', {
+      read: lost.reader(),
+      liveRead: noLiveRegistry,
+      apply: lost.apply,
+      runId: 'r',
+      check: passes,
+    }),
     /Slot counts differ from the snapshot: bidders 0 ≠ 1/,
   );
   assert.equal(lost.retried.length, VERIFY_ATTEMPTS - 1, 'the count verdict was not retried');
@@ -541,6 +551,7 @@ test('a verdict on the slot is final, and a read that fails is not one', async (
   const verify = (extra = {}) =>
     verifySlot('sigma-test', {
       read: s.reader(),
+      liveRead: noLiveRegistry,
       apply: s.apply,
       runId: 'r',
       check: passes,
@@ -588,7 +599,13 @@ test('a slot refreshed after its ship is named as one, not as a defect of the bu
     INSERT INTO data_freshness (source, as_of, rows, refreshed_at)
       VALUES ('eop', '2026-11-20', 1, '2026-11-20 16:00:00');`);
   const verify = () =>
-    verifySlot('sigma-test', { read: s.reader(), apply: s.apply, runId: 'r', check: passes });
+    verifySlot('sigma-test', {
+      read: s.reader(),
+      liveRead: noLiveRegistry,
+      apply: s.apply,
+      runId: 'r',
+      check: passes,
+    });
   await assert.rejects(
     verify(),
     /bidders 2 ≠ 1, data_freshness 1 ≠ 0 — the slot was refreshed \(2026-11-20 16:00:00\)/,
@@ -601,7 +618,13 @@ test('a slot refreshed after its ship is named as one, not as a defect of the bu
 test('a verification on its own refuses a slot nothing finished shipping to', async (t) => {
   const s = builtSlot(t);
   const verify = () =>
-    verifySlot('sigma-test', { read: s.reader(), apply: s.apply, runId: 'r', check: passes });
+    verifySlot('sigma-test', {
+      read: s.reader(),
+      liveRead: noLiveRegistry,
+      apply: s.apply,
+      runId: 'r',
+      check: passes,
+    });
   await assert.rejects(verify(), /holds no finished ship: there is nothing to verify/);
   s.apply('state-prepare', receiptSql('prepare', 'run-build', '2026-11-26T00:00:00Z'));
   await assert.rejects(verify(), /holds no finished ship/);
@@ -978,6 +1001,7 @@ function slotRun(
     catchUp,
     check = passes,
     readLive = (sql) => s.slot.prepare(sql).all(),
+    afterSql = () => {},
   },
 ) {
   const ran = [];
@@ -1062,7 +1086,7 @@ function slotRun(
         db.close();
       }
     } else if (args[0] === 'scripts/tr/rebuild-registry.mjs')
-      await catchUp?.(arg('--db'), arg('--search-checkpoint-slot'), apply);
+      await catchUp?.(arg('--db'), arg('--search-checkpoint-slot'), apply, args);
     else if (args[0] === 'scripts/related-persons-job.mjs') {
       if (args.includes('--until')) {
         mkdirSync(arg('--work-dir'), { recursive: true });
@@ -1070,7 +1094,7 @@ function slotRun(
         source.prepare('VACUUM INTO ?').run(join(arg('--work-dir'), 'backfill.sqlite'));
         source.close();
       }
-      s.runDeclarations?.(arg('--work-dir'), args.includes('--until'));
+      s.runDeclarations?.(arg('--work-dir'), args.includes('--until'), args);
     }
   };
   const real = slotOps({
@@ -1086,7 +1110,10 @@ function slotRun(
     wrangler,
     liveSleep: (ms) => livePauses.push(ms),
     step,
-    sqlite: async (_label, file, sql) => exec(file, sql),
+    sqlite: async (label, file, sql) => {
+      exec(file, sql);
+      afterSql(label);
+    },
     emit: () => '',
     version: () => 7,
     check,
@@ -1607,6 +1634,301 @@ test('a registry-only person reaches the slot, and the person page finds them', 
   assert.deepEqual(uncounted(s), [], 'the receipt counts every table the slot serves');
 });
 
+test('ship verification rejects missing live deeds with counts for absent and unread deeds', async (t) => {
+  const s = builtSlot(t);
+  const live = new DatabaseSync(':memory:');
+  t.after(() => live.close());
+  live.exec(`CREATE TABLE interest_links (id TEXT);
+    CREATE TABLE interest_link_evidence (link_key TEXT);
+    CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY, outcome TEXT);
+    INSERT INTO registry_deeds VALUES ('999000101', 'ok'), ('999000102', 'ok'),
+      ('999000103', 'absent');`);
+  const source = new DatabaseSync(s.snapshot);
+  source.exec(`INSERT INTO registry_entry_state (id, seeded_through, baseline_status) VALUES (1, '2026-11-20', 'ready');
+    INSERT INTO registry_deeds (eik, outcome, fetched_at)
+      VALUES ('999000101', 'absent', '2026-11-20');`);
+  source.close();
+  const run = slotRun(s, { runId: 'r', readLive: (sql) => live.prepare(sql).all() });
+  await assert.rejects(runRebuild({}, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 2 live registry deed(s) (1 absent, 1 unread) and 0 live person-registry link indent(s).',
+  });
+  assert.deepEqual(s.stamp(), []);
+  assert.ok(run.liveCalls.every((command) => command === 'execute'));
+});
+
+test('standalone verification compares paged deeds and distinct link indents and accepts a superset', async (t) => {
+  const s = builtSlot(t);
+  const source = new DatabaseSync(s.snapshot);
+  source.exec(`INSERT INTO registry_entry_state (id, seeded_through, baseline_status) VALUES (1, '2026-11-20', 'ready');
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 502)
+    INSERT INTO registry_deeds (eik, outcome, fetched_at)
+      SELECT printf('999000%03d', n), 'ok', '2026-11-20' FROM ids;
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 502)
+    INSERT INTO persons (id, name) SELECT printf('person:fixture:%03d', n), 'Лице Тест' FROM ids;
+    INSERT INTO person_registry_links
+      SELECT id, printf('%064x', CAST(substr(id,-3) AS INTEGER)), 'fixture', '', '2026-11-20' FROM persons;`);
+  source.close();
+
+  const live = new DatabaseSync(':memory:');
+  t.after(() => live.close());
+  const pages = { deeds: [], links: [] };
+  const run = slotRun(s, {
+    runId: 'verify',
+    readLive: (sql) => {
+      const rows = live.prepare(sql).all();
+      if (sql.includes('ORDER BY eik')) pages.deeds.push(rows.length);
+      if (sql.includes('ORDER BY registry_indent')) pages.links.push(rows.length);
+      return rows;
+    },
+  });
+  await build(s, { liveRead: (sql) => live.prepare(sql).all() });
+  assert.equal(s.stamp().length, 1, 'a legacy live slot has no registry tables to compare');
+  s.apply('unverify', "DELETE FROM data_version; DELETE FROM rebuild_state WHERE stage='verify';");
+  live.exec(`CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY, outcome TEXT);
+    CREATE TABLE person_registry_links (registry_indent TEXT NOT NULL);
+    CREATE INDEX link_indent ON person_registry_links (registry_indent);
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 501)
+    INSERT INTO registry_deeds SELECT printf('999000%03d', n), 'ok' FROM ids;
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 501)
+    INSERT INTO person_registry_links SELECT printf('%064x', n) FROM ids;
+    INSERT INTO person_registry_links VALUES ('${'f'.repeat(64)}'), ('${'f'.repeat(64)}');`);
+  await assert.rejects(runRebuild({ verify: true }, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 1 live person-registry link indent(s).',
+  });
+  assert.deepEqual(s.stamp(), []);
+  assert.deepEqual(pages, { deeds: [500, 1, 0], links: [500, 2, 0] });
+  assert.deepEqual(
+    run.livePauses,
+    run.liveCalls.map(() => BREATHER_MS),
+  );
+
+  live.exec(`DELETE FROM person_registry_links WHERE registry_indent = '${'f'.repeat(64)}';`);
+  await runRebuild({ verify: true }, run.ops);
+  assert.equal(
+    s.stamp().length,
+    1,
+    'the built slot serves every live deed and indent plus its own',
+  );
+  assert.deepEqual(run.ran, ['verify', 'verify']);
+  assert.ok(run.liveCalls.every((command) => command === 'execute'));
+});
+
+test('a live registry query failure propagates as a failed read', async (t) => {
+  const s = builtSlot(t);
+  const live = new DatabaseSync(':memory:');
+  t.after(() => live.close());
+  live.exec('CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY);');
+  const readLive = (sql) => live.prepare(sql).all();
+  await build(s);
+  const run = slotRun(s, { runId: 'verify', readLive });
+  await assert.rejects(
+    runRebuild({ verify: true }, run.ops),
+    (error) => !(error instanceof SlotVerdict) && /no such column: outcome/.test(error.message),
+  );
+});
+
+test('the second extraction links the person from a name-search deed and the final catch-up settles ownership', async (t) => {
+  const s = builtSlot(t);
+  const winner = '999000101';
+  const discovered = '999000102';
+  const owner = '999000103';
+  const municipality = '999000104';
+  const indent = 'e'.repeat(64);
+  const name = 'Аврам Тестов Измисленов';
+  const company = 'ДОГОНВАНЕ ТЕСТ ООД';
+  const corporateOwner = 'СОБСТВЕНИК ТЕСТ ООД';
+  const municipalityName = 'Община Тестова';
+  const raw = join(s.dir, 'raw');
+  const staging = join(s.dir, 'staging');
+  mkdirSync(join(raw, '2025'), { recursive: true });
+  writeFileSync(join(raw, '.corpus-complete.json'), '{}');
+  writeFileSync(
+    join(raw, '2025/list.xml'),
+    `<root><MainCategory><Category Name="Годишни"><Institution Name="Ведомство Тест">
+    <Person><Name>${name}</Name><Position><Name>Директор</Name>
+    <Declaration><xmlFile>test.xml</xmlFile></Declaration></Position></Person>
+    </Institution></Category></MainCategory></root>`,
+  );
+  writeFileSync(
+    join(raw, '2025/test.xml'),
+    `<PublicPerson><Personal><Name>${name}</Name><Work>Ведомство Тест</Work></Personal>
+    <DeclarationData><Year>2025</Year><DeclarationType>Annualy</DeclarationType></DeclarationData>
+    <Tables><Table Num="10" Declared="True" Description="Дялове в дружества с ограничена отговорност">
+    <Row><Cell Num="4" Description="Наименование на дружеството">${company}</Cell>
+    <Cell Num="7" Description="Име собствено бащино фамилно">${name}</Cell></Row></Table></Tables>
+    </PublicPerson>`,
+  );
+  const source = new DatabaseSync(s.snapshot);
+  source.exec(`UPDATE bidders SET eik_normalized = '${winner}', eik_valid = 1;
+    INSERT INTO tenders (id, source_id, title, authority_id, procedure_type)
+      VALUES ('t:test', 't:test', 'Тест', 'auth:test', 'открита');
+    INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, contract_number, amount_eur)
+      VALUES ('c:test', 't:test', 'bidder:test', 100, 'EUR', '2024-01-01', '1', 100);`);
+  source.close();
+  const register = (db) => {
+    db.exec(`INSERT INTO registry_deeds (eik, name, outcome, fetched_at)
+        VALUES ('${winner}', 'ТЕСТ ГРУП ЕООД', 'ok', '2026-11-20');
+      INSERT INTO registry_identity_snapshots VALUES ('${winner}', 'test-hash', '2026-11-20');
+      INSERT INTO registry_company_history VALUES ('${winner}', '[]', 'test-hash', '2026-11-20');
+      INSERT INTO registry_roles (eik, sub_uic, field_ident, role, subject_kind, subject_id,
+        subject_name, entry_number, added_on)
+        VALUES ('${winner}', '0000', '00230', 'sole_owner', 'entity', '${discovered}', '${company}',
+          '1', '2020-01-01');
+      INSERT INTO registry_entry_state (id, seeded_through, baseline_status)
+        VALUES (1, '2026-11-20', 'building');`);
+    return [winner];
+  };
+  const subject = (Name, Indent, IndentType) => ({ Name, Indent, IndentType });
+  const field = (fieldIdent, element, value) => ({
+    fieldIdent,
+    element,
+    value,
+    operation: 'Add',
+    entryNumber: '20200101100000',
+    actionDate: '2020-01-01T10:00:00',
+    entryDate: '2020-01-01T10:00:00',
+  });
+  const deed = (uic, name, fields) => {
+    const body = {
+      uic,
+      name,
+      legalForm: 'OOD',
+      status: 'N',
+      subDeeds: [{ subUic: '0000', subUicType: 'MainCircumstances', status: 'A', fields }],
+    };
+    return { status: 'ok', deed: { deed: body, deedActualState: body } };
+  };
+  const calls = [];
+  const phases = [];
+  const catchUp = async (path, slotName, apply, args) => {
+    const extendBaseline = args.includes('--extend-baseline');
+    phases.push(extendBaseline ? 'final catch-up' : 'pass 2');
+    const db = new DatabaseSync(path);
+    try {
+      if (extendBaseline)
+        assert.equal(
+          db
+            .prepare('SELECT declaration_id FROM registry_requested_companies WHERE eik = ?')
+            .get(owner)?.declaration_id,
+          `ownership:${discovered}`,
+        );
+      else
+        assert.equal(
+          db.prepare('SELECT COUNT(*) AS n FROM registry_requested_companies').get().n,
+          0,
+        );
+      await importRegistry(
+        d1FromSqlite(db),
+        {
+          searchCompanyName: async (key) => {
+            assert.equal(key, 'ДОГОНВАНЕ ТЕСТ');
+            return { total: 1, pagesRead: 1, outcome: 'found', eiks: [discovered] };
+          },
+          deed: async (eik) => {
+            calls.push(eik);
+            if (eik === discovered)
+              return deed(eik, company, [
+                field('00070', 'Managers', {
+                  Manager: [{ RecordID: '1', Person: subject(name, indent, 'EGN') }],
+                }),
+                field('00190', 'Partners', {
+                  Partner: [
+                    { RecordID: '2', Subject: subject(municipalityName, municipality, 'UIC') },
+                    { RecordID: '3', Subject: subject(corporateOwner, owner, 'UIC') },
+                  ],
+                }),
+              ]);
+            assert.equal(eik, owner);
+            return deed(eik, corporateOwner, [
+              field('00230', 'SoleCapitalOwner', {
+                RecordID: '1',
+                Subject: subject(municipalityName, municipality, 'UIC'),
+              }),
+            ]);
+          },
+        },
+        {
+          runId: 'r',
+          extendBaseline,
+          searchPaceMs: 0,
+          onSearchBatch: slotFlusher(slotName, db, apply).searches,
+        },
+      );
+    } finally {
+      db.close();
+    }
+  };
+  let baseline;
+  const runDeclarations = (work, candidates, args) => {
+    phases.push(candidates ? 'candidates' : 'extract and load');
+    const baselinePath = join(work, 'person-before.json');
+    const output = execFileSync(
+      process.execPath,
+      [...args.filter((a) => a !== '--r2'), ...(candidates ? ['--from', 'snapshot'] : [])],
+      { env: { ...process.env, CACBG_RAW: raw, CACBG_STAGING: staging, CACBG_CORPUS_URL: '' } },
+    ).toString();
+    const filing = JSON.parse(readFileSync(join(staging, 'filings.jsonl'), 'utf8'));
+    if (candidates) {
+      baseline = readFileSync(baselinePath, 'utf8');
+      assert.deepEqual(filing.identityEvidence, []);
+    } else {
+      assert.deepEqual(args.slice(-2), ['--from', 'extract']);
+      assert.equal(readFileSync(baselinePath, 'utf8'), baseline);
+      assert.equal(filing.identityEvidence[0]?.registryIndent, indent);
+      assert.match(output, /declarations_parse_cache.*"restored":1,"parsed":0/);
+      assert.match(output, /declarations_job_complete/);
+    }
+  };
+  const run = slotRun(
+    { ...s, runDeclarations },
+    {
+      runId: 'r',
+      register,
+      catchUp,
+      afterSql: (label) => {
+        if (label === 'declarations') phases.push('public ownership');
+        if (label === 'search') phases.push('search');
+      },
+    },
+  );
+  await runRebuild({}, run.ops);
+  assert.deepEqual(phases, [
+    'candidates',
+    'pass 2',
+    'public ownership',
+    'extract and load',
+    'final catch-up',
+    'public ownership',
+    'search',
+  ]);
+  assert.deepEqual(calls, [discovered, owner]);
+  assert.equal(
+    s.slot.prepare('SELECT registry_indent FROM person_registry_links').get()?.registry_indent,
+    indent,
+  );
+  assert.equal(
+    s.slot.prepare('SELECT outcome FROM registry_deeds WHERE eik = ?').get(owner)?.outcome,
+    'ok',
+  );
+  assert.deepEqual(
+    s.slot
+      .prepare('SELECT eik FROM public_owned_eik ORDER BY eik')
+      .all()
+      .map((r) => r.eik),
+    [winner, discovered, owner],
+  );
+  for (const table of ['bidders', 'company_totals'])
+    assert.equal(
+      s.slot.prepare(`SELECT ownership_kind FROM ${table}`).get()?.ownership_kind,
+      'municipal',
+    );
+  assert.equal(s.stamp().length, 1);
+});
+
 test('a build stopped after any stage serves the same rows as one that never stopped', async (t) => {
   const whole = builtSlot(t);
   await runRebuild(
@@ -1976,7 +2298,7 @@ test('a slot whose register baseline was never accepted is refused, once, before
   assert.deepEqual(s.stamp(), []);
 });
 
-test('verification rejects a ready baseline that skipped an eligible declaration request', async (t) => {
+test('verification rejects a ready baseline that skipped eligible declaration and ownership requests', async (t) => {
   const s = builtSlot(t);
   const db = new DatabaseSync(s.snapshot);
   registerOnePerson(db);
@@ -1990,16 +2312,14 @@ test('verification rejects a ready baseline that skipped an eligible declaration
       ('000000022', 'decl:test', 'ПРОПУСНАТО ТЕСТ ООД'),
       ('000000022', 'decl:another', 'ПРОПУСНАТО ТЕСТ ООД');`);
   db.close();
-  await assert.rejects(
-    build(s),
-    /1 declaration-requested company EIK\(s\) with no registry lookup/,
-  );
+  await assert.rejects(build(s), /2 requested company EIK\(s\) with no registry lookup/);
   assert.deepEqual(s.stamp(), []);
   assert.deepEqual(s.receipts(), { ship: 'run-build' });
 
   const completed = new DatabaseSync(s.snapshot);
   completed.exec(
-    "INSERT INTO registry_deeds (eik, outcome, fetched_at) VALUES ('000000022', 'absent', '2026-11-20');",
+    `INSERT INTO registry_deeds (eik, outcome, fetched_at) VALUES
+      ('000000021', 'absent', '2026-11-20'), ('000000022', 'absent', '2026-11-20');`,
   );
   completed.close();
   await build(s);

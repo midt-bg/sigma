@@ -24,14 +24,16 @@ const FOLDER = /^20\d{2}[A-Za-z0-9_]{0,8}$/;
 
 export const checkpointFingerprint = (parts) =>
   createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 16);
-export const headKey = (runId) => `checkpoints/${runId}/head.json`;
+export const headKey = (runId, fingerprint) => `checkpoints/${runId}/${fingerprint}/head.json`;
 export const partKey = (runId, fingerprint, folder, stream) =>
   `checkpoints/${runId}/${fingerprint}/${folder}/${stream}.jsonl.gz`;
 export const partPath = (dir, folder, stream) => path.join(dir, `${folder}.${stream}.jsonl`);
 
 /** The accepted checkpoint for this run, or null when there is none for these inputs. */
 export async function readHead(store, runId, fingerprint) {
-  const body = await store.get(headKey(runId));
+  const body =
+    (await store.get(headKey(runId, fingerprint))) ??
+    (await store.get(`checkpoints/${runId}/head.json`));
   if (!body) return null;
   const head = JSON.parse(body.toString('utf8'));
   if (head.fingerprint !== fingerprint || !Array.isArray(head.folders)) return null;
@@ -49,7 +51,7 @@ export async function commitFolder(
     await store.put(partKey(runId, fingerprint, folder, stream), gzipSync(fs.readFileSync(file)));
   }
   const next = { fingerprint, folders: [...head.folders, folder], stats, processed };
-  await store.put(headKey(runId), Buffer.from(JSON.stringify(next)));
+  await store.put(headKey(runId, fingerprint), Buffer.from(JSON.stringify(next)));
   return next;
 }
 

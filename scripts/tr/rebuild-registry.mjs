@@ -24,8 +24,8 @@ const ATTEMPTS = 5;
  *
  * `complete: false` leaves the baseline open. A full rebuild needs that: the winners are known from the
  * contracts, but the companies the DECLARATIONS name are not — those appear only after the declarations
- * have been read, so a second call reads them and accepts the baseline for both sets at once. Accepting
- * after the first call would declare a register complete while a thousand partidas are still unread. */
+ * have been read, so a second call reads them and accepts the baseline for both sets at once.
+ * `extendBaseline` reopens the local baseline if the declaration load adds requests after that pass. */
 export async function importRegistry(
   d1,
   client,
@@ -37,12 +37,18 @@ export async function importRegistry(
     onSearchBatch,
     searchPaceMs,
     complete = true,
+    extendBaseline = false,
   } = {},
 ) {
   const startedAt = now().toISOString();
-  // The second call finds the baseline already open and continues it; only a foreign one is refused.
   const baseline = await prepareEntryBaseline(d1, registryDay(now()), runId, startedAt);
-  if (baseline !== 'building') throw new Error(`The registry is not empty (${baseline})`);
+  if (baseline === 'ready' && extendBaseline) {
+    await d1
+      .prepare("UPDATE registry_entry_state SET baseline_status = 'building' WHERE id = 1")
+      .run();
+  } else if (baseline !== 'building') {
+    throw new Error(`The registry is not empty (${baseline})`);
+  }
   let searched = 0;
   let pending = 0;
   const heartbeat = setInterval(() => progress('registry', searched, pending), 5000);
@@ -95,9 +101,12 @@ if (import.meta.main) {
       'search-checkpoint-slot': { type: 'string' },
       // Leave the baseline open for the catch-up pass that reads what the declarations named.
       'defer-baseline': { type: 'boolean' },
+      'extend-baseline': { type: 'boolean' },
     },
   });
   if (!values.db) throw new Error('--db required');
+  if (values['extend-baseline'] && (values.slot || values['defer-baseline']))
+    throw new Error('--extend-baseline requires a local catch-up with baseline completion');
   const db = new DatabaseSync(values.db);
   const slot = values.slot ?? values['search-checkpoint-slot'];
   const flush = slot ? (await import('../rebuild-slot.mjs')).slotFlusher(slot, db) : undefined;
@@ -110,6 +119,7 @@ if (import.meta.main) {
     onBatch: values.slot ? flush : undefined,
     onSearchBatch: flush?.searches,
     complete: !values['defer-baseline'],
+    extendBaseline: values['extend-baseline'],
   });
   db.close();
   console.log(JSON.stringify({ event: 'rebuild_registry_complete', read }));

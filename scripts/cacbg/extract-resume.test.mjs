@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { digest } from './corpus.mjs';
 import { STREAMS, headKey } from './extract-checkpoint.mjs';
 
@@ -75,6 +76,10 @@ const manifest = () => {
   return rest;
 };
 const clearStaging = () => fs.rmSync(staging, { recursive: true, force: true });
+const heads = (objects, runId = process.env.SIGMA_RUN_ID) =>
+  [...objects]
+    .filter(([key]) => key.startsWith(`checkpoints/${runId}/`) && key.endsWith('/head.json'))
+    .map(([, body]) => JSON.parse(body.toString('utf8')));
 
 test('an extract interrupted at any folder resumes into byte-identical output', async () => {
   const { store } = corpus();
@@ -91,7 +96,7 @@ test('an extract interrupted at any folder resumes into byte-identical output', 
     assert.equal(await run({ store: fresh.store, yieldAfterFolders: cut }), 75);
     // A yield leaves no completion marker and an accepted head naming exactly the read folders.
     assert.equal(fs.existsSync(path.join(staging, 'manifest.json')), false);
-    const head = JSON.parse(fresh.objects.get(headKey(process.env.SIGMA_RUN_ID)).toString('utf8'));
+    const [head] = heads(fresh.objects);
     assert.deepEqual(head.folders, FOLDERS.slice(0, cut));
 
     assert.equal(await run({ store: fresh.store }), 0);
@@ -137,9 +142,9 @@ test('a resumed slot rebuild reads on from the checkpoint of the run it continue
     'the folder the earlier run accepted is not read again',
   );
   assert.ok(reads.includes('2025/list.xml'));
-  const head = JSON.parse(shared.objects.get(headKey(earlier)).toString('utf8'));
+  const [head] = heads(shared.objects, earlier);
   assert.deepEqual(head.folders, FOLDERS, 'it reads on under the run it continues');
-  assert.equal(shared.objects.get(headKey(resumed)), undefined);
+  assert.deepEqual(heads(shared.objects, resumed), []);
 });
 
 test('an adopted checkpoint that lost a part is no checkpoint: the resume reads from the start', async () => {
@@ -179,17 +184,65 @@ test('an adopted checkpoint that lost a part is no checkpoint: the resume reads 
     reads.some((key) => key.startsWith('parse-cache/') && key.includes('/2024/')),
     'the first folder is decided again, from its parse records',
   );
-  const head = JSON.parse(shared.objects.get(headKey(resumed)).toString('utf8'));
+  const [head] = heads(shared.objects, resumed);
   assert.deepEqual(head.folders, FOLDERS, 'it reads under its own run');
 });
 
-test('a checkpoint from other inputs is ignored, and a missing part refuses the whole head', async () => {
+test('changed registry facts get a separate checkpoint and reuse the warm parse cache', async () => {
+  clearStaging();
+  const registry = path.join(dir, 'registry.sqlite');
+  const db = new DatabaseSync(registry);
+  const { store, objects } = corpus();
+  const runId = '00000000-0000-4000-8000-0000000000e1';
+  process.env.CACBG_REGISTRY_DB = registry;
+  process.env.SIGMA_RUN_ID = runId;
+  try {
+    db.exec(
+      `CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY, name TEXT, legal_form TEXT, outcome TEXT)`,
+    );
+    assert.equal(await run({ store }), 0);
+    const [before] = heads(objects);
+    const firstKey = headKey(runId, before.fingerprint);
+    const firstBody = objects.get(firstKey);
+    db.exec("INSERT INTO registry_deeds VALUES ('999000101', 'ДОГОНВАНЕ ТЕСТ ООД', 'OOD', 'ok')");
+
+    const get = store.get;
+    const reads = [];
+    store.get = async (key) => {
+      reads.push(key);
+      return get(key);
+    };
+    assert.equal(await run({ store }), 0);
+    assert.equal(heads(objects).length, 2);
+    assert.equal(objects.get(firstKey), firstBody);
+    assert.ok(!reads.includes(firstKey), 'the new fingerprint cannot restore the first pass');
+    assert.equal(reads.filter((key) => key.startsWith('parse-cache/')).length, FOLDERS.length);
+    assert.ok(!reads.some((key) => key.endsWith('.xml')), 'cached parses supply every XML record');
+  } finally {
+    db.close();
+    delete process.env.CACBG_REGISTRY_DB;
+    delete process.env.SIGMA_RUN_ID;
+  }
+});
+
+test('a legacy head is fingerprint checked, and a missing part refuses the whole head', async () => {
   clearStaging();
   const first = corpus();
   process.env.SIGMA_RUN_ID = '00000000-0000-4000-8000-0000000000ff';
   assert.equal(await run({ store: first.store, yieldAfterFolders: 1 }), 75);
-  const head = headKey(process.env.SIGMA_RUN_ID);
-  const accepted = first.objects.get(head);
+  const [old] = heads(first.objects);
+  const legacyKey = `checkpoints/${process.env.SIGMA_RUN_ID}/head.json`;
+  const key = headKey(process.env.SIGMA_RUN_ID, old.fingerprint);
+  const accepted = first.objects.get(key);
+  first.objects.delete(key);
+  first.objects.set(legacyKey, accepted);
+  assert.equal(await run({ store: first.store }), 0, 'the older head is still readable');
+  assert.deepEqual(
+    heads(first.objects).find(
+      (head) => head.fingerprint === old.fingerprint && head.folders.length === 3,
+    )?.folders,
+    FOLDERS,
+  );
 
   // Same run id, a corpus whose inventory changed: the head no longer describes these inputs.
   clearStaging();
@@ -207,7 +260,7 @@ test('a checkpoint from other inputs is ignored, and a missing part refuses the 
   // Now the same changed corpus, but carrying the head of the previous inputs: it must be ignored.
   clearStaging();
   process.env.SIGMA_RUN_ID = '00000000-0000-4000-8000-0000000000ff';
-  other.objects.set(head, accepted);
+  other.objects.set(legacyKey, accepted);
   assert.equal(await run({ store: other.store }), 0);
   assert.deepEqual(outputs(), changedGolden);
 

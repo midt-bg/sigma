@@ -29,11 +29,12 @@ export async function* corpusFiles(store, folder, files, width = 16) {
   }
 }
 
-// The checkpoint namespace of a resumable extract: one head per run, one part per folder and stream.
+// The checkpoint namespace of a resumable extract: one head per input fingerprint, one part per
+// folder and stream. A head directly under the run is supported for resuming older checkpoints.
 // Kept in step with `keyPattern` in apps/etl/src/declaration-corpus.ts — the shared list is asserted
 // from both sides in corpus.test.mjs and declaration-corpus.test.ts.
 export const CHECKPOINT_KEY =
-  /^checkpoints\/[0-9a-f-]{36}\/(?:head\.json|[0-9a-f]{16}\/20\d{2}[A-Za-z0-9_]{0,8}\/(?:holdings|related|filings|source-groups|registry-requests|source-quarantine)\.jsonl\.gz)$/;
+  /^checkpoints\/[0-9a-f-]{36}\/(?:head\.json|[0-9a-f]{16}\/(?:head\.json|20\d{2}[A-Za-z0-9_]{0,8}\/(?:holdings|related|filings|source-groups|registry-requests|source-quarantine)\.jsonl\.gz))$/;
 
 // The parse cache (parse-cache.mjs): one entry per parser version, folder and inputs, outside any run.
 export const PARSE_CACHE_KEY =
