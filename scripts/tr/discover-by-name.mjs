@@ -1,4 +1,5 @@
-// Local discovery of partidas by name, for people the register already identifies: every name a person
+// Local/dev diagnostic tool. Writes only to the local SQLite file passed as --db and optional --out file.
+// Discovers partidas by name for people the register already identifies: every name a person
 // filed declarations under, and the register's own spelling, is searched; the hits are kept in the work
 // database and the partidas not read yet are listed for tr/refresh-identity.mjs. Roles are attributed
 // later by the person's identifier alone, never by the name that found the partida.

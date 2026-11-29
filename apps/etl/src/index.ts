@@ -928,13 +928,10 @@ export class RegistryWorkflow extends WorkflowEntrypoint<Env, RegistryParams> {
   }
 }
 
-/** The cron that may start the declarations run: every day at 03:00 UTC. `declarationsDue` decides —
- * always on Sundays, on other days only to make up for a failed or stale run. `scheduled` compares this
- * string to the one the platform sends — all but the minute, which a non-production render shifts
- * (SIGMA_ETL_CRON_MINUTE) so that two environments do not hit the sources in the same minute. */
+/** The daily declarations tick. Sundays always run. Other days can make up a failed or stale run
+ * or process a newly read requested deed. The non-production render can shift the minute
+ * (SIGMA_ETL_CRON_MINUTE), so `scheduled` compares the rest of the expression. */
 export const DECLARATIONS_CRON = '0 3 * * *';
-/** The declarations run on Sundays. On any other day the same tick starts one only to make up for a run
- *  that failed or never finished: a problem costs a day, not the week until the next Sunday. */
 const DECLARATIONS_MAX_AGE_MS = 7 * 24 * 3_600_000;
 export function declarationsDue(
   last: { state: string; startedAt: number; finishedAt?: string } | undefined | 'unknown',
@@ -945,6 +942,32 @@ export function declarationsDue(
   if (last === 'unknown') return false;
   if (!last) return true;
   return last.state === 'failed' || now.getTime() - last.startedAt > DECLARATIONS_MAX_AGE_MS;
+}
+
+async function hasNewRequestedDeeds(db: D1Database, finishedAt: string): Promise<boolean> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT EXISTS (
+          SELECT 1 FROM registry_deeds d
+          WHERE d.fetched_at > ?1 AND (
+            EXISTS (SELECT 1 FROM registry_requested_companies rc WHERE rc.eik = d.eik)
+            OR EXISTS (
+              SELECT 1 FROM registry_company_hits h
+              JOIN registry_requested_names rn ON rn.name_key = h.name_key
+              WHERE h.eik = d.eik
+            )
+          )
+        ) AS due`,
+      )
+      .bind(finishedAt)
+      .first<{ due: number }>();
+    return result?.due === 1;
+  } catch (error) {
+    // Older databases can still use the weekly and make-up schedule before the migrations land.
+    if (/no such table:/.test(String(error))) return false;
+    throw error;
+  }
 }
 
 /** How long an operator-started run may be waited on before the workflow gives up with its OWN error.
@@ -1113,15 +1136,16 @@ export default {
           'registry',
           () => env.REGISTRY!.create({ params: { startDelayMs: REGISTRY_START_DELAY_MS } }),
         ]);
-    } else if (
-      env.DECLARATIONS_ENABLED === 'true' &&
-      env.DECLARATIONS &&
-      declarationsDue(
-        stateKnown ? live : 'unknown',
-        new Date(controller?.scheduledTime ?? Date.now()),
+    } else if (env.DECLARATIONS_ENABLED === 'true' && env.DECLARATIONS) {
+      const now = new Date(controller?.scheduledTime ?? Date.now());
+      if (
+        declarationsDue(stateKnown ? live : 'unknown', now) ||
+        (live?.state === 'complete' &&
+          live.finishedAt &&
+          (await hasNewRequestedDeeds(env.DB, live.finishedAt)))
       )
-    )
-      jobs.push(['declarations', () => env.DECLARATIONS!.getByName('declarations').startRun()]);
+        jobs.push(['declarations', () => env.DECLARATIONS!.getByName('declarations').startRun()]);
+    }
     // The operator's hold (scripts/scheduled-pause.mjs) is asked only when there is something to hold, and
     // before anything starts. It has an expiry, so a forgotten hold ends by itself.
     if (jobs.length) {

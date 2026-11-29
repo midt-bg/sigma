@@ -38,6 +38,7 @@ function buildAndAudit({
   history = [],
   extraSql = '',
   inventory = [],
+  rebuild = false,
 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cacbg-audit-'));
   dirs.push(dir);
@@ -86,7 +87,12 @@ function buildAndAudit({
       ['--import', path.join(HERE, 'register-ts.mjs'), path.join(HERE, 'audit.mjs')],
       {
         cwd: ROOT,
-        env: { ...process.env, CACBG_DB: DB, CACBG_STAGING: staging },
+        env: {
+          ...process.env,
+          CACBG_DB: DB,
+          CACBG_STAGING: staging,
+          SIGMA_REBUILD: rebuild ? '1' : '',
+        },
         encoding: 'utf8',
         stdio: 'pipe',
       },
@@ -105,6 +111,124 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 // Two real winners fold to the same name key but carry distinct valid ЕИК → the "colliding name" case.
 const COLLIDING_BIDDERS = [`'b1','„ОБЩ" ЕООД','100000001',1`, `'b2','ОБЩ ЕООД','200000002',1`];
 const KEY = K('„ОБЩ" ЕООД'); // == K('ОБЩ ЕООД') — the shared key both winners map to
+
+const registryMigrations = ['0013_registry.sql', '0017_registry_identity_observations.sql']
+  .map((file) => fs.readFileSync(path.join(ROOT, 'packages/db/migrations', file), 'utf8'))
+  .join('\n');
+const companySearchMigration = fs.readFileSync(
+  path.join(ROOT, 'packages/db/migrations/0032_registry_company_name_search.sql'),
+  'utf8',
+);
+
+const scopeFixture = `
+  ${registryMigrations}
+  ${companySearchMigration}
+  CREATE TABLE contracts (bidder_id TEXT);
+  INSERT INTO contracts VALUES ('winner'), ('invalid');
+  INSERT INTO registry_requested_names VALUES
+    ('ТЕСТ ТЪРСЕНЕ','fixture-1','ТЕСТ ТЪРСЕНЕ ЕООД'),
+    ('ТЕСТ ТЪРСЕНЕ','fixture-2','ТЕСТ ТЪРСЕНЕ ЕООД'),
+    ('ТЕСТ БЕЗ РЕЗУЛТАТ','fixture-1','ТЕСТ БЕЗ РЕЗУЛТАТ ЕООД'),
+    ('ТЕСТ БЕЗ РЕЗУЛТАТ','fixture-2','ТЕСТ БЕЗ РЕЗУЛТАТ ЕООД'),
+    ('ТЕСТ ПОПАДЕНИЕ','fixture-1','ТЕСТ ПОПАДЕНИЕ ЕООД');
+  INSERT INTO registry_company_searches VALUES
+    ('ТЕСТ БЕЗ РЕЗУЛТАТ','2026-11-01',0,1,'empty'),
+    ('ТЕСТ ПОПАДЕНИЕ','2026-11-01',1,1,'found'),
+    ('ТЕСТ СТАРО ИМЕ','2026-11-01',2,1,'incomplete');
+  INSERT INTO registry_requested_companies VALUES ('999000102','fixture-1','ТЕСТ ПО ЕИК ЕООД');
+  INSERT INTO registry_company_hits VALUES
+    ('ТЕСТ ПОПАДЕНИЕ','999000103'),
+    ('ТЕСТ СТАРО ИМЕ','999000104');
+  INSERT INTO registry_deeds (eik,outcome,fetched_at) VALUES
+    ('999000101','ok','2026-11-01'),
+    ('999000102','ok','2026-11-01'),
+    ('999000103','ok','2026-11-01'),
+    ('999000104','ok','2026-11-01'),
+    ('999000105','ok','2026-11-01'),
+    ('999000106','ok','2026-11-01'),
+    ('999000107','absent','2026-11-01');
+`;
+
+function auditRegistryScope({ rebuild = false, changes = '' } = {}) {
+  const result = buildAndAudit({
+    bidders: [
+      "'winner','ТЕСТ ИЗПЪЛНИТЕЛ ЕООД','999000101',1",
+      "'contractless','ТЕСТ БЕЗ ДОГОВОР ЕООД','999000105',1",
+      "'invalid','ТЕСТ НЕВАЛИДЕН ЕИК ЕООД','999000106',0",
+    ],
+    links: [],
+    extraSql: scopeFixture + changes,
+    rebuild,
+  });
+  const event = result.out
+    .split('\n')
+    .find((line) => line.startsWith('{"event":"declarations_registry_scope",'));
+  assert.ok(event, result.out);
+  return { ...result, registryScope: JSON.parse(event).registryScope };
+}
+
+test('audit omits registry scope for databases without migration 0032', () => {
+  const result = buildAndAudit({ bidders: [], links: [], extraSql: registryMigrations });
+  assert.equal(result.threw, false, result.out);
+  assert.doesNotMatch(result.out, /registryScope/);
+});
+
+test('steady-state registry audit reports distinct names and history-only deeds without blocking', () => {
+  const result = auditRegistryScope();
+  assert.deepEqual(result.registryScope, {
+    unsearchedNames: 1,
+    incompleteNames: 0,
+    emptyNames: 1,
+    historyOnlyDeeds: 3,
+  });
+  assert.equal(result.threw, false, result.out);
+  assert.equal(result.withheld, null);
+});
+
+test('a currently requested name with incomplete results is a structural finding', () => {
+  const result = auditRegistryScope({
+    changes: `INSERT INTO registry_company_searches
+      VALUES ('ТЕСТ ТЪРСЕНЕ','2026-11-01',2,1,'incomplete');`,
+  });
+  assert.equal(result.registryScope.incompleteNames, 1);
+  assert.equal(result.threw, true, result.out);
+  assert.match(result.out, /incompleteNames: 1/);
+  assert.deepEqual(result.withheld, { links: [], structural: 1 });
+});
+
+const searchRemainingName = `INSERT INTO registry_company_searches
+  VALUES ('ТЕСТ ТЪРСЕНЕ','2026-11-01',0,1,'empty');`;
+const removeHistoryOnly = `DELETE FROM registry_deeds
+  WHERE eik IN ('999000104','999000105','999000106');`;
+
+test('a rebuild audit blocks on unsearched names even when there are no history-only deeds', () => {
+  const result = auditRegistryScope({ rebuild: true, changes: removeHistoryOnly });
+  assert.equal(result.threw, true, result.out);
+  assert.match(result.out, /\[\-\] unsearchedNames: 1/);
+  assert.deepEqual(result.withheld, { links: [], structural: 1 });
+});
+
+test('a rebuild audit blocks on history-only deeds even when every name has been searched', () => {
+  const result = auditRegistryScope({ rebuild: true, changes: searchRemainingName });
+  assert.equal(result.threw, true, result.out);
+  assert.match(result.out, /\[\-\] historyOnlyDeeds: 3/);
+  assert.deepEqual(result.withheld, { links: [], structural: 1 });
+});
+
+test('a rebuild audit passes with all searches complete and all read deeds in scope', () => {
+  const result = auditRegistryScope({
+    rebuild: true,
+    changes: searchRemainingName + removeHistoryOnly,
+  });
+  assert.deepEqual(result.registryScope, {
+    unsearchedNames: 0,
+    incompleteNames: 0,
+    emptyNames: 2,
+    historyOnlyDeeds: 0,
+  });
+  assert.equal(result.threw, false, result.out);
+  assert.equal(result.withheld, null);
+});
 
 test('history requires dated provenance and never overrides a withholding evidence verdict', () => {
   for (const [kind, live, history, axis] of [

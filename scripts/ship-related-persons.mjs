@@ -51,8 +51,8 @@ export const TABLES = [
   'interest_link_observations',
   'person_relatives',
 ];
-// The registry layer, parents first. Only the dev environment, which has no registry process of its own,
-// takes these tables from a local work database (`--with-registry`).
+// The registry layer, parents first. Local and dev databases can take these tables from a work
+// database (`--with-registry`).
 // Search outcomes and hits belong to the registry runner and the full slot snapshot.
 export const REGISTRY_TABLES = [
   'registry_deeds',
@@ -396,6 +396,13 @@ export function resolveD1Name({ remote, envName }) {
 // the repo — the wipe-prod footgun the authorization check guards against (todorkolev #226: a stale value here
 // let `sigma-blue`, the real prod slot, slip past the non-production denylist in 2b below).
 export const PRODUCTION_SLOTS = ['sigma-blue', 'sigma-green'];
+const PROTECTED_REGISTRY_TARGETS = [
+  'sigma',
+  ...PRODUCTION_SLOTS,
+  'sigma-stage',
+  'sigma-stage-blue',
+  'sigma-stage-green',
+];
 
 /**
  * Version-controlled ship-target policy by ENVIRONMENT (T48, todorkolev #226). production pins its exact
@@ -798,9 +805,13 @@ async function main() {
   const emit = arg('emit', '');
   const remote = Boolean(arg('remote', false));
   const withRegistry = Boolean(arg('with-registry', false));
-  if (withRegistry && process.env.SIGMA_SHIP_ENV !== 'dev')
-    throw new Error('--with-registry ships the registry layer to dev only');
   const d1Name = resolveD1Name({ remote, envName: process.env.SIGMA_D1_NAME });
+  if (
+    withRegistry &&
+    remote &&
+    (process.env.SIGMA_SHIP_ENV !== 'dev' || PROTECTED_REGISTRY_TARGETS.includes(d1Name))
+  )
+    throw new Error('--with-registry is only allowed for local or dev databases');
   if (arg('min-links', undefined) !== undefined)
     throw new Error('--min-links has been removed; ship requires a completed, audited build');
   await assertAuditedBuild(String(workDb));
