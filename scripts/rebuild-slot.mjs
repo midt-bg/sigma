@@ -161,7 +161,22 @@ export function ownershipStatements(refreshSliceSql) {
   return refreshSliceSql.slice(start, end);
 }
 
-const stage = (name, completed = 0, total) => progress(name, completed, total, true);
+const stageProgress = new Map();
+
+/** Advance a stage's monotonic progress counter so later sub-steps never reset below an earlier high-water mark. */
+export function advanceStageProgress(name, delta = 1) {
+  const increment = Number.isFinite(delta) ? Math.max(1, Math.trunc(delta)) : 1;
+  const next = (stageProgress.get(name) ?? 0) + increment;
+  stageProgress.set(name, next);
+  return next;
+}
+
+/** Clear per-stage progress counters (for unit tests). */
+export function resetStageProgress() {
+  stageProgress.clear();
+}
+
+const stage = (name, total) => progress(name, stageProgress.get(name) ?? 0, total, true);
 const fail = (name, code) => {
   console.log(
     JSON.stringify({
@@ -175,8 +190,8 @@ const fail = (name, code) => {
 };
 
 /** A child step: its lines pass through, and each one counts as progress so a long load is not a stall. */
-function step(name, args, extraEnv = {}) {
-  stage(name);
+export function step(name, args, extraEnv = {}) {
+  progress(name, advanceStageProgress(name, 1), undefined, true);
   return new Promise((done) => {
     const child = spawn(
       process.execPath,
@@ -187,7 +202,6 @@ function step(name, args, extraEnv = {}) {
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
-    let lines = 0;
     for (const [stream, out] of [
       [child.stdout, process.stdout],
       [child.stderr, process.stderr],
@@ -199,11 +213,12 @@ function step(name, args, extraEnv = {}) {
         // stays the run's stage; anything else is simply a heartbeat of it.
         if (line.startsWith('{"event":"declarations_progress"')) {
           out.write(line.replace('"declarations_progress"', '"rebuild_detail"') + '\n');
-          progress(name, ++lines);
+          progress(name, advanceStageProgress(name, 1));
           return;
         }
         out.write(line + '\n');
-        if (!line.startsWith('{"event":"declarations_')) progress(name, ++lines);
+        if (!line.startsWith('{"event":"declarations_'))
+          progress(name, advanceStageProgress(name, 1));
       });
     child.on('close', (code) => (code === 0 ? done() : fail(name, code)));
   });
@@ -214,9 +229,8 @@ function step(name, args, extraEnv = {}) {
 export const sqlite = (name, db, sql) =>
   new Promise((done, failed) => {
     const child = spawn('sqlite3', [db], { stdio: ['pipe', 'pipe', 'inherit'] });
-    let beats = 0;
     createInterface({ input: child.stdout }).on('line', (line) => {
-      if (/^Progress \d+$/.test(line)) progress(name, ++beats);
+      if (/^Progress \d+$/.test(line)) progress(name, advanceStageProgress(name, 1));
       else process.stdout.write(line + '\n');
     });
     child.on('error', failed);
@@ -278,7 +292,6 @@ function captureLiveLinks(db, live, cli, sleep) {
   const local = new DatabaseSync(db, { enableForeignKeyConstraints: false });
   try {
     local.exec('BEGIN');
-    let pages = 0;
     for (const table of tables) {
       const end = ends[table];
       let remaining = ends[`${table}_count`];
@@ -314,7 +327,7 @@ function captureLiveLinks(db, live, cli, sleep) {
         for (const row of rows) insert.run(...columns.map((column) => row[column]));
         cursor = rows.at(-1).rebuild_rowid;
         remaining -= rows.length;
-        progress('precompute', ++pages);
+        progress('precompute', advanceStageProgress('precompute', 1));
       }
     }
     if (local.prepare('PRAGMA foreign_key_check(interest_link_evidence)').get())
@@ -572,7 +585,10 @@ export function fillSlot(
           `PRAGMA defer_foreign_keys=ON;\n${insertStatements(table, cols, rows).join('')}${sealed}`,
         );
         shipped += rows.length;
-        progress(label === 'ship' ? 'ship' : label, shipped);
+        if (rows.length > 0) {
+          const progressStage = label === 'ship' ? 'ship' : label;
+          progress(progressStage, advanceStageProgress(progressStage, rows.length));
+        }
       }
     }
     // A snapshot without a single row still finishes the stage.
@@ -1417,7 +1433,6 @@ async function main() {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   const runId = process.env.SIGMA_RUN_ID ?? '';
-  let reads = 0;
   const ops = slotOps({
     target,
     live,
@@ -1428,7 +1443,9 @@ async function main() {
     // Every file into the slot carries its receipt: the rows of a chunk are not repeatable, and wrangler
     // can report a failure for a file that landed (scripts/d1-retry.mjs).
     apply: wranglerFileSender({ d1Name: target.name, remote: true, dir: work, cwd: webDir }),
-    verifyRead: slotReader(target.name, { beat: () => progress('verify', ++reads) }),
+    verifyRead: slotReader(target.name, {
+      beat: () => progress('verify', advanceStageProgress('verify', 1)),
+    }),
   });
   const result = await runRebuild(
     {
