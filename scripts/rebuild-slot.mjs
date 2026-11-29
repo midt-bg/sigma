@@ -372,7 +372,7 @@ export function slotState(name, runId, read = d1Json, anyRun = false) {
 
 /**
  * Under which run the declarations stage keeps its checkpoints (scripts/cacbg/extract-checkpoint.mjs). The
- * local stages leave nothing in the slot, so a resumed build reads the declarations again — but the reading
+ * local declarations stage runs again on resume, and the reading
  * already accepted by an earlier run of the same build is still in R2, keyed by the run that prepared the
  * slot. It is adopted only when that run was the same code: the checkpoint's fingerprint guards the inputs
  * (corpus, identity rules, registry), not the extractor, and a fix deployed between the runs must not be
@@ -409,6 +409,19 @@ export function slotFlusher(name, snapshot, apply) {
   };
   // A batch takes its companies alone: the import also hands it how many partidas it has read so far.
   const batch = async (eiks) => flush(eiks, '');
+  batch.searches = async (nameKeys) => {
+    if (!nameKeys.length) return;
+    const list = nameKeys.map(sqlLiteral).join(',');
+    const statements = carry.byName.flatMap((table) => {
+      const ident = sqlIdent(table);
+      const rows = snapshot.prepare(`SELECT * FROM ${ident} WHERE name_key IN (${list})`).all();
+      return [
+        `DELETE FROM ${ident} WHERE name_key IN (${list});\n`,
+        ...insertStatements(table, Object.keys(rows[0] ?? {}), rows),
+      ];
+    });
+    send('registry-search-batch', statements.join(''));
+  };
   // The registry's receipt rides with its last cursors, after the last batch.
   batch.seal = async (sql) => flush([], sql);
   return batch;
@@ -637,11 +650,14 @@ export const REGISTRY_CURSORS = ['registry_sync', 'registry_entry_state', 'regis
  *   persons    registry_persons — one row per person the batch's partidas name (their observations), as
  *              the read left it; a person is keyed by the register's identifier, not by a company
  *   cursors    REGISTRY_CURSORS — whole
+ *   byName     search outcomes and hits — replaced together for the names searched
+ *
+ * Declared names are loader input, regenerated when the declarations resume and carried in the final ship.
  *
  * A registry table that is none of these stops the build with its name, before any batch is sent.
  */
 export function registryTables(snapshot) {
-  const carry = { byCompany: [], persons: [], cursors: [] };
+  const carry = { byCompany: [], persons: [], cursors: [], byName: [] };
   const unknown = [];
   for (const { name } of snapshot
     .prepare(
@@ -652,7 +668,10 @@ export function registryTables(snapshot) {
       .prepare(`PRAGMA table_info(${sqlIdent(name)})`)
       .all()
       .map((c) => c.name);
-    if (columns.includes('eik')) carry.byCompany.push(name);
+    if (name === 'registry_requested_names') continue;
+    if (name === 'registry_company_searches' || name === 'registry_company_hits')
+      carry.byName.push(name);
+    else if (columns.includes('eik')) carry.byCompany.push(name);
     else if (name === 'registry_persons') carry.persons.push(name);
     else if (REGISTRY_CURSORS.includes(name)) carry.cursors.push(name);
     else unknown.push(name);
@@ -977,8 +996,8 @@ export async function finishBuild(
  * A run continues at the first stage the slot holds no receipt for. A slot that holds a finished ship needs
  * only its verification — after a container stopped in it, after a resume — and neither builds nor
  * empties anything. A ship that began takes every receipt away (`SHIP_START_SQL`), so one stopped half-way
- * is built again from the start. The local stages leave nothing durable in the slot, so they always run again (what the
- * declarations already read is kept in R2, `checkpointRun`). A build run takes the stamp and the ship away
+ * is built again from the start. The local stages always run again, reusing the declaration extraction
+ * checkpoints in R2 and the company name searches in the slot. A build run takes the stamp and the ship away
  * right before its first write — a fresh one by emptying the slot, which takes them along — so a slot
  * being rewritten never looks verified, and a run that only verifies never erases its own input.
  */
@@ -1160,9 +1179,15 @@ export function slotOps({
         );
       await declarations('--until', 'candidates');
       // The catch-up pass reads the requested companies and accepts the baseline for winners and
-      // requested together. It writes the snapshot, which stage 7 ships whole, so the new partidas travel
-      // with it.
-      await child('declarations', ['scripts/tr/rebuild-registry.mjs', '--db', snapshot]);
+      // requested together. Checkpoint searches in the slot. Keep the catch-up deeds in the snapshot
+      // so a resume still extracts against the same deeds and can reuse its extraction checkpoint.
+      await child('declarations', [
+        'scripts/tr/rebuild-registry.mjs',
+        '--db',
+        snapshot,
+        '--search-checkpoint-slot',
+        target.name,
+      ]);
       // Newly read owner deeds can change ownership without requiring further lookups.
       // Decisions and the shipped company labels must use the same completed register.
       await shell(

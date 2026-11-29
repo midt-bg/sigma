@@ -19,6 +19,7 @@ const { client, reg } = vi.hoisted(() => ({
     deferDeed: vi.fn(),
     deferXml: vi.fn(),
     queueNewWinners: vi.fn(),
+    searchRequestedNames: vi.fn(),
     nextQueued: vi.fn(),
     storeDeed: vi.fn(),
     derivePublicOwnership: vi.fn(),
@@ -55,11 +56,27 @@ beforeEach(() => {
   reg.nextEntryPass.mockResolvedValue(null);
   reg.entryFeedHealth.mockResolvedValue({ due: 0, oldestOpenDay: null, lastProgressAt: null });
   reg.queueNewWinners.mockResolvedValue(1);
+  reg.searchRequestedNames.mockResolvedValue({ attempted: 0, lastName: null });
   reg.nextQueued.mockResolvedValueOnce(['111111111']).mockResolvedValue([]);
   client.deed.mockResolvedValue({ status: 'ok', deed: {} });
   reg.storeDeed.mockResolvedValue({ roles: 2, persons: 1 });
 });
 describe('published registry Workflow', () => {
+  it('searches declaration names in bounded batches before queueing deeds', async () => {
+    reg.searchRequestedNames.mockImplementation(async (_db, _client, { maxSearches }) => ({
+      attempted: maxSearches,
+      lastName: 'ТЕСТОВО ИМЕ ' + reg.searchRequestedNames.mock.calls.length,
+    }));
+    await run();
+    expect(reg.searchRequestedNames).toHaveBeenCalledTimes(10);
+    expect(reg.searchRequestedNames).toHaveBeenNthCalledWith(
+      2,
+      {},
+      client,
+      expect.objectContaining({ maxSearches: 10, afterName: 'ТЕСТОВО ИМЕ 1' }),
+    );
+    expect(reg.queueNewWinners).toHaveBeenCalledAfter(reg.searchRequestedNames);
+  });
   it('refuses existing data without a verified full-import marker', async () => {
     reg.prepareEntryBaseline.mockResolvedValue('missing-marker');
     await expect(run()).rejects.toThrow('verified full-import marker');

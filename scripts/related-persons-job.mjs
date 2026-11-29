@@ -201,6 +201,7 @@ if (doing('snapshot') && remote) {
     '0015_person_observations',
     '0018_person_entities',
     '0022_person_relatives',
+    '0032_registry_company_name_search',
   ])
     repeatableFile(name, migration(name));
   // Observation tables are idempotent; add the role boundary once, independently of job retries.
@@ -241,6 +242,7 @@ if (doing('snapshot') && remote) {
       'registry_identity_observations',
       'registry_identity_snapshots',
       'registry_company_history',
+      // Search outcomes and hits are maintained by the registry workflow; this job exports requests via TABLES.
       // The public-ownership lists: the loader tells a day job from a held position by them (ADR-0040 §5).
       'state_owned_eik',
       'public_owned_eik',
@@ -288,6 +290,12 @@ if (doing('snapshot') && remote) {
   const localSource = new DatabaseSync(source, { readOnly: true });
   localSource.prepare('VACUUM INTO ?').run(db);
   localSource.close();
+  const local = new DatabaseSync(db);
+  try {
+    local.exec(migration('0032_registry_company_name_search'));
+  } finally {
+    local.close();
+  }
 } else if (!existsSync(db)) {
   // A later half goes on in the work database the first one left, with whatever was written into it in
   // between (the rebuild's catch-up register pass); a fresh copy of the source would drop that.
@@ -315,15 +323,6 @@ if (doing('extract')) {
   setStage('extract');
   run('scripts/cacbg/extract.mjs'); // registry was hydrated before identity extraction
 }
-if (doing('extract') && env.CACBG_COMPANY_CATALOG)
-  run('scripts/cacbg/request-companies.mjs', [
-    '--catalog',
-    env.CACBG_COMPANY_CATALOG,
-    '--db',
-    db,
-    '--staging',
-    staging,
-  ]);
 if (doing('candidates')) {
   setStage('candidates');
   run('scripts/cacbg/load.mjs', ['--emit-candidates']);

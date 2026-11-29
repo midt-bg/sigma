@@ -41,6 +41,7 @@ import {
   nextQueued,
   prepareEntryBaseline,
   queueNewWinners,
+  searchRequestedNames,
   releaseRegistryLease,
   renewRegistryLease,
   seedEntryPasses,
@@ -607,6 +608,8 @@ interface RegistryParams {
   today?: string;
   /** Partidas read per run; the default fills a winners' scope of ~13k in under two days. */
   maxDeeds?: number;
+  /** Declaration names to search before queueing deeds. */
+  maxSearches?: number;
   maxPages?: number;
   portalPaceMs?: number;
   /** Pause between two reads, under the API's per-client limit; 0 in tests. */
@@ -638,6 +641,8 @@ interface RegistryResult {
 const REGISTRY_BATCH = 25;
 // Four runs a day at this bound fill the winners' scope in about two days, then only follow the changes.
 const REGISTRY_MAX_DEEDS = 2_500;
+const REGISTRY_NAME_BATCH = 10;
+const REGISTRY_MAX_SEARCHES = 100;
 // A bounded amount of persistent portal pagination per run; unfinished passes resume next time.
 const REGISTRY_MAX_PAGES = 600;
 // The published XML API has no configured quota; actual Retry-After responses still apply.
@@ -822,6 +827,25 @@ export class RegistryWorkflow extends WorkflowEntrypoint<Env, RegistryParams> {
             }),
           );
         }
+      }
+      const maxSearches = params.maxSearches ?? REGISTRY_MAX_SEARCHES;
+      let afterName: string | undefined;
+      for (let searched = 0; searched < maxSearches;) {
+        const limit = Math.min(REGISTRY_NAME_BATCH, maxSearches - searched);
+        const batch = await fenced(`company-name-search:${searched}`, () =>
+          searchRequestedNames(this.env.DB, client, {
+            now: startedAt,
+            maxSearches: limit,
+            afterName,
+            beforeStore: async () => {
+              if (!(await renewRegistryLease(this.env.DB, holder)))
+                throw new NonRetryableError('registry lease lost after company name search');
+            },
+          }),
+        );
+        if (batch.attempted < limit || batch.lastName === null) break;
+        searched += batch.attempted;
+        afterName = batch.lastName;
       }
       result.queuedNew = await fenced('queue-new-winners', async () =>
         queueNewWinners(this.env.DB, new Date().toISOString(), maxDeeds),

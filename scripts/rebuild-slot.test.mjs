@@ -81,6 +81,9 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
         'data_version',
         'persons',
         'declarations',
+        'registry_requested_names',
+        'registry_company_searches',
+        'registry_company_hits',
       ],
       staging,
     ),
@@ -93,6 +96,9 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
       'search_index',
       'persons',
       'declarations',
+      'registry_requested_names',
+      'registry_company_searches',
+      'registry_company_hits',
     ],
   );
   const fks = new Map([
@@ -235,6 +241,7 @@ test('a registry batch carries its rows, the queue it cleared and what it queued
     ],
     persons: ['registry_persons'],
     cursors: ['registry_sync'],
+    byName: [],
   });
   const sql = registryBatchSql(db, ['111111111'], carry, '2026-09-17T09:00:00Z');
   assert.match(sql, /DELETE FROM registry_queue WHERE eik IN \('111111111'\);/);
@@ -1045,7 +1052,7 @@ function slotRun(
           /CREATE TABLE IF NOT EXISTS pipeline_stats \([^;]+\);/,
         )[0] + "INSERT INTO pipeline_stats VALUES (1, 0, 0, '2026-11-20T00:00:00Z');",
       );
-    } else if (args[0] === 'scripts/tr/rebuild-registry.mjs' && args.includes('--slot')) {
+    } else if (args[0] === 'scripts/tr/rebuild-registry.mjs' && args.includes('--defer-baseline')) {
       const db = new DatabaseSync(arg('--db'));
       try {
         const eiks = register?.(db) ?? [];
@@ -1054,7 +1061,8 @@ function slotRun(
       } finally {
         db.close();
       }
-    } else if (args[0] === 'scripts/tr/rebuild-registry.mjs') await catchUp?.(arg('--db'));
+    } else if (args[0] === 'scripts/tr/rebuild-registry.mjs')
+      await catchUp?.(arg('--db'), arg('--search-checkpoint-slot'), apply);
     else if (args[0] === 'scripts/related-persons-job.mjs') {
       if (args.includes('--until')) {
         mkdirSync(arg('--work-dir'), { recursive: true });
@@ -1632,6 +1640,7 @@ for (const [mode, resume, knownOwner] of [
   test(`declaration and public-ownership requests reach the native catch-up on a ${mode} build`, async (t) => {
     const declared = '000000020';
     const owner = '000000021';
+    const discovered = '000000024';
     const scope = ['decl:2024:test.xml', 'decl:2023:test.xml'];
     const expectedRequests = [
       [declared, scope[1]],
@@ -1643,6 +1652,19 @@ for (const [mode, resume, knownOwner] of [
         .prepare('SELECT eik, declaration_id FROM registry_requested_companies ORDER BY 1, 2')
         .all()
         .map((r) => [r.eik, r.declaration_id]);
+    const nameRequests = (db) =>
+      db
+        .prepare(
+          'SELECT name_key, declaration_id, declared_name FROM registry_requested_names ORDER BY 1',
+        )
+        .all()
+        .map((r) => [r.name_key, r.declaration_id, r.declared_name]);
+    const expectedNames = [
+      ['ТЕСТ ГРУП', scope[0], 'ТЕСТ ГРУП ЕООД'],
+      ['ТЕСТ ДЯЛ', scope[0], '2 дружествени дяла на „ТЕСТ-ДЯЛ“ ООД, прехвърлени'],
+      ['ТЕСТ КАПИТАЛ', scope[0], 'ТЕСТ КАПИТАЛ'],
+      ['ТЕСТ ТЪРГОВЕЦ', scope[0], 'ЕТ ТЕСТ ТЪРГОВЕЦ'],
+    ];
     const s = builtSlot(t);
     const source = new DatabaseSync(s.snapshot);
     source.exec(`UPDATE bidders SET eik_normalized = '${TEST_EIK}', eik_valid = 1;
@@ -1666,13 +1688,26 @@ for (const [mode, resume, knownOwner] of [
     writeFileSync(join(staging, 'filings.jsonl'), filings);
     writeFileSync(
       join(staging, 'holdings.jsonl'),
-      JSON.stringify({
-        ...filing,
-        entity: 'ТЕСТ ГРУП ЕООД',
-        kind: 'management',
-        detail: 'управител',
-        timing: 'current',
-      }) + '\n',
+      [
+        {
+          entity: 'ТЕСТ ГРУП ЕООД',
+          kind: 'management',
+          holderRelation: 'self',
+          detail: 'управител',
+        },
+        { entity: 'ТЕСТ КАПИТАЛ', kind: 'shares', holderRelation: 'related' },
+        { entity: 'ТЕСТ КАПИТАЛ', kind: 'shares', holderRelation: 'related' },
+        { entity: '2 дружествени дяла на „ТЕСТ-ДЯЛ“ ООД, прехвърлени', kind: 'participation' },
+        { entity: 'ЕТ ТЕСТ ТЪРГОВЕЦ', kind: 'sole_trader' },
+        { entity: 'няма', kind: 'shares' },
+        { entity: '12345', kind: 'shares' },
+        { entity: 'Х', kind: 'shares' },
+        { entity: '«»', kind: 'participation' },
+        { entity: 'Ж'.repeat(201), kind: 'shares' },
+        { entity: 'ТЕСТ ПАРЦЕЛ', kind: 'property' },
+      ]
+        .map((h) => JSON.stringify({ ...filing, timing: 'current', ...h }))
+        .join('\n') + '\n',
     );
     writeFileSync(join(staging, 'source-groups.jsonl'), '');
     writeFileSync(
@@ -1707,7 +1742,8 @@ for (const [mode, resume, knownOwner] of [
       if (candidates) {
         const db = new DatabaseSync(dbPath);
         db.exec(`INSERT INTO persons (id, name) VALUES ('person:prior', 'Предишен Тестов Примеров');
-          INSERT INTO registry_requested_companies VALUES ('000000022', 'decl:old', 'СТАРО ТЕСТ ООД');`);
+          INSERT INTO registry_requested_companies VALUES ('000000022', 'decl:old', 'СТАРО ТЕСТ ООД');
+          INSERT INTO registry_requested_names VALUES ('ТЕСТ СТАРО', 'decl:old', 'ТЕСТ СТАРО ООД');`);
         db.close();
       }
       execFileSync(
@@ -1733,13 +1769,20 @@ for (const [mode, resume, knownOwner] of [
       }
     };
     const calls = [];
-    const catchUp = async (path) => {
+    const catchUp = async (path, slotName, apply) => {
+      assert.equal(slotName, 'sigma-test');
       const db = new DatabaseSync(path);
       try {
         assert.equal(db.prepare('SELECT id FROM persons').get().id, 'person:prior');
+        assert.deepEqual(nameRequests(db), expectedNames);
+        const flush = slotFlusher(slotName, db, apply);
         const read = await importRegistry(
           d1FromSqlite(db),
           {
+            searchCompanyName: async (key) =>
+              key === 'ТЕСТ КАПИТАЛ'
+                ? { total: 1, pagesRead: 1, outcome: 'found', eiks: [discovered] }
+                : { total: 0, pagesRead: 1, outcome: 'empty', eiks: [] },
             deed: async (eik) => {
               calls.push(eik);
               if (knownOwner && eik === owner) {
@@ -1780,12 +1823,17 @@ for (const [mode, resume, knownOwner] of [
               return { status: 'absent' };
             },
           },
-          { runId: 'run-build', now: () => new Date('2026-11-20T01:00:00Z') },
+          {
+            runId: 'run-build',
+            now: () => new Date('2026-11-20T01:00:00Z'),
+            searchPaceMs: 0,
+            onSearchBatch: flush.searches,
+          },
         );
         assert.equal(
           read,
-          2,
-          'both request sources reach the catch-up before it accepts the baseline',
+          3,
+          'EIK, company name, and owner requests reach catch-up before baseline acceptance',
         );
         assert.deepEqual(requests(db), expectedRequests);
       } finally {
@@ -1801,18 +1849,26 @@ for (const [mode, resume, knownOwner] of [
       { runId: 'run-build', register, catchUp },
     );
     await runRebuild({ resume }, run.ops);
-    assert.deepEqual(calls, [declared, owner]);
+    assert.deepEqual(calls, [declared, owner, discovered]);
     assert.equal(run.ran.includes('registry'), !resume);
     assert.deepEqual(
       requests(s.slot),
       knownOwner ? expectedRequests.filter(([eik]) => eik !== owner) : expectedRequests,
+    );
+    assert.deepEqual(nameRequests(s.slot), expectedNames);
+    assert.deepEqual(
+      s.slot
+        .prepare('SELECT eik FROM registry_company_hits')
+        .all()
+        .map((r) => r.eik),
+      [discovered],
     );
     assert.deepEqual(
       s.slot
         .prepare("SELECT eik FROM registry_deeds WHERE outcome='absent' ORDER BY eik")
         .all()
         .map((r) => r.eik),
-      knownOwner ? [declared] : calls,
+      knownOwner ? [declared, discovered] : calls,
     );
     if (knownOwner) {
       assert.deepEqual(

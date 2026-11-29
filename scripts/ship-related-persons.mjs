@@ -34,6 +34,7 @@ export const TABLES = [
   'person_identity_evidence',
   'person_source_aliases',
   'registry_requested_companies',
+  'registry_requested_names',
   'declarations',
   'declared_interests',
   'interest_links',
@@ -52,6 +53,7 @@ export const TABLES = [
 ];
 // The registry layer, parents first. Only the dev environment, which has no registry process of its own,
 // takes these tables from a local work database (`--with-registry`).
+// Search outcomes and hits belong to the registry runner and the full slot snapshot.
 export const REGISTRY_TABLES = [
   'registry_deeds',
   'registry_persons',
@@ -65,6 +67,7 @@ export const REGISTRY_TABLES = [
 // carrying internal rows would block DELETE FROM declarations.
 export const WIPE_ORDER = [
   'person_relatives',
+  'registry_requested_names',
   'registry_requested_companies',
   'person_source_aliases',
   'person_identity_evidence',

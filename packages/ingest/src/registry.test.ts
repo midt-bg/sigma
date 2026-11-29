@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   parseRegistryXml,
   registryClient,
@@ -130,6 +130,91 @@ it('searches holders by name on either generation of the service, normalised to 
   });
   await expect(fresh.holdersNamed('')).rejects.toThrow('invalid search name');
 });
+describe('company name search', () => {
+  const key = 'ТЕСТОВА ФИРМА';
+  const hit = (n: number, name = key, fieldIdent = '00020') => ({
+    uic: String(n).padStart(9, '0'),
+    fieldIdent,
+    name,
+  });
+  const prefixHits = (size: number) =>
+    Array.from({ length: size }, (_, i) => hit(i + 400, key + ' УСЛУГИ'));
+
+  it('filters by field and stem and stops once the summary results are well past exact matches', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          total: 4300,
+          items: [hit(1), hit(2, 'ТЕСТОВА-ФИРМА ООД'), hit(3, key, '00070'), ...prefixHits(97)],
+        }),
+      );
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test' });
+    expect(await client.searchCompanyName(key)).toEqual({
+      eiks: ['000000001', '000000002'],
+      total: 4300,
+      pagesRead: 1,
+      outcome: 'found',
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps reading a multi-page exact block and a normalized match across its tail', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 400 }));
+    const pages = [
+      Array.from({ length: 100 }, (_, i) => hit(i + 1)),
+      Array.from({ length: 100 }, (_, i) => hit(i + 101)),
+      [...Array.from({ length: 95 }, (_, i) => hit(i + 201)), ...prefixHits(5)],
+      [hit(296, 'ТЕСТОВА-ФИРМА ЕАД'), ...prefixHits(99)],
+      prefixHits(100),
+    ];
+    for (const items of pages) fetch.mockResolvedValueOnce(Response.json({ total: 600, items }));
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test' });
+    const search = await client.searchCompanyName(key);
+    expect(search).toMatchObject({ pagesRead: 5, total: 600, outcome: 'found' });
+    expect(search.eiks).toEqual(Array.from({ length: 296 }, (_, i) => hit(i + 1).uic));
+    expect(fetch).toHaveBeenCalledTimes(6);
+  });
+
+  it('exhausts newer-route pages even when an early page contains only prefix hits', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ total: 101, items: prefixHits(100) }))
+      .mockResolvedValueOnce(Response.json({ total: 101, items: [hit(1)] }));
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test' });
+    expect(await client.searchCompanyName(key)).toMatchObject({
+      eiks: ['000000001'],
+      pagesRead: 2,
+      outcome: 'found',
+    });
+  });
+
+  it('backs off and throws on a failed first page, then records a failed later page as incomplete', async () => {
+    const sleep = vi.fn(async () => {});
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '2' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ total: 101, items: [hit(1)] }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test', sleep, maxAttempts: 2 });
+    await expect(client.searchCompanyName(key)).rejects.toMatchObject({ status: 503 });
+    expect(await client.searchCompanyName(key)).toMatchObject({
+      eiks: ['000000001'],
+      total: 101,
+      pagesRead: 1,
+      outcome: 'incomplete',
+    });
+    expect(sleep.mock.calls).toEqual([[2000], [1000]]);
+  });
+});
+
 it('passes over sub-partida children that are not register fields', () => {
   const xml = XML.replace(
     '<SubDeed SubUIC="01">',

@@ -84,6 +84,40 @@ test('staging interruption and a bad staged row preserve the old surface; retry 
   db.close();
 });
 
+test('a weekly declaration swap replaces name requests and keeps the registry search cache', () => {
+  const db = database();
+  db.exec(`
+    INSERT INTO registry_requested_names VALUES ('ТЕСТ СТАРО', 'decl:old-fixture', 'ТЕСТ СТАРО');
+    INSERT INTO registry_company_searches VALUES ('ТЕСТ СТАРО', '2026-11-20', 1, 1, 'found');
+    INSERT INTO registry_company_hits VALUES ('ТЕСТ СТАРО', '000000401');
+  `);
+  runShip({
+    tables: TABLES,
+    maxStatements: 25,
+    paceMs: 0,
+    sleep: () => {},
+    readTable(table) {
+      if (table !== 'registry_requested_names') return { rowCount: 0, statements: [] };
+      const row = {
+        name_key: 'ТЕСТ НОВО',
+        declaration_id: 'decl:new-fixture',
+        declared_name: 'ТЕСТ НОВО ООД',
+      };
+      return { rowCount: 1, statements: insertStatements(table, Object.keys(row), [row]) };
+    },
+    readSchema: schemaOf(db),
+    apply: (_label, sql) => db.exec(sql),
+    readCounts: countsOf(db),
+  });
+  assert.equal(
+    db.prepare('SELECT name_key FROM registry_requested_names').get().name_key,
+    'ТЕСТ НОВО',
+  );
+  assert.equal(db.prepare('SELECT outcome FROM registry_company_searches').get().outcome, 'found');
+  assert.equal(db.prepare('SELECT eik FROM registry_company_hits').get().eik, '000000401');
+  db.close();
+});
+
 test('identity publication can replace source projections and FTS within the same batch', () => {
   const db = database();
   db.exec(

@@ -4,17 +4,20 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RegistryDeed } from '@sigma/ingest';
 import { d1FromSqlite } from '@sigma/test-support';
 import {
   acquireRegistryLease,
   completeEntryBaseline,
   nextQueued,
+  pendingRequestedNames,
   queueNewWinners,
   prepareEntryBaseline,
   releaseRegistryLease,
   renewRegistryLease,
+  searchRequestedNames,
+  storeCompanySearch,
   storeDeed,
   seedEntryPasses,
   nextEntryPass,
@@ -27,6 +30,111 @@ import {
   derivePublicOwnership,
 } from './registry';
 import { PUBLIC_OWNER_UNSETTLED_SQL } from './public-ownership';
+
+describe('declaration name requests', () => {
+  const now = '2026-11-30T00:00:00.000Z';
+
+  it('selects distinct requested names in order, rechecking incomplete and expired empty results', async () => {
+    const { db, sqlite } = served();
+    sqlite.exec(`
+      INSERT INTO registry_requested_names VALUES
+        ('ТЕСТ 1','decl:fixture:1','ТЕСТ 1'), ('ТЕСТ 1','decl:fixture:2','ТЕСТ 1'),
+        ('ТЕСТ 2','decl:fixture:1','ТЕСТ 2'), ('ТЕСТ 3','decl:fixture:1','ТЕСТ 3'),
+        ('ТЕСТ 4','decl:fixture:1','ТЕСТ 4'), ('ТЕСТ 5','decl:fixture:1','ТЕСТ 5');
+      INSERT INTO registry_company_searches VALUES
+        ('ТЕСТ 2','2026-10-31T00:00:00.001Z',0,1,'empty'),
+        ('ТЕСТ 3','2026-10-31T00:00:00.000Z',0,1,'empty'),
+        ('ТЕСТ 4','2026-11-29T00:00:00.000Z',1000,1,'incomplete'),
+        ('ТЕСТ 5','2026-01-01T00:00:00.000Z',1,1,'found'),
+        ('ТЕСТ 6','2026-01-01T00:00:00.000Z',0,1,'empty');
+    `);
+    expect(await pendingRequestedNames(db, { now, limit: 2 })).toEqual(['ТЕСТ 1', 'ТЕСТ 3']);
+    expect(await pendingRequestedNames(db, { now, limit: 10, afterName: 'ТЕСТ 3' })).toEqual([
+      'ТЕСТ 4',
+    ]);
+    expect(await pendingRequestedNames(db, { now, limit: 10, emptyRetryDays: 29 })).toEqual([
+      'ТЕСТ 1',
+      'ТЕСТ 2',
+      'ТЕСТ 3',
+      'ТЕСТ 4',
+    ]);
+  });
+
+  it('preserves previous hits on incomplete retries and replaces them on a complete search', async () => {
+    const { db, sqlite } = served();
+    const result = { searchedAt: now, total: 250, pagesRead: 2, outcome: 'incomplete' } as const;
+    await storeCompanySearch(db, 'ТЕСТОВА ФИРМА', { ...result, eiks: ['000000401'] });
+    await storeCompanySearch(db, 'ТЕСТОВА ФИРМА', {
+      ...result,
+      pagesRead: 1,
+      eiks: ['000000402'],
+    });
+    const hits = () =>
+      sqlite
+        .prepare('SELECT eik FROM registry_company_hits ORDER BY eik')
+        .all()
+        .map((r) => r.eik);
+    expect(hits()).toEqual(['000000401', '000000402']);
+    await storeCompanySearch(db, 'ТЕСТОВА ФИРМА', {
+      ...result,
+      outcome: 'found',
+      pagesRead: 3,
+      eiks: ['000000402', '000000402'],
+    });
+    expect(hits()).toEqual(['000000402']);
+    expect(
+      sqlite.prepare('SELECT outcome, pages_read FROM registry_company_searches').get(),
+    ).toEqual({ outcome: 'found', pages_read: 3 });
+  });
+
+  it('continues after a first-page failure, flushes stored outcomes and queues only current requests', async () => {
+    const { db, sqlite } = served();
+    sqlite.exec(`
+      INSERT INTO registry_requested_names VALUES
+        ('ТЕСТ 1','decl:fixture','ТЕСТ 1'), ('ТЕСТ 2','decl:fixture','ТЕСТ 2'),
+        ('ТЕСТ 3','decl:fixture','ТЕСТ 3');
+      INSERT INTO registry_company_hits VALUES ('ОТТЕГЛЕН ТЕСТ', '000000499');
+    `);
+    const client = {
+      searchCompanyName: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValueOnce({
+          total: 200,
+          pagesRead: 1,
+          outcome: 'incomplete',
+          eiks: ['000000401'],
+        }),
+    };
+    const onBatch = vi.fn(async () => {});
+    const onProgress = vi.fn();
+    expect(
+      await searchRequestedNames(db, client, {
+        now,
+        maxSearches: 2,
+        paceMs: 0,
+        onBatch,
+        onProgress,
+      }),
+    ).toEqual({ attempted: 2, lastName: 'ТЕСТ 2' });
+    expect(client.searchCompanyName.mock.calls).toEqual([
+      ['ТЕСТ 1', 0],
+      ['ТЕСТ 2', 0],
+    ]);
+    expect(onBatch).toHaveBeenCalledExactlyOnceWith(['ТЕСТ 2']);
+    expect(onProgress.mock.calls).toEqual([
+      [1, 2],
+      [2, 2],
+    ]);
+    expect(sqlite.prepare('SELECT name_key, outcome FROM registry_company_searches').all()).toEqual(
+      [{ name_key: 'ТЕСТ 2', outcome: 'incomplete' }],
+    );
+    await queueNewWinners(db, now, 10);
+    expect(
+      sqlite.prepare("SELECT eik FROM registry_queue WHERE eik LIKE '0000004%'").all(),
+    ).toEqual([{ eik: '000000401' }]);
+  });
+});
 
 const migrations = resolve(
   dirname(fileURLToPath(import.meta.url)),
