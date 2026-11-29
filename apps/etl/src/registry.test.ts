@@ -134,6 +134,75 @@ describe('declaration name requests', () => {
       sqlite.prepare("SELECT eik FROM registry_queue WHERE eik LIKE '0000004%'").all(),
     ).toEqual([{ eik: '000000401' }]);
   });
+
+  it('paces each lookup and flushes a full batch and the remainder after storing their results', async () => {
+    const { db, sqlite } = served();
+    const names = Array.from({ length: 26 }, (_, i) => `ТЕСТОВА ФИРМА ${i + 10}`);
+    const request = sqlite.prepare('INSERT INTO registry_requested_names VALUES (?, ?, ?)');
+    for (const name of [...names].reverse()) request.run(name, 'decl:fixture', name);
+    const client = {
+      searchCompanyName: vi
+        .fn()
+        .mockResolvedValue({ total: 0, pagesRead: 1, outcome: 'empty', eiks: [] }),
+    };
+    const onBatch = vi.fn(async (keys: string[]) => {
+      const stored = sqlite.prepare(
+        'SELECT outcome FROM registry_company_searches WHERE name_key = ?',
+      );
+      expect(keys.map((key) => stored.get(key)?.outcome)).toEqual(keys.map(() => 'empty'));
+    });
+    const onProgress = vi.fn();
+    vi.useFakeTimers();
+    try {
+      const read = searchRequestedNames(db, client, { now, maxSearches: 30, onBatch, onProgress });
+      await vi.advanceTimersByTimeAsync(199);
+      expect(client.searchCompanyName).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.searchCompanyName).toHaveBeenCalledExactlyOnceWith(names[0], 200);
+      await vi.runAllTimersAsync();
+      expect(await read).toEqual({ attempted: 26, lastName: names.at(-1) });
+      expect(client.searchCompanyName.mock.calls).toEqual(names.map((name) => [name, 200]));
+      expect(onBatch.mock.calls).toEqual([[names.slice(0, 25)], [names.slice(25)]]);
+      expect(onProgress).toHaveBeenLastCalledWith(26, 26);
+      expect(onBatch.mock.invocationCallOrder[0]).toBeLessThan(
+        client.searchCompanyName.mock.invocationCallOrder[25]!,
+      );
+    } finally {
+      vi.useRealTimers();
+      sqlite.close();
+    }
+  });
+
+  it('stores results without rebuild callbacks and returns no cursor once nothing is due', async () => {
+    const { db, sqlite } = served();
+    try {
+      const key = 'ТЕСТОВО ИМЕ';
+      sqlite
+        .prepare('INSERT INTO registry_requested_names VALUES (?, ?, ?)')
+        .run(key, 'decl:fixture', key);
+      const client = {
+        searchCompanyName: vi
+          .fn()
+          .mockResolvedValue({ total: 0, pagesRead: 1, outcome: 'empty', eiks: [] }),
+      };
+      const options = { now, maxSearches: 1, paceMs: 0 };
+
+      expect(await searchRequestedNames(db, client, options)).toEqual({
+        attempted: 1,
+        lastName: key,
+      });
+      expect(await searchRequestedNames(db, client, options)).toEqual({
+        attempted: 0,
+        lastName: null,
+      });
+      expect(client.searchCompanyName).toHaveBeenCalledExactlyOnceWith(key, 0);
+      expect(sqlite.prepare('SELECT outcome FROM registry_company_searches').get()).toEqual({
+        outcome: 'empty',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
 });
 
 const migrations = resolve(

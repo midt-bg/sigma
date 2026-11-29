@@ -193,6 +193,93 @@ describe('company name search', () => {
     });
   });
 
+  it('confirms the end of the legacy exact block when the last match is near the first-page boundary', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          total: 300,
+          items: [...prefixHits(95), hit(1, 'ТЕСТОВА-ФИРМА ООД'), ...prefixHits(4)],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ total: 300, items: prefixHits(100) }));
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test' });
+
+    expect(await client.searchCompanyName(key)).toEqual({
+      total: 300,
+      pagesRead: 2,
+      eiks: ['000000001'],
+      outcome: 'found',
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(new URL(fetch.mock.calls[2]![0]).searchParams.get('page')).toBe('2');
+  });
+
+  it('paces subsequent pages and honors the default 429 delay and an explicit retry delay', async () => {
+    const sleep = vi.fn(async (_ms: number) => {});
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 429 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '2' } }))
+      .mockResolvedValueOnce(Response.json({ total: 101, items: prefixHits(100) }))
+      .mockResolvedValueOnce(Response.json({ total: 101, items: [hit(501, key + ' УСЛУГИ')] }));
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test', sleep });
+
+    expect(await client.searchCompanyName(key, 200)).toEqual({
+      total: 101,
+      pagesRead: 2,
+      eiks: [],
+      outcome: 'empty',
+    });
+    expect(sleep.mock.calls).toEqual([[180_000], [2000], [200]]);
+    expect(new URL(fetch.mock.calls[3]![0]).searchParams.get('offset')).toBe('100');
+  });
+
+  it.each([400, 404])(
+    'keeps partial hits when the current route refuses page two with %i',
+    async (status) => {
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ total: 101, items: [hit(1), ...prefixHits(99)] }))
+        .mockResolvedValueOnce(new Response(null, { status }));
+      vi.stubGlobal('fetch', fetch);
+      const client = registryClient({ baseUrl: 'https://registry.test' });
+
+      expect(await client.searchCompanyName(key)).toMatchObject({
+        total: 101,
+        pagesRead: 1,
+        eiks: ['000000001'],
+        outcome: 'incomplete',
+      });
+      expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        '/deeds/search',
+        '/deeds/search',
+      ]);
+    },
+  );
+
+  it('rejects an empty page that claims more results and keeps hits from preceding pages', async () => {
+    const emptyPage = () => Response.json({ total: 201, items: [], hasMore: true });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(emptyPage())
+      .mockResolvedValueOnce(Response.json({ total: 201, items: [hit(1), ...prefixHits(99)] }))
+      .mockResolvedValueOnce(emptyPage());
+    vi.stubGlobal('fetch', fetch);
+    const client = registryClient({ baseUrl: 'https://registry.test' });
+
+    await expect(client.searchCompanyName(key)).rejects.toThrow('empty search page before the end');
+    expect(await client.searchCompanyName(key)).toMatchObject({
+      total: 201,
+      pagesRead: 1,
+      eiks: ['000000001'],
+      outcome: 'incomplete',
+    });
+  });
+
   it('backs off and throws on a failed first page, then records a failed later page as incomplete', async () => {
     const sleep = vi.fn(async () => {});
     const fetch = vi
