@@ -941,6 +941,8 @@ function refuseRegistryRegression(name, read, liveRead) {
        EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_registry_links') AS links`,
     ([row]) => [0, 1].includes(row?.deeds) && [0, 1].includes(row?.links),
   );
+  let liveOkDeeds = 0;
+  let builtOkDeeds = 0;
   let absent = 0;
   let unread = 0;
   if (deeds) {
@@ -950,17 +952,22 @@ function refuseRegistryRegression(name, read, liveRead) {
       ...pages,
       select: 'eik, outcome',
       valid: ({ outcome }) => outcome === 'ok' || outcome === 'absent',
-    }))
+    })) {
       built.set(row.eik, row.outcome);
+      if (row.outcome === 'ok') builtOkDeeds++;
+    }
     for (const { eik } of registryPages(liveRead, {
       ...pages,
       select: 'eik',
       condition: "outcome = 'ok'",
     })) {
+      liveOkDeeds++;
       if (built.get(eik) === 'absent') absent++;
       else if (!built.has(eik)) unread++;
     }
   }
+  let liveIndents = 0;
+  let builtIndents = 0;
   let missingIndents = 0;
   if (links) {
     const pages = {
@@ -970,13 +977,37 @@ function refuseRegistryRegression(name, read, liveRead) {
     };
     const built = new Set();
     for (const row of registryPages(read, pages)) built.add(row.registry_indent);
-    for (const row of registryPages(liveRead, pages))
+    builtIndents = built.size;
+    for (const row of registryPages(liveRead, pages)) {
+      liveIndents++;
       if (!built.has(row.registry_indent)) missingIndents++;
+    }
   }
-  if (absent || unread || missingIndents)
+  // When newly read deeds grow the register without shrinking total links, allow up to 1% of live
+  // indents (capped at 20) to drop out as legitimate disambiguations exposed by the new companies.
+  const allowedMissing =
+    builtOkDeeds > liveOkDeeds && builtIndents >= liveIndents
+      ? Math.min(20, Math.floor(liveIndents * 0.01))
+      : 0;
+  console.log(
+    JSON.stringify({
+      event: 'verify_registry_diff',
+      slot: name,
+      liveOkDeeds,
+      builtOkDeeds,
+      absent,
+      unread,
+      liveIndents,
+      builtIndents,
+      missingIndents,
+      allowedMissing,
+    }),
+  );
+  if (absent > 0 || unread > 0 || builtIndents < liveIndents || missingIndents > allowedMissing)
     throw new SlotVerdict(
       `${name} is missing ${absent + unread} live registry deed(s) (${absent} absent, ${unread} unread) ` +
-        `and ${missingIndents} live person-registry link indent(s).`,
+        `and ${missingIndents} live person-registry link indent(s) ` +
+        `(built ${builtIndents} vs live ${liveIndents}, allowed ${allowedMissing}).`,
     );
 }
 

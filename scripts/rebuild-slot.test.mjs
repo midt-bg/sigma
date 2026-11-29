@@ -1643,8 +1643,22 @@ test('a registry-only person reaches the slot, and the person page finds them', 
   assert.deepEqual(uncounted(s), [], 'the receipt counts every table the slot serves');
 });
 
+function captureRegistryDiffs(t) {
+  const events = [];
+  t.mock.method(console, 'log', (line) => {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed?.event === 'verify_registry_diff') events.push(parsed);
+    } catch {
+      // ignore non-JSON log lines
+    }
+  });
+  return events;
+}
+
 test('ship verification rejects missing live deeds with counts for absent and unread deeds', async (t) => {
   const s = builtSlot(t);
+  const diffs = captureRegistryDiffs(t);
   const live = new DatabaseSync(':memory:');
   t.after(() => live.close());
   live.exec(`CREATE TABLE interest_links (id TEXT);
@@ -1661,17 +1675,79 @@ test('ship verification rejects missing live deeds with counts for absent and un
   await assert.rejects(runRebuild({}, run.ops), {
     constructor: SlotVerdict,
     message:
-      'sigma-test is missing 2 live registry deed(s) (1 absent, 1 unread) and 0 live person-registry link indent(s).',
+      'sigma-test is missing 2 live registry deed(s) (1 absent, 1 unread) and 0 live person-registry link indent(s) (built 0 vs live 0, allowed 0).',
   });
+  assert.deepEqual(diffs, [
+    {
+      event: 'verify_registry_diff',
+      slot: 'sigma-test',
+      liveOkDeeds: 2,
+      builtOkDeeds: 0,
+      absent: 1,
+      unread: 1,
+      liveIndents: 0,
+      builtIndents: 0,
+      missingIndents: 0,
+      allowedMissing: 0,
+    },
+  ]);
   assert.deepEqual(s.stamp(), []);
   assert.ok(run.liveCalls.every((command) => command === 'execute'));
 });
 
-test('standalone verification compares paged deeds and distinct link indents and accepts a superset', async (t) => {
+test('missing live deeds always reject even when built deeds and links grew', async (t) => {
   const s = builtSlot(t);
+  const diffs = captureRegistryDiffs(t);
   const source = new DatabaseSync(s.snapshot);
   source.exec(`INSERT INTO registry_entry_state (id, seeded_through, baseline_status) VALUES (1, '2026-11-20', 'ready');
-    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 502)
+    INSERT INTO registry_deeds (eik, outcome, fetched_at) VALUES ('999000001', 'absent', '2026-11-20');
+    WITH RECURSIVE ids(n) AS (VALUES(3) UNION ALL SELECT n + 1 FROM ids WHERE n < 507)
+    INSERT INTO registry_deeds (eik, outcome, fetched_at)
+      SELECT printf('999000%03d', n), 'ok', '2026-11-20' FROM ids;
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 505)
+    INSERT INTO persons (id, name) SELECT printf('person:fixture:%03d', n), 'Лице Тест' FROM ids;
+    INSERT INTO person_registry_links
+      SELECT id, printf('%064x', CAST(substr(id,-3) AS INTEGER)), 'fixture', '', '2026-11-20' FROM persons;`);
+  source.close();
+
+  const live = new DatabaseSync(':memory:');
+  t.after(() => live.close());
+  await build(s, { liveRead: (sql) => live.prepare(sql).all() });
+  s.apply('unverify', "DELETE FROM data_version; DELETE FROM rebuild_state WHERE stage='verify';");
+  live.exec(`CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY, outcome TEXT);
+    CREATE TABLE person_registry_links (registry_indent TEXT NOT NULL);
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 500)
+    INSERT INTO registry_deeds SELECT printf('999000%03d', n), 'ok' FROM ids;
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 500)
+    INSERT INTO person_registry_links SELECT printf('%064x', n) FROM ids;`);
+
+  const run = slotRun(s, { runId: 'verify', readLive: (sql) => live.prepare(sql).all() });
+  await assert.rejects(runRebuild({ verify: true }, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 2 live registry deed(s) (1 absent, 1 unread) and 0 live person-registry link indent(s) (built 505 vs live 500, allowed 5).',
+  });
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 500,
+    builtOkDeeds: 505,
+    absent: 1,
+    unread: 1,
+    liveIndents: 500,
+    builtIndents: 505,
+    missingIndents: 0,
+    allowedMissing: 5,
+  });
+  assert.deepEqual(s.stamp(), []);
+});
+
+test('standalone verification compares paged deeds and distinct link indents and accepts a superset', async (t) => {
+  const s = builtSlot(t);
+  const diffs = captureRegistryDiffs(t);
+  const source = new DatabaseSync(s.snapshot);
+  source.exec(`INSERT INTO registry_entry_state (id, seeded_through, baseline_status) VALUES (1, '2026-11-20', 'ready');
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 501)
     INSERT INTO registry_deeds (eik, outcome, fetched_at)
       SELECT printf('999000%03d', n), 'ok', '2026-11-20' FROM ids;
     WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 502)
@@ -1706,7 +1782,19 @@ test('standalone verification compares paged deeds and distinct link indents and
   await assert.rejects(runRebuild({ verify: true }, run.ops), {
     constructor: SlotVerdict,
     message:
-      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 1 live person-registry link indent(s).',
+      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 1 live person-registry link indent(s) (built 502 vs live 502, allowed 0).',
+  });
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 501,
+    builtOkDeeds: 501,
+    absent: 0,
+    unread: 0,
+    liveIndents: 502,
+    builtIndents: 502,
+    missingIndents: 1,
+    allowedMissing: 0,
   });
   assert.deepEqual(s.stamp(), []);
   assert.deepEqual(pages, { deeds: [500, 1, 0], links: [500, 2, 0] });
@@ -1724,6 +1812,186 @@ test('standalone verification compares paged deeds and distinct link indents and
   );
   assert.deepEqual(run.ran, ['verify', 'verify']);
   assert.ok(run.liveCalls.every((command) => command === 'execute'));
+});
+
+test('verification tolerates bounded link disambiguation only when deeds and links grow', async (t) => {
+  const s = builtSlot(t);
+  const diffs = captureRegistryDiffs(t);
+  const source = new DatabaseSync(s.snapshot);
+  source.exec(`INSERT INTO registry_entry_state (id, seeded_through, baseline_status) VALUES (1, '2026-11-20', 'ready');
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 510)
+    INSERT INTO registry_deeds (eik, outcome, fetched_at)
+      SELECT printf('999000%03d', n), 'ok', '2026-11-20' FROM ids;
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 505)
+    INSERT INTO persons (id, name) SELECT printf('person:fixture:%03d', n), 'Лице Тест' FROM ids;
+    INSERT INTO person_registry_links
+      SELECT id, printf('%064x', CAST(substr(id,-3) AS INTEGER)), 'fixture', '', '2026-11-20' FROM persons;`);
+  source.close();
+
+  const live = new DatabaseSync(':memory:');
+  t.after(() => live.close());
+  await build(s, { liveRead: (sql) => live.prepare(sql).all() });
+  s.apply('unverify', "DELETE FROM data_version; DELETE FROM rebuild_state WHERE stage='verify';");
+  live.exec(`CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY, outcome TEXT);
+    CREATE TABLE person_registry_links (registry_indent TEXT NOT NULL);`);
+  const setLive = (deedsCount, keptIndents, extraIndents) => {
+    live.exec(`DELETE FROM registry_deeds; DELETE FROM person_registry_links;
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < ${deedsCount})
+      INSERT INTO registry_deeds SELECT printf('999000%03d', n), 'ok' FROM ids;
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < ${keptIndents})
+      INSERT INTO person_registry_links SELECT printf('%064x', n) FROM ids;
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < ${extraIndents})
+      INSERT INTO person_registry_links SELECT printf('%064x', 1000 + n) FROM ids;`);
+  };
+  const run = slotRun(s, { runId: 'verify', readLive: (sql) => live.prepare(sql).all() });
+
+  // 1. No new deeds (builtOkDeeds === liveOkDeeds): even 1 missing indent rejects.
+  setLive(510, 499, 1);
+  await assert.rejects(runRebuild({ verify: true }, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 1 live person-registry link indent(s) (built 505 vs live 500, allowed 0).',
+  });
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 510,
+    builtOkDeeds: 510,
+    absent: 0,
+    unread: 0,
+    liveIndents: 500,
+    builtIndents: 505,
+    missingIndents: 1,
+    allowedMissing: 0,
+  });
+  assert.deepEqual(s.stamp(), []);
+
+  // 2. Net link shrinkage (builtOkDeeds > liveOkDeeds, builtIndents < liveIndents): rejects.
+  setLive(500, 505, 1);
+  await assert.rejects(runRebuild({ verify: true }, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 1 live person-registry link indent(s) (built 505 vs live 506, allowed 0).',
+  });
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 500,
+    builtOkDeeds: 510,
+    absent: 0,
+    unread: 0,
+    liveIndents: 506,
+    builtIndents: 505,
+    missingIndents: 1,
+    allowedMissing: 0,
+  });
+  assert.deepEqual(s.stamp(), []);
+
+  // 3. Above 1% tolerance (6 of 500 = 1.2% > allowed 5): rejects.
+  setLive(500, 494, 6);
+  await assert.rejects(runRebuild({ verify: true }, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 6 live person-registry link indent(s) (built 505 vs live 500, allowed 5).',
+  });
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 500,
+    builtOkDeeds: 510,
+    absent: 0,
+    unread: 0,
+    liveIndents: 500,
+    builtIndents: 505,
+    missingIndents: 6,
+    allowedMissing: 5,
+  });
+  assert.deepEqual(s.stamp(), []);
+
+  // 4. Within 1% tolerance (2 of 500 = 0.4% <= allowed 5): passes and stamps data_version.
+  setLive(500, 498, 2);
+  await runRebuild({ verify: true }, run.ops);
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 500,
+    builtOkDeeds: 510,
+    absent: 0,
+    unread: 0,
+    liveIndents: 500,
+    builtIndents: 505,
+    missingIndents: 2,
+    allowedMissing: 5,
+  });
+  assert.equal(s.stamp().length, 1);
+});
+
+test('verification caps disambiguation tolerance at 20 indents regardless of live size', async (t) => {
+  const s = builtSlot(t);
+  const diffs = captureRegistryDiffs(t);
+  const source = new DatabaseSync(s.snapshot);
+  source.exec(`INSERT INTO registry_entry_state (id, seeded_through, baseline_status) VALUES (1, '2026-11-20', 'ready');
+    INSERT INTO registry_deeds (eik, outcome, fetched_at)
+      VALUES ('999000001', 'ok', '2026-11-20'), ('999000002', 'ok', '2026-11-20');
+    WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < 2500)
+    INSERT INTO persons (id, name) SELECT printf('person:fixture:%04d', n), 'Лице Тест' FROM ids;
+    INSERT INTO person_registry_links
+      SELECT id, printf('%064x', CAST(substr(id,-4) AS INTEGER)), 'fixture', '', '2026-11-20' FROM persons;`);
+  source.close();
+
+  const live = new DatabaseSync(':memory:');
+  t.after(() => live.close());
+  await build(s, { liveRead: (sql) => live.prepare(sql).all() });
+  s.apply('unverify', "DELETE FROM data_version; DELETE FROM rebuild_state WHERE stage='verify';");
+  live.exec(`CREATE TABLE registry_deeds (eik TEXT PRIMARY KEY, outcome TEXT);
+    CREATE TABLE person_registry_links (registry_indent TEXT NOT NULL);
+    INSERT INTO registry_deeds VALUES ('999000001', 'ok');`);
+  const setLiveIndents = (kept, extra) => {
+    live.exec(`DELETE FROM person_registry_links;
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < ${kept})
+      INSERT INTO person_registry_links SELECT printf('%064x', n) FROM ids;
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM ids WHERE n < ${extra})
+      INSERT INTO person_registry_links SELECT printf('%064x', 3000 + n) FROM ids;`);
+  };
+  const run = slotRun(s, { runId: 'verify', readLive: (sql) => live.prepare(sql).all() });
+
+  // 21 missing out of 2500 (0.84%, under 1%) still rejects because tolerance is capped at 20.
+  setLiveIndents(2479, 21);
+  await assert.rejects(runRebuild({ verify: true }, run.ops), {
+    constructor: SlotVerdict,
+    message:
+      'sigma-test is missing 0 live registry deed(s) (0 absent, 0 unread) and 21 live person-registry link indent(s) (built 2500 vs live 2500, allowed 20).',
+  });
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 1,
+    builtOkDeeds: 2,
+    absent: 0,
+    unread: 0,
+    liveIndents: 2500,
+    builtIndents: 2500,
+    missingIndents: 21,
+    allowedMissing: 20,
+  });
+  assert.deepEqual(s.stamp(), []);
+
+  // 20 missing out of 2500 hits the cap exactly and passes.
+  setLiveIndents(2480, 20);
+  await runRebuild({ verify: true }, run.ops);
+  assert.deepEqual(diffs.at(-1), {
+    event: 'verify_registry_diff',
+    slot: 'sigma-test',
+    liveOkDeeds: 1,
+    builtOkDeeds: 2,
+    absent: 0,
+    unread: 0,
+    liveIndents: 2500,
+    builtIndents: 2500,
+    missingIndents: 20,
+    allowedMissing: 20,
+  });
+  assert.equal(s.stamp().length, 1);
 });
 
 test('a live registry query failure propagates as a failed read', async (t) => {
