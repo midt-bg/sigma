@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { fileDigest } from './cacbg/build-proof.mjs';
 import {
   assertD1TargetAuthorized,
   SHIP_TARGETS,
@@ -23,7 +25,7 @@ import {
   ShipYield,
   wranglerFileSender,
 } from './ship-related-persons.mjs';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -108,6 +110,80 @@ test('every shipped table is wiped, and every wiped table is real', () => {
   // A table added to TABLES but forgotten in WIPE_ORDER accumulates stale rows on every re-ship —
   // the surface would then carry evidence for links that no longer exist.
   for (const t of TABLES) assert.ok(WIPE_ORDER.includes(t), `${t} ships but is never wiped`);
+});
+
+test('declarations shipments leave registry name search outcomes and hits in place', () => {
+  for (const table of ['registry_company_searches', 'registry_company_hits']) {
+    assert.ok(!TABLES.includes(table));
+    assert.ok(!WIPE_ORDER.includes(table));
+  }
+});
+
+test('--with-registry refuses protected remote targets and allows local and dev', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sigma-registry-ship-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workDb = join(dir, 'work.sqlite');
+  const db = new DatabaseSync(workDb);
+  try {
+    const migrations = join(import.meta.dirname, '../packages/db/migrations');
+    for (const file of readdirSync(migrations).sort())
+      if (file.endsWith('.sql')) db.exec(readFileSync(join(migrations, file), 'utf8'));
+  } finally {
+    db.close();
+  }
+  writeFileSync(
+    `${workDb}.audited.json`,
+    JSON.stringify({ complete: true, sha256: await fileDigest(workDb) }),
+  );
+
+  const cases = [
+    {
+      name: 'production',
+      shipEnv: 'production',
+      d1Name: 'sigma-dev-test',
+      remote: true,
+      allowed: false,
+    },
+    { name: 'staging', shipEnv: 'staging', d1Name: 'sigma-dev-test', remote: true, allowed: false },
+    { name: 'unknown', shipEnv: '', d1Name: 'sigma-dev-test', remote: true, allowed: false },
+    ...[
+      'sigma',
+      'sigma-blue',
+      'sigma-green',
+      'sigma-stage',
+      'sigma-stage-blue',
+      'sigma-stage-green',
+    ].map((d1Name) => ({ name: d1Name, shipEnv: 'dev', d1Name, remote: true, allowed: false })),
+    { name: 'local', shipEnv: '', d1Name: '', remote: false, allowed: true },
+    { name: 'remote-dev', shipEnv: 'dev', d1Name: 'sigma-dev-test', remote: true, allowed: true },
+  ];
+  for (const { name, shipEnv, d1Name, remote, allowed } of cases) {
+    const emit = join(dir, name);
+    // --emit exercises the CLI target guard and only writes SQL files.
+    const result = spawnSync(
+      process.execPath,
+      [
+        join(import.meta.dirname, 'ship-related-persons.mjs'),
+        '--work-db',
+        workDb,
+        '--with-registry',
+        '--emit',
+        emit,
+        ...(remote ? ['--remote', '--yes'] : []),
+      ],
+      { env: { ...process.env, SIGMA_SHIP_ENV: shipEnv, SIGMA_D1_NAME: d1Name }, encoding: 'utf8' },
+    );
+    if (allowed) {
+      assert.equal(result.status, 0, result.stderr);
+      const files = readdirSync(emit);
+      assert.ok(files.some((file) => file.endsWith('_prepare_registry_deeds.sql')));
+      assert.ok(!files.some((file) => /registry_company_(searches|hits)/.test(file)));
+    } else {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /--with-registry is only allowed for local or dev databases/);
+      assert.equal(existsSync(emit), false);
+    }
+  }
 });
 
 test('assertD1TargetAuthorized: declared env + allowlisted name + (name↔id) before a remote wipe (T48)', () => {

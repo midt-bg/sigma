@@ -438,6 +438,48 @@ for (const l of nonExact) {
   });
 }
 
+let registryScope;
+if (
+  [
+    'registry_deeds',
+    'registry_requested_names',
+    'registry_company_searches',
+    'registry_company_hits',
+  ].every(hasTable)
+) {
+  registryScope = db
+    .prepare(
+      `SELECT
+        COUNT(DISTINCT CASE WHEN s.name_key IS NULL THEN rn.name_key END) AS unsearchedNames,
+        COUNT(DISTINCT CASE WHEN s.outcome = 'incomplete' THEN rn.name_key END) AS incompleteNames,
+        COUNT(DISTINCT CASE WHEN s.outcome = 'empty' THEN rn.name_key END) AS emptyNames,
+        (SELECT COUNT(*) FROM registry_deeds d
+         WHERE d.outcome = 'ok'
+           AND NOT EXISTS (
+             SELECT 1 FROM bidders b WHERE b.eik_normalized = d.eik AND b.eik_valid = 1
+               AND EXISTS (SELECT 1 FROM contracts c WHERE c.bidder_id = b.id)
+           )
+           AND NOT EXISTS (SELECT 1 FROM registry_requested_companies rc WHERE rc.eik = d.eik)
+           AND NOT EXISTS (
+             SELECT 1 FROM registry_company_hits h
+             JOIN registry_requested_names requested ON requested.name_key = h.name_key
+             WHERE h.eik = d.eik
+           )) AS historyOnlyDeeds
+       FROM registry_requested_names rn
+       LEFT JOIN registry_company_searches s ON s.name_key = rn.name_key`,
+    )
+    .get();
+  const requireZero = (key) => {
+    if (registryScope[key] > 0)
+      findings.push({ axis: 'registryScope', detail: `${key}: ${registryScope[key]}` });
+  };
+  requireZero('incompleteNames');
+  if (process.env.SIGMA_REBUILD === '1') {
+    requireZero('unsearchedNames');
+    requireZero('historyOnlyDeeds');
+  }
+}
+
 db.close();
 
 // D. What left the surface since the last run — reported, never a reason to stop.
@@ -472,6 +514,8 @@ for (const f of findings) (byAxis[f.axis] ??= []).push(f);
 console.log(`# CACBG published-link accuracy audit\n`);
 console.log(`published links audited: ${published.length}`);
 console.log(`hard findings: ${findings.length}\n`);
+if (registryScope)
+  console.log(JSON.stringify({ event: 'declarations_registry_scope', registryScope }));
 for (const [axis, fs] of Object.entries(byAxis)) {
   console.log(`## ${axis} — ${fs.length}`);
   for (const f of fs.slice(0, 20)) console.log(`  - [${f.eik ?? '-'}] ${f.detail}`);

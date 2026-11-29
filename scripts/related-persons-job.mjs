@@ -243,6 +243,8 @@ if (doing('snapshot') && remote) {
       'registry_identity_snapshots',
       'registry_company_history',
       // Search outcomes and hits are maintained by the registry workflow; this job exports requests via TABLES.
+      'registry_company_searches',
+      'registry_company_hits',
       // The public-ownership lists: the loader tells a day job from a held position by them (ADR-0040 §5).
       'state_owned_eik',
       'public_owned_eik',

@@ -1,4 +1,5 @@
-// Explicit local backfill through the same parser and writer as the daily ETL.
+// Local/dev diagnostic backfill through the same parser and writer as the daily ETL.
+// Writes only to the local SQLite file passed as --db.
 // Full XML is held in memory only. Output contains the existing role projection and identity observations.
 import fs from 'node:fs';
 import path from 'node:path';
