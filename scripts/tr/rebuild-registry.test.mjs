@@ -70,6 +70,60 @@ test('a deferred baseline is accepted only after the declarations name their com
   db.close();
 });
 
+test('a resumed catch-up reuses search checkpoints from the slot', async (t) => {
+  const { slotFlusher } = await import('../rebuild-slot.mjs');
+  const migrated = () => {
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    for (const f of readdirSync('packages/db/migrations').sort())
+      if (f.endsWith('.sql')) db.exec(readFileSync(`packages/db/migrations/${f}`, 'utf8'));
+    return db;
+  };
+  const db = migrated();
+  const slot = migrated();
+  const flush = slotFlusher('slot', db, (_label, sql) => slot.exec(sql));
+  const scope =
+    "INSERT INTO registry_requested_names VALUES ('ТЕСТОВО ИМЕ','decl:fixture','ТЕСТОВО ИМЕ')";
+  const eik = '000000401';
+  db.exec(scope);
+  const options = { runId: 'run-test', searchPaceMs: 0 };
+  await assert.rejects(
+    importRegistry(
+      d1FromSqlite(db),
+      {
+        searchCompanyName: async () => ({ total: 1, pagesRead: 1, outcome: 'found', eiks: [eik] }),
+        deed: () => assert.fail('interrupted before deeds'),
+      },
+      {
+        ...options,
+        onSearchBatch: async (keys) => {
+          await flush.searches(keys);
+          throw new Error('interrupted after checkpoint');
+        },
+      },
+    ),
+    /interrupted after checkpoint/,
+  );
+  assert.equal(slot.prepare('SELECT count(*) n FROM registry_requested_names').get().n, 0);
+  assert.equal(
+    slot.prepare('SELECT outcome FROM registry_company_searches').get().outcome,
+    'found',
+  );
+  assert.equal(slot.prepare('SELECT eik FROM registry_company_hits').get().eik, eik);
+  slot.exec(scope); // The declaration loader regenerates the current requests on resume.
+  const calls = [];
+  const read = await importRegistry(
+    d1FromSqlite(slot),
+    {
+      searchCompanyName: () => assert.fail('cached name must not be searched again'),
+      deed: async (requested) => (calls.push(requested), { status: 'absent' }),
+    },
+    options,
+  );
+  assert.equal(read, 1);
+  assert.deepEqual(calls, [eik]);
+});
+
 // The rebuild sends each batch of partidas into the slot as it is read (scripts/rebuild-slot.mjs), and a
 // build resumed after the register takes the register from the slot alone: the import's own batches must
 // reach the slot as they are, the person a partida names included.

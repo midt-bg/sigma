@@ -121,6 +121,12 @@ try {
       '',
     );
   db.exec(registrySchema);
+  db.exec(
+    fs.readFileSync(
+      path.join(root, 'packages/db/migrations/0032_registry_company_name_search.sql'),
+      'utf8',
+    ),
+  );
   for (const t of WIPE_ORDER)
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t))
       db.exec(`DELETE FROM ${t}`);

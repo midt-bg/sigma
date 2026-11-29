@@ -1,4 +1,5 @@
 // Published AV interfaces only: XML partidas + the portal's daily entry list.
+import { companyNameStem } from '@sigma/shared';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 
 export interface RegistryField {
@@ -52,12 +53,19 @@ export class RegistryError extends Error {
 }
 export const REGISTRY_CHANGES_PAGE = 25;
 export const REGISTRY_SEARCH_PAGE = 100;
-/** One entry naming a person in a deed, as the name search lists it. */
+/** One named entry in a deed, as the name search lists it. */
 export interface RegistryNameHit {
   uic: string;
   companyName: string;
   fieldIdent: string;
   name: string;
+}
+export interface RegistryCompanySearch {
+  eiks: string[];
+  total: number;
+  pagesRead: number;
+  outcome: 'found' | 'empty' | 'incomplete';
+  error?: string;
 }
 const UIC = /^\d{9}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -158,7 +166,7 @@ export function registryClient(opts: RegistryClientOptions) {
   const base = opts.baseUrl.replace(/\/+$/, '');
   const portal = opts.portalUrl ?? 'https://portal.registryagency.bg/CR/api/Applications/Entries';
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  async function get(url: string, accept: string): Promise<Response | null> {
+  async function get(url: string, accept: string, retryHttp = false): Promise<Response | null> {
     for (let attempt = 1; ; attempt++) {
       let res: Response;
       try {
@@ -175,11 +183,19 @@ export function registryClient(opts: RegistryClientOptions) {
         continue;
       }
       if (res.ok) return res;
-      const wait =
-        retryAfterMs(res.headers.get('retry-after')) ?? (res.status === 429 ? 180_000 : 30_000);
+      const retryAfter = retryAfterMs(res.headers.get('retry-after'));
+      const wait = retryAfter ?? (res.status === 429 ? 180_000 : 30_000);
       await res.body?.cancel();
       if (res.status === 404) return null;
-      // Let the durable caller postpone instead of holding a Workflow step/lease in a long sleep.
+      if (
+        retryHttp &&
+        (res.status === 429 || res.status >= 500) &&
+        attempt < (opts.maxAttempts ?? 3)
+      ) {
+        await sleep(retryAfter ?? (res.status === 429 ? wait : 1000 * 2 ** (attempt - 1)));
+        continue;
+      }
+      // The deed and change callers schedule their own durable retries.
       throw new RegistryError(`registry answered ${res.status}`, res.status, wait);
     }
   }
@@ -241,6 +257,7 @@ export function registryClient(opts: RegistryClientOptions) {
   async function holdersNamed(
     name: string,
     page = 1,
+    retryHttp = false,
   ): Promise<{ items: RegistryNameHit[]; total: number; hasMore: boolean }> {
     const target = name.trim();
     if (!target || target.length > 200) throw new RegistryError('invalid search name');
@@ -257,15 +274,22 @@ export function registryClient(opts: RegistryClientOptions) {
     ).toString();
     let res: Response | null;
     try {
-      res = await get(url.toString(), 'application/json');
+      res = await get(url.toString(), 'application/json', retryHttp);
     } catch (error) {
-      if (legacySearch || !(error instanceof RegistryError) || error.status !== 400) throw error;
+      if (
+        legacySearch ||
+        (retryHttp && page > 1) ||
+        !(error instanceof RegistryError) ||
+        error.status !== 400
+      )
+        throw error;
       res = null;
     }
     if (!res) {
-      if (legacySearch) throw new RegistryError('registry has no name search');
+      if (legacySearch || (retryHttp && page > 1))
+        throw new RegistryError('registry has no name search page');
       legacySearch = true;
-      return holdersNamed(name, page);
+      return holdersNamed(name, page, retryHttp);
     }
     const raw = object(await res.json());
     const items = array(raw.items).map((value) => {
@@ -287,6 +311,54 @@ export function registryClient(opts: RegistryClientOptions) {
       hasMore: typeof raw.hasMore === 'boolean' ? raw.hasMore : page * REGISTRY_SEARCH_PAGE < total,
     };
   }
-  return { deed, changes, holdersNamed };
+
+  async function searchCompanyName(nameKey: string, paceMs = 0): Promise<RegistryCompanySearch> {
+    const eiks = new Set<string>();
+    let total = 0;
+    let pagesRead = 0;
+    let pastExactBlock = false;
+    for (let page = 1; ; page++) {
+      if (page > 1 && paceMs > 0) await sleep(paceMs);
+      let result: Awaited<ReturnType<typeof holdersNamed>>;
+      try {
+        result = await holdersNamed(nameKey, page, true);
+        if (!result.items.length && result.hasMore)
+          throw new RegistryError('registry returned an empty search page before the end');
+      } catch (error) {
+        if (page === 1) throw error;
+        return { eiks: [...eiks], total, pagesRead, outcome: 'incomplete', error: String(error) };
+      }
+      if (page === 1) total = result.total;
+      pagesRead++;
+      let lastExact = -1;
+      let matchedCompany = false;
+      for (const [i, hit] of result.items.entries()) {
+        const stemMatches = companyNameStem(hit.name) === nameKey;
+        if (stemMatches || hit.name.trim().toUpperCase() === nameKey) lastExact = i;
+        if (stemMatches && hit.fieldIdent === '00020') {
+          eiks.add(hit.uic);
+          matchedCompany = true;
+        }
+      }
+      if (!result.hasMore) break;
+      // The summary endpoint sorts exact full names first. If the tail is already in the
+      // relevance results, check the next page when an exact or normalized hit was near it.
+      // The newer endpoint's ordering is independent, so exhaust its pages.
+      const tail = result.items.length - 1;
+      if (legacySearch && lastExact < tail) {
+        if (
+          page === 1
+            ? lastExact < Math.max(0, result.items.length - 10)
+            : pastExactBlock && !matchedCompany
+        )
+          break;
+        pastExactBlock = true;
+      } else {
+        pastExactBlock = false;
+      }
+    }
+    return { eiks: [...eiks], total, pagesRead, outcome: eiks.size ? 'found' : 'empty' };
+  }
+  return { deed, changes, holdersNamed, searchCompanyName };
 }
 export type RegistryClient = ReturnType<typeof registryClient>;

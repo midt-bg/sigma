@@ -19,6 +19,7 @@ const { client, reg } = vi.hoisted(() => ({
     deferDeed: vi.fn(),
     deferXml: vi.fn(),
     queueNewWinners: vi.fn(),
+    searchRequestedNames: vi.fn(),
     nextQueued: vi.fn(),
     storeDeed: vi.fn(),
     derivePublicOwnership: vi.fn(),
@@ -55,11 +56,27 @@ beforeEach(() => {
   reg.nextEntryPass.mockResolvedValue(null);
   reg.entryFeedHealth.mockResolvedValue({ due: 0, oldestOpenDay: null, lastProgressAt: null });
   reg.queueNewWinners.mockResolvedValue(1);
+  reg.searchRequestedNames.mockResolvedValue({ attempted: 0, lastName: null });
   reg.nextQueued.mockResolvedValueOnce(['111111111']).mockResolvedValue([]);
   client.deed.mockResolvedValue({ status: 'ok', deed: {} });
   reg.storeDeed.mockResolvedValue({ roles: 2, persons: 1 });
 });
 describe('published registry Workflow', () => {
+  it('searches declaration names in bounded batches before queueing deeds', async () => {
+    reg.searchRequestedNames.mockImplementation(async (_db, _client, { maxSearches }) => ({
+      attempted: maxSearches,
+      lastName: 'ТЕСТОВО ИМЕ ' + reg.searchRequestedNames.mock.calls.length,
+    }));
+    await run();
+    expect(reg.searchRequestedNames).toHaveBeenCalledTimes(10);
+    expect(reg.searchRequestedNames).toHaveBeenNthCalledWith(
+      2,
+      {},
+      client,
+      expect.objectContaining({ maxSearches: 10, afterName: 'ТЕСТОВО ИМЕ 1' }),
+    );
+    expect(reg.queueNewWinners).toHaveBeenCalledAfter(reg.searchRequestedNames);
+  });
   it('refuses existing data without a verified full-import marker', async () => {
     reg.prepareEntryBaseline.mockResolvedValue('missing-marker');
     await expect(run()).rejects.toThrow('verified full-import marker');
@@ -188,6 +205,47 @@ describe('published registry Workflow — configuration, pacing and failure path
     await expect(run).rejects.toThrow('registry lease lost before');
     await expect(run).rejects.toBeInstanceOf(NonRetryableError);
     expect(reg.prepareEntryBaseline).not.toHaveBeenCalled();
+    expect(reg.releaseRegistryLease).toHaveBeenCalledWith({}, 'run');
+  });
+
+  it('honors the name-search budget and renews the lease before each write', async () => {
+    reg.searchRequestedNames
+      .mockImplementationOnce(async (_db, _client, { maxSearches, beforeStore }) => {
+        const renewals = reg.renewRegistryLease.mock.calls.length;
+        await beforeStore();
+        expect(reg.renewRegistryLease).toHaveBeenCalledTimes(renewals + 1);
+        return { attempted: maxSearches, lastName: 'ТЕСТОВО ИМЕ 10' };
+      })
+      .mockImplementationOnce(async (_db, _client, { beforeStore }) => {
+        await beforeStore();
+        return { attempted: 1, lastName: 'ТЕСТОВО ИМЕ 11' };
+      });
+
+    await start({ ...PAYLOAD, maxSearches: 12 }).result;
+
+    expect(reg.searchRequestedNames).toHaveBeenCalledTimes(2);
+    expect(reg.searchRequestedNames).toHaveBeenNthCalledWith(
+      2,
+      {},
+      client,
+      expect.objectContaining({ maxSearches: 2, afterName: 'ТЕСТОВО ИМЕ 10' }),
+    );
+    expect(reg.queueNewWinners).toHaveBeenCalledAfter(reg.searchRequestedNames);
+  });
+
+  it('stops before storing a company result if the lease is lost during the search', async () => {
+    const store = vi.fn();
+    reg.searchRequestedNames.mockImplementationOnce(async (_db, _client, { beforeStore }) => {
+      reg.renewRegistryLease.mockResolvedValue(false);
+      await beforeStore();
+      store();
+    });
+
+    const { result } = start(PAYLOAD);
+    await expect(result).rejects.toThrow('registry lease lost after company name search');
+    await expect(result).rejects.toBeInstanceOf(NonRetryableError);
+    expect(store).not.toHaveBeenCalled();
+    expect(reg.queueNewWinners).not.toHaveBeenCalled();
     expect(reg.releaseRegistryLease).toHaveBeenCalledWith({}, 'run');
   });
 

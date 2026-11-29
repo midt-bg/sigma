@@ -14,6 +14,7 @@
     "@sigma/test-support": "workspace:*"
   },
   "dependencies": {
+    "@sigma/shared": "workspace:*",
     "fast-xml-parser": "5.12.0"
   }
 }

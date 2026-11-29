@@ -7,6 +7,7 @@ import { buildPersonRegistryLinks } from './person-registry-links.mjs';
 import { IDENTITY_RULES_VERSION, declaredCompanyResolver } from './registry-identity.mjs';
 import { recordBuild } from './build-proof.mjs';
 import { namesCompany } from './resolve-company.mjs';
+import { companyCandidates } from './extract-companies.mjs';
 // Phase 1 — productionized loader/resolver. Reads the extracted staging (holdings.jsonl / related.jsonl),
 // resolves each declared interest to a winning bidder's ЕИК via the ONE production normalizer, and
 // persists the свързани-лица domain (persons / declarations / declared_interests / interest_links /
@@ -87,7 +88,7 @@ const TR_CACHE_DB = process.env.TR_CACHE_DB || TR_DB;
 // back into the work DB, for the catch-up pass to read before decisions. The work DB's existing
 // persons, links and monotonicity snapshot are preserved for the final load.
 const EMIT_CANDIDATES_ONLY = process.argv.includes('--emit-candidates');
-const { companyNameKey, isMatchableKey, registryCompanyName } =
+const { companyNameKey, companyNameStem, isMatchableKey, registryCompanyName } =
   await import('../../packages/shared/src/company-name-key.ts');
 const { officeOrganizationEik } = await import('../../packages/shared/src/office-organizations.ts');
 
@@ -403,6 +404,33 @@ if (hasRegistryRequests) {
   for (const r of readJsonl(path.join(STAGING, 'registry-requests.jsonl')))
     putRequest.run(r.eik, r.declarationId, r.declaredName);
 }
+const sourceHoldings = readJsonl(path.join(STAGING, 'holdings.jsonl'));
+const hasRegistryNames = db
+  .prepare("SELECT 1 FROM sqlite_master WHERE name='registry_requested_names'")
+  .get();
+if (hasRegistryNames) {
+  const companyKinds = new Set(['shares', 'participation', 'sole_trader', 'management']);
+  const placeholders = new Set(['НЯМА', 'НЯМА ДАННИ', 'НЕПРИЛОЖИМО']);
+  const putName = db.prepare(
+    'INSERT OR IGNORE INTO registry_requested_names (name_key, declaration_id, declared_name) VALUES(?,?,?)',
+  );
+  db.exec('BEGIN; DELETE FROM registry_requested_names;');
+  for (const h of sourceHoldings) {
+    if (!companyKinds.has(h.kind) || !h.entity) continue;
+    const candidates = companyCandidates(h.entity);
+    for (const candidate of candidates.length ? candidates : [h.entity]) {
+      const nameKey = companyNameStem(candidate);
+      if (
+        nameKey.length >= 2 &&
+        nameKey.length <= 200 &&
+        /[А-ЯA-Z]/u.test(nameKey) &&
+        !placeholders.has(nameKey)
+      )
+        putName.run(nameKey, `decl:${h.folder}:${h.xmlFile}`, h.entity);
+    }
+  }
+  db.exec('COMMIT;');
+}
 // An explicit, name-checked EIK remains stronger when another declaration supplies only a name.
 const METHOD_RANK = {
   declared_eik: 3,
@@ -670,7 +698,7 @@ const rowYear = (h) => (Number.isFinite(yr(h.year)) ? yr(h.year) : yr(h.folder))
 const ownedInFull = new Map(); // person|company → [filing, year] of each holder cell naming the person in full
 const companyLines = new Map(); // filing|company → asset lines for it
 const otherHolderLines = new Map(); // filing|company → asset lines for it not held by the declarant in full
-for (const h of readJsonl(path.join(STAGING, 'holdings.jsonl'))) {
+for (const h of sourceHoldings) {
   if (h.template !== 'assets' || !isMatchableKey(companyNameKey(h.person))) continue;
   for (const tie of companyTies(h)) {
     const line = `${sourceDocumentId(h)}|${tie}`;
@@ -709,7 +737,7 @@ const confirmHolder = (h) => {
   );
   return confirmed ? { ...h, holderRelation: 'self', holderConfirmed: true } : h;
 };
-const holdingRows = readJsonl(path.join(STAGING, 'holdings.jsonl')).map(confirmHolder);
+const holdingRows = sourceHoldings.map(confirmHolder);
 for (const h of holdingRows) {
   if (h.kind === 'shares' && h.timing === 'annual' && h.holderRelation === 'unknown')
     unresolvedInventoryDocuments.add(sourceDocumentId(h));
@@ -1137,15 +1165,20 @@ fs.writeFileSync(
 
 if (EMIT_CANDIDATES_ONLY) {
   try {
-    // Hand both request sources to the catch-up pass as one complete replacement, just as in the
+    // Hand the request tables to the catch-up pass as one complete replacement, just as in the
     // final load. Keep the candidate pass's rebuilt person and link tables in the throwaway copy.
-    if (hasRegistryRequests) {
+    const requestTables = [
+      ...(hasRegistryRequests ? ['registry_requested_companies'] : []),
+      ...(hasRegistryNames ? ['registry_requested_names'] : []),
+    ];
+    if (requestTables.length) {
       db.prepare('ATTACH DATABASE ? AS work').run(DB);
-      db.exec(`BEGIN;
-        DELETE FROM work.registry_requested_companies;
-        INSERT INTO work.registry_requested_companies (eik, declaration_id, declared_name)
-          SELECT eik, declaration_id, declared_name FROM main.registry_requested_companies;
-        COMMIT;`);
+      db.exec('BEGIN');
+      for (const table of requestTables)
+        db.exec(
+          `DELETE FROM work.${table}; INSERT INTO work.${table} SELECT * FROM main.${table};`,
+        );
+      db.exec('COMMIT');
     }
   } finally {
     db.close();

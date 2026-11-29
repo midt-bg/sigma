@@ -1,6 +1,12 @@
 // The registry layer's D1 side (ADR-0041): which partidas still need reading, the run's lease, and writing one
-// partida's facts. The register itself is read through @sigma/ingest's client; nothing here touches the net.
-import type { DeedLookup, RegistryPerson, RegistryRole } from '@sigma/ingest';
+// partida's facts. The register itself is read through @sigma/ingest's client.
+import type {
+  DeedLookup,
+  RegistryClient,
+  RegistryCompanySearch,
+  RegistryPerson,
+  RegistryRole,
+} from '@sigma/ingest';
 import { addDays, companyNamesFromDeed, deedFacts, rolesFromDeed } from '@sigma/ingest';
 import { PUBLIC_OWNERSHIP_SQL } from './public-ownership';
 
@@ -59,6 +65,121 @@ async function leaseHolder(db: D1Database): Promise<string | null> {
 const queued = async (db: D1Database) =>
   (await db.prepare('SELECT COUNT(*) AS n FROM registry_queue').first<{ n: number }>())?.n ?? 0;
 
+export async function pendingRequestedNames(
+  db: D1Database,
+  {
+    now,
+    limit,
+    emptyRetryDays = 30,
+    afterName = '',
+  }: { now: string; limit: number; emptyRetryDays?: number; afterName?: string },
+): Promise<string[]> {
+  const cutoff = new Date(Date.parse(now) - emptyRetryDays * 86_400_000).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT rn.name_key
+       FROM registry_requested_names rn
+       LEFT JOIN registry_company_searches s ON s.name_key = rn.name_key
+       WHERE rn.name_key > ?1 AND (
+         s.name_key IS NULL OR s.outcome = 'incomplete'
+         OR (s.outcome = 'empty' AND s.searched_at <= ?2)
+       )
+       ORDER BY rn.name_key LIMIT ?3`,
+    )
+    .bind(afterName, cutoff, limit)
+    .all<{ name_key: string }>();
+  return results.map((r) => r.name_key);
+}
+
+export async function storeCompanySearch(
+  db: D1Database,
+  nameKey: string,
+  { searchedAt, total, pagesRead, outcome, eiks }: RegistryCompanySearch & { searchedAt: string },
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO registry_company_searches (name_key, searched_at, total, pages_read, outcome)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(name_key) DO UPDATE SET searched_at = excluded.searched_at,
+           total = excluded.total, pages_read = excluded.pages_read, outcome = excluded.outcome`,
+      )
+      .bind(nameKey, searchedAt, total, pagesRead, outcome),
+    // A failed retry can reach fewer pages than its predecessor. Keep the hits until a complete pass.
+    ...(outcome === 'incomplete'
+      ? []
+      : [db.prepare('DELETE FROM registry_company_hits WHERE name_key = ?').bind(nameKey)]),
+    db
+      .prepare(
+        'INSERT OR IGNORE INTO registry_company_hits (name_key, eik) SELECT ?1, value FROM json_each(?2)',
+      )
+      .bind(nameKey, JSON.stringify(eiks)),
+  ]);
+}
+
+export async function searchRequestedNames(
+  db: D1Database,
+  client: Pick<RegistryClient, 'searchCompanyName'>,
+  {
+    now,
+    maxSearches,
+    emptyRetryDays,
+    afterName,
+    paceMs = 200,
+    beforeStore,
+    onBatch,
+    onProgress,
+  }: {
+    now: string;
+    maxSearches: number;
+    emptyRetryDays?: number;
+    afterName?: string;
+    paceMs?: number;
+    beforeStore?: () => Promise<void>;
+    onBatch?: (nameKeys: string[]) => Promise<void>;
+    onProgress?: (attempted: number, total: number) => void;
+  },
+): Promise<{ attempted: number; lastName: string | null }> {
+  const names = await pendingRequestedNames(db, {
+    now,
+    limit: maxSearches,
+    emptyRetryDays,
+    afterName,
+  });
+  let batch: string[] = [];
+  for (const [i, nameKey] of names.entries()) {
+    if (paceMs > 0) await new Promise((r) => setTimeout(r, paceMs));
+    let result: RegistryCompanySearch | undefined;
+    try {
+      result = await client.searchCompanyName(nameKey, paceMs);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: 'registry_company_search_failed', error: String(error) }),
+      );
+    }
+    if (result) {
+      await beforeStore?.();
+      await storeCompanySearch(db, nameKey, { ...result, searchedAt: now });
+      if (onBatch) batch.push(nameKey);
+      if (result.outcome === 'incomplete')
+        console.warn(
+          JSON.stringify({
+            event: 'registry_company_search_incomplete',
+            pagesRead: result.pagesRead,
+            error: result.error,
+          }),
+        );
+    }
+    onProgress?.(i + 1, names.length);
+    if (onBatch && batch.length === 25) {
+      await onBatch(batch);
+      batch = [];
+    }
+  }
+  if (batch.length) await onBatch?.(batch);
+  return { attempted: names.length, lastName: names.at(-1) ?? null };
+}
+
 /** Every company in scope: winners with a partida ЕИК and a contract, plus the explicitly requested — and every
  *  partida already read, so its name history is read too. A partida read before the history was, and no longer
  *  requested, kept its roles but never its former names; a declaration naming the company as it was called then
@@ -69,9 +190,12 @@ const REQUESTED_COMPANIES = `(
            AND EXISTS (SELECT 1 FROM contracts c WHERE c.bidder_id=b.id)
          UNION SELECT eik FROM registry_requested_companies WHERE length(eik)=9
          UNION SELECT eik FROM registry_deeds WHERE outcome='ok' AND length(eik)=9
+         UNION SELECT DISTINCT h.eik FROM registry_company_hits h
+           JOIN registry_requested_names rn ON rn.name_key = h.name_key
+           WHERE length(h.eik)=9
        ) requested`;
 
-/** Queue the winners never read: companies with a partida ЕИК and at least one contract. */
+/** Queue companies in scope that still need a partida lookup. */
 export async function queueNewWinners(db: D1Database, now: string, limit: number): Promise<number> {
   const before = await queued(db);
   await db
