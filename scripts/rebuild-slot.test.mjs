@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  advanceStageProgress,
   CLEAR_ROWS,
   clearFiles,
   dataVersionSql,
@@ -31,6 +32,7 @@ import {
   registryBatchSql,
   registryTables,
   rehydrate,
+  resetStageProgress,
   runRebuild,
   checkpointRun,
   shippedTables,
@@ -41,11 +43,13 @@ import {
   slotState,
   SlotVerdict,
   sqlite,
+  step,
   UNVERIFY_SQL,
   VERIFY_ATTEMPTS,
   verdictEvent,
   verifySlot,
 } from './rebuild-slot.mjs';
+import { progress } from './cacbg/progress.mjs';
 import { BREATHER_MS, HEAVY_ROWS } from './integrity-checks.mjs';
 import { insertStatements } from './ship-related-persons.mjs';
 import { d1FromSqlite } from '../packages/test-support/src/d1-sqlite.ts';
@@ -165,6 +169,8 @@ test('the refresh still carries the ownership statements the rebuild replays, an
 test('a long sqlite3 statement reports progress and a failing one rejects', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'rebuild-sqlite-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  resetStageProgress();
+  t.after(() => resetStageProgress());
   const lines = [];
   t.mock.method(console, 'log', (line) => lines.push(line));
   process.env.SIGMA_RUN_ID = 'test-run';
@@ -2585,4 +2591,141 @@ test('local declarations converge extract+candidates with bounded extend-baselin
     'catch-up-extend',
     'decide',
   ]);
+});
+
+test('advanceStageProgress and resetStageProgress maintain separate monotonic counters per stage', (t) => {
+  resetStageProgress();
+  t.after(() => resetStageProgress());
+
+  assert.equal(advanceStageProgress('declarations'), 1);
+  assert.equal(advanceStageProgress('declarations', 4), 5);
+  assert.equal(advanceStageProgress('precompute'), 1);
+  assert.equal(advanceStageProgress('declarations', 0), 6);
+  assert.equal(advanceStageProgress('declarations', -3), 7);
+  assert.equal(advanceStageProgress('declarations', Number.NaN), 8);
+  assert.equal(advanceStageProgress('precompute', 2), 3);
+
+  resetStageProgress();
+  assert.equal(advanceStageProgress('declarations'), 1);
+  assert.equal(advanceStageProgress('precompute'), 1);
+});
+
+test('consecutive step, sqlite, and fillSlot calls in the same stage emit strictly increasing progress', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rebuild-monotonic-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  resetStageProgress();
+  let fakeNow = Date.now();
+  const clock = t.mock.method(Date, 'now', () => (fakeNow += 6_000));
+  const logged = [];
+  t.mock.method(console, 'log', (line) => logged.push(line));
+  const forwardedStdout = [];
+  t.mock.method(process.stdout, 'write', (chunk) => {
+    forwardedStdout.push(String(chunk));
+    return true;
+  });
+  t.mock.method(process.stderr, 'write', () => true);
+  process.env.SIGMA_RUN_ID = 'test-monotonic';
+  t.after(() => {
+    clock.mock.restore();
+    progress('__test_reset__', 0, undefined, true);
+    resetStageProgress();
+    delete process.env.SIGMA_RUN_ID;
+  });
+
+  const stageEvents = (stageName) =>
+    logged
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((e) => e?.event === 'declarations_progress' && e.stage === stageName)
+      .map((e) => e.completed);
+
+  // 1. Consecutive child spawns in the same stage (`declarations`) never reset back to 0.
+  await step('declarations', [
+    '-e',
+    `console.log('substep-1'); console.log(JSON.stringify({ event: 'declarations_progress', stage: 'extract', completed: 1 }));`,
+  ]);
+  const afterFirstStep = stageEvents('declarations');
+  assert.deepEqual(afterFirstStep, [1, 2, 3]);
+  assert.ok(
+    forwardedStdout.some((s) => s.includes('"event":"rebuild_detail"')),
+    'child progress is forwarded as rebuild_detail',
+  );
+
+  await step('declarations', ['-e', `console.log('substep-2'); console.error('substep-2-err');`]);
+  const afterSecondStep = stageEvents('declarations');
+  assert.deepEqual(afterSecondStep, [1, 2, 3, 4, 5, 6]);
+
+  // 2. Consecutive sqlite() runs in the same stage (`precompute`) stay strictly increasing.
+  const sqlDb = join(dir, 'sql.sqlite');
+  await sqlite(
+    'precompute',
+    sqlDb,
+    `CREATE TABLE n1 AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2000000)
+     SELECT x FROM c;`,
+  );
+  const afterFirstSql = stageEvents('precompute');
+  assert.ok(afterFirstSql.length >= 1, 'first sqlite run emitted progress');
+
+  await sqlite(
+    'precompute',
+    sqlDb,
+    `CREATE TABLE n2 AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2000000)
+     SELECT x FROM c;`,
+  );
+  const afterSecondSql = stageEvents('precompute');
+  assert.ok(
+    afterSecondSql.length > afterFirstSql.length,
+    'second sqlite run emitted additional progress',
+  );
+  for (let i = 1; i < afterSecondSql.length; i++)
+    assert.ok(
+      afterSecondSql[i] > afterSecondSql[i - 1],
+      `sqlite completed must strictly increase: ${afterSecondSql}`,
+    );
+  assert.ok(
+    afterSecondSql[afterFirstSql.length] > afterFirstSql.at(-1),
+    'second sqlite run continues above the first high-water mark',
+  );
+
+  // 3. Consecutive fillSlot() calls in the same stage (`ship`) advance monotonically by chunk row counts.
+  const snap = join(dir, 'snap.sqlite');
+  const db = new DatabaseSync(snap);
+  db.exec(`CREATE TABLE parent (id INTEGER PRIMARY KEY);
+    CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));
+    INSERT INTO parent VALUES (1), (2);
+    INSERT INTO child VALUES (1, 1), (2, 1), (3, 2);`);
+  db.close();
+
+  const fillOpts = {
+    label: 'ship',
+    apply: () => {},
+    read: () => [{}],
+    served: new Set(['parent', 'child']),
+  };
+  fillSlot('sigma-test', snap, dir, fillOpts);
+  assert.deepEqual(stageEvents('ship'), [2, 5]);
+  fillSlot('sigma-test', snap, dir, fillOpts);
+  assert.deepEqual(stageEvents('ship'), [2, 5, 7, 10]);
+
+  // 4. Re-entering a stage via `stage(name)` preserves its high-water mark instead of resetting to 0.
+  assert.equal(advanceStageProgress('verify', 5), 5);
+  const ops = slotOps({
+    target: { name: 'sigma-test', id: '00000000-0000-4000-8000-000000000001' },
+    live: { name: 'sigma-live', id: '00000000-0000-4000-8000-000000000002' },
+    runId: 'test-monotonic',
+    commit: null,
+    work: dir,
+    today: '2026-11-29',
+    apply: () => {},
+    verifyRead: () => [],
+    liveSleep: () => {},
+  });
+  await assert.rejects(() => ops.verify(), /holds no finished ship/);
+  assert.deepEqual(stageEvents('verify'), [5]);
 });
