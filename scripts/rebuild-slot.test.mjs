@@ -21,6 +21,7 @@ import {
   fillSlot,
   finishBuild,
   emptySlot,
+  hasPendingRegistryWork,
   ifNotExists,
   migratedTables,
   NOT_SHIPPED,
@@ -1088,13 +1089,14 @@ function slotRun(
     } else if (args[0] === 'scripts/tr/rebuild-registry.mjs')
       await catchUp?.(arg('--db'), arg('--search-checkpoint-slot'), apply, args);
     else if (args[0] === 'scripts/related-persons-job.mjs') {
-      if (args.includes('--until')) {
+      const initial = args.includes('--until') && !args.includes('--from');
+      if (initial) {
         mkdirSync(arg('--work-dir'), { recursive: true });
         const source = new DatabaseSync(arg('--source-db'), { readOnly: true });
         source.prepare('VACUUM INTO ?').run(join(arg('--work-dir'), 'backfill.sqlite'));
         source.close();
       }
-      s.runDeclarations?.(arg('--work-dir'), args.includes('--until'), args);
+      s.runDeclarations?.(arg('--work-dir'), initial, args);
     }
   };
   const real = slotOps({
@@ -1365,12 +1367,13 @@ test('a resume reads the declarations under the run that prepared the slot', asy
   const resumed = slotRun(s, { runId: 'run-b' });
   await runRebuild({ resume: true }, resumed.ops);
   assert.equal(resumed.checkpoints(), 'run-a');
-  // Both halves of the job read under the same run.
+  // Every declarations pass reads under the same run.
   assert.deepEqual(
     resumed.steps
       .filter((st) => st.script === 'scripts/related-persons-job.mjs')
       .map((st) => [st.env.SIGMA_REBUILD, st.env.SIGMA_CHECKPOINT_RUN_ID]),
     [
+      ['1', 'run-a'],
       ['1', 'run-a'],
       ['1', 'run-a'],
     ],
@@ -1863,23 +1866,26 @@ test('the second extraction links the person from a name-search deed and the fin
     }
   };
   let baseline;
-  const runDeclarations = (work, candidates, args) => {
-    phases.push(candidates ? 'candidates' : 'extract and load');
+  const runDeclarations = (work, initial, args) => {
+    const isDecide = args.includes('--from') && !args.includes('--until');
+    phases.push(initial ? 'candidates' : isDecide ? 'decide and audit' : 'extract and candidates');
     const baselinePath = join(work, 'person-before.json');
     const output = execFileSync(
       process.execPath,
-      [...args.filter((a) => a !== '--r2'), ...(candidates ? ['--from', 'snapshot'] : [])],
+      [...args.filter((a) => a !== '--r2'), ...(initial ? ['--from', 'snapshot'] : [])],
       { env: { ...process.env, CACBG_RAW: raw, CACBG_STAGING: staging, CACBG_CORPUS_URL: '' } },
     ).toString();
     const filing = JSON.parse(readFileSync(join(staging, 'filings.jsonl'), 'utf8'));
-    if (candidates) {
+    if (initial) {
       baseline = readFileSync(baselinePath, 'utf8');
       assert.deepEqual(filing.identityEvidence, []);
-    } else {
-      assert.deepEqual(args.slice(-2), ['--from', 'extract']);
+    } else if (!isDecide) {
+      assert.deepEqual(args.slice(-4), ['--from', 'extract', '--until', 'candidates']);
       assert.equal(readFileSync(baselinePath, 'utf8'), baseline);
       assert.equal(filing.identityEvidence[0]?.registryIndent, indent);
       assert.match(output, /declarations_parse_cache.*"restored":1,"parsed":0/);
+    } else {
+      assert.deepEqual(args.slice(-2), ['--from', 'decide']);
       assert.match(output, /declarations_job_complete/);
     }
   };
@@ -1900,9 +1906,11 @@ test('the second extraction links the person from a name-search deed and the fin
     'candidates',
     'pass 2',
     'public ownership',
-    'extract and load',
+    'extract and candidates',
     'final catch-up',
     'public ownership',
+    'extract and candidates',
+    'decide and audit',
     'search',
   ]);
   assert.deepEqual(calls, [discovered, owner]);
@@ -1913,6 +1921,13 @@ test('the second extraction links the person from a name-search deed and the fin
   assert.equal(
     s.slot.prepare('SELECT outcome FROM registry_deeds WHERE eik = ?').get(owner)?.outcome,
     'ok',
+  );
+  assert.equal(
+    s.slot
+      .prepare('SELECT declaration_id FROM registry_requested_companies WHERE eik = ?')
+      .get(owner)?.declaration_id,
+    `ownership:${discovered}`,
+    'read public-ownership parent stays in registry_requested_companies',
   );
   assert.deepEqual(
     s.slot
@@ -2059,9 +2074,10 @@ for (const [mode, resume, knownOwner] of [
           ('${TEST_EIK}', '0000', '00190', 'partner', 'entity', '${owner}', 'СЪДРУЖНИК ТЕСТ ООД', '900', '1', '2020-01-01');`);
       return eiks;
     };
-    const declarations = (work, candidates) => {
+    const declarations = (work, initial, args) => {
       const dbPath = join(work, 'backfill.sqlite');
-      if (candidates) {
+      const candidates = args.includes('--until');
+      if (initial) {
         const db = new DatabaseSync(dbPath);
         db.exec(`INSERT INTO persons (id, name) VALUES ('person:prior', 'Предишен Тестов Примеров');
           INSERT INTO registry_requested_companies VALUES ('000000022', 'decl:old', 'СТАРО ТЕСТ ООД');
@@ -2173,10 +2189,8 @@ for (const [mode, resume, knownOwner] of [
     await runRebuild({ resume }, run.ops);
     assert.deepEqual(calls, [declared, owner, discovered]);
     assert.equal(run.ran.includes('registry'), !resume);
-    assert.deepEqual(
-      requests(s.slot),
-      knownOwner ? expectedRequests.filter(([eik]) => eik !== owner) : expectedRequests,
-    );
+    // Read public-ownership parent deeds stay in registry_requested_companies even once settled.
+    assert.deepEqual(requests(s.slot), expectedRequests);
     assert.deepEqual(nameRequests(s.slot), expectedNames);
     assert.deepEqual(
       s.slot
@@ -2399,4 +2413,176 @@ test('the runbook picks a registry-only person with a page from the built slot',
     `INSERT INTO person_registry_links VALUES ('p:1', '${TEST_INDENT}', 'k', 'e', '2026-11-20')`,
   );
   assert.equal(s.slot.prepare(query).get(), undefined);
+});
+
+test('hasPendingRegistryWork detects unread EIKs, unsearched/incomplete names, and unread hits', (t) => {
+  const s = builtSlot(t);
+  const run = (sql) => {
+    const db = new DatabaseSync(s.snapshot);
+    try {
+      db.exec(sql);
+    } finally {
+      db.close();
+    }
+  };
+  assert.equal(hasPendingRegistryWork(s.snapshot), false, 'empty snapshot has no pending work');
+
+  // 1. Unread 9-digit requested company EIK (13-digit branch is ignored).
+  run("INSERT INTO registry_requested_companies VALUES ('0000000000001', 'decl:1', 'КЛОН ТЕСТ');");
+  assert.equal(hasPendingRegistryWork(s.snapshot), false, 'non-9-digit request ignored');
+  run("INSERT INTO registry_requested_companies VALUES ('999000201', 'decl:1', 'ТЕСТ ЕИК ООД');");
+  assert.equal(hasPendingRegistryWork(s.snapshot), true, 'unread 9-digit request is pending');
+  run(
+    "INSERT INTO registry_deeds (eik, outcome, fetched_at) VALUES ('999000201', 'absent', '2026-11-20');",
+  );
+  assert.equal(hasPendingRegistryWork(s.snapshot), false, 'absent deed settles EIK request');
+
+  // 2. Unsearched or incomplete requested company name.
+  run(
+    "INSERT INTO registry_requested_names VALUES ('ТЕСТ НОВО ИМЕ', 'decl:1', 'ТЕСТ НОВО ИМЕ ООД');",
+  );
+  assert.equal(hasPendingRegistryWork(s.snapshot), true, 'unsearched requested name is pending');
+  run(
+    "INSERT INTO registry_company_searches VALUES ('ТЕСТ НОВО ИМЕ', '2026-11-20', 2, 1, 'incomplete');",
+  );
+  assert.equal(hasPendingRegistryWork(s.snapshot), true, 'incomplete name search is pending');
+  run("UPDATE registry_company_searches SET outcome = 'found' WHERE name_key = 'ТЕСТ НОВО ИМЕ';");
+  assert.equal(hasPendingRegistryWork(s.snapshot), false, 'complete search with no unread hits');
+
+  // 3. Unread 9-digit hit for a currently requested name (non-9-digit hit ignored).
+  run("INSERT INTO registry_company_hits VALUES ('ТЕСТ НОВО ИМЕ', '9990002020001');");
+  assert.equal(hasPendingRegistryWork(s.snapshot), false, 'non-9-digit hit ignored');
+  run("INSERT INTO registry_company_hits VALUES ('ТЕСТ НОВО ИМЕ', '999000202');");
+  assert.equal(hasPendingRegistryWork(s.snapshot), true, 'unread 9-digit hit is pending');
+  run(
+    "INSERT INTO registry_deeds (eik, outcome, fetched_at) VALUES ('999000202', 'ok', '2026-11-20');",
+  );
+  assert.equal(hasPendingRegistryWork(s.snapshot), false, 'read hit clears pending work');
+});
+
+test('local declarations converge extract+candidates with bounded extend-baseline catch-ups before decide', async (t) => {
+  // Case A: pass 0 introduces an unsearched name, pass 1 introduces an unread search hit, pass 2 converges.
+  const s = builtSlot(t);
+  const events = [];
+  let extractPasses = 0;
+  const run = slotRun(
+    {
+      ...s,
+      runDeclarations: (work, initial, args) => {
+        const db = new DatabaseSync(join(work, 'backfill.sqlite'));
+        try {
+          if (initial) {
+            events.push('initial-candidates');
+          } else if (args.includes('--until')) {
+            extractPasses++;
+            events.push(`extract-candidates-${extractPasses}`);
+            if (extractPasses === 1) {
+              db.exec(
+                "INSERT INTO registry_requested_names VALUES ('ТЕСТ АЛИАС', 'decl:1', 'ТЕСТ АЛИАС ООД');",
+              );
+            } else if (extractPasses === 2) {
+              db.exec("INSERT INTO registry_company_hits VALUES ('ТЕСТ АЛИАС', '999000301');");
+            }
+          } else {
+            events.push('decide');
+            assert.equal(
+              hasPendingRegistryWork(join(work, 'backfill.sqlite')),
+              false,
+              'all pending registry work settled before decide',
+            );
+          }
+        } finally {
+          db.close();
+        }
+      },
+    },
+    {
+      runId: 'converge',
+      register: registerOnePerson,
+      catchUp: async (dbPath, _slot, _apply, args) => {
+        const extend = args.includes('--extend-baseline');
+        events.push(extend ? 'catch-up-extend' : 'catch-up-initial');
+        const db = new DatabaseSync(dbPath);
+        try {
+          if (!extend) {
+            db.exec(
+              "UPDATE registry_entry_state SET baseline_status = 'ready', baseline_completed_at = '2026-11-20T01:00:00Z'",
+            );
+          } else if (extractPasses === 1) {
+            db.exec(
+              "INSERT OR REPLACE INTO registry_company_searches VALUES ('ТЕСТ АЛИАС', '2026-11-20', 1, 1, 'found');",
+            );
+          } else if (extractPasses === 2) {
+            db.exec(
+              "INSERT OR REPLACE INTO registry_deeds (eik, outcome, fetched_at) VALUES ('999000301', 'ok', '2026-11-20');",
+            );
+          }
+        } finally {
+          db.close();
+        }
+      },
+    },
+  );
+  await runRebuild({}, run.ops);
+  assert.deepEqual(events, [
+    'initial-candidates',
+    'catch-up-initial',
+    'extract-candidates-1',
+    'catch-up-extend',
+    'extract-candidates-2',
+    'catch-up-extend',
+    'extract-candidates-3',
+    'decide',
+  ]);
+
+  // Case B: loop is bounded to 3 passes even if pending work never clears.
+  const bounded = builtSlot(t);
+  const boundedEvents = [];
+  let n = 0;
+  const boundedRun = slotRun(
+    {
+      ...bounded,
+      runDeclarations: (work, initial, args) => {
+        if (initial) {
+          boundedEvents.push('initial-candidates');
+          return;
+        }
+        if (args.includes('--until')) {
+          n++;
+          boundedEvents.push(`extract-candidates-${n}`);
+          const db = new DatabaseSync(join(work, 'backfill.sqlite'));
+          try {
+            db.exec(
+              `INSERT OR IGNORE INTO registry_requested_names VALUES ('ТЕСТ НЕИЗЧЕРПАЕМ ${n}', 'decl:1', 'ТЕСТ ${n}');`,
+            );
+          } finally {
+            db.close();
+          }
+          return;
+        }
+        boundedEvents.push('decide');
+      },
+    },
+    {
+      runId: 'bounded',
+      catchUp: async (_dbPath, _slot, _apply, args) => {
+        boundedEvents.push(
+          args.includes('--extend-baseline') ? 'catch-up-extend' : 'catch-up-initial',
+        );
+      },
+    },
+  );
+  await boundedRun.ops.import();
+  await boundedRun.ops.local(new Map());
+  assert.deepEqual(boundedEvents, [
+    'initial-candidates',
+    'catch-up-initial',
+    'extract-candidates-1',
+    'catch-up-extend',
+    'extract-candidates-2',
+    'catch-up-extend',
+    'extract-candidates-3',
+    'catch-up-extend',
+    'decide',
+  ]);
 });

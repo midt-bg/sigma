@@ -862,6 +862,34 @@ const UNREAD_REGISTRY_REQUESTS = `FROM registry_requested_companies r
   WHERE length(r.eik) = 9 AND r.eik NOT GLOB '*[^0-9]*'
     AND NOT EXISTS (SELECT 1 FROM registry_deeds d WHERE d.eik = r.eik)`;
 
+/** Whether a declaration snapshot still asks the Trade Register for something: an unread EIK request,
+ *  an unsearched or incomplete company-name search, or a 9-digit search hit whose partida has not been read. */
+export function hasPendingRegistryWork(snapshotPath) {
+  const local = new DatabaseSync(snapshotPath, { readOnly: true });
+  try {
+    return Boolean(
+      local.prepare(`SELECT 1 ${UNREAD_REGISTRY_REQUESTS} LIMIT 1`).get() ||
+      local
+        .prepare(
+          `SELECT 1 FROM registry_requested_names rn
+             LEFT JOIN registry_company_searches s ON s.name_key = rn.name_key
+             WHERE s.name_key IS NULL OR s.outcome = 'incomplete' LIMIT 1`,
+        )
+        .get() ||
+      local
+        .prepare(
+          `SELECT 1 FROM registry_company_hits h
+             JOIN registry_requested_names rn ON rn.name_key = h.name_key
+             WHERE length(h.eik) = 9 AND h.eik NOT GLOB '*[^0-9]*'
+               AND NOT EXISTS (SELECT 1 FROM registry_deeds d WHERE d.eik = h.eik) LIMIT 1`,
+        )
+        .get(),
+    );
+  } finally {
+    local.close();
+  }
+}
+
 const REGISTRY_VERIFY_PAGE_SIZE = 500;
 
 function* registryPages(read, { select, table, key, condition, valid = () => true }) {
@@ -1278,18 +1306,15 @@ export function slotOps({
         );
       };
       await catchUp();
-      await declarations('--from', 'extract');
-
-      // Load can request an unread owner discovered in a newly read partida. Settle those requests
-      // and refresh the company labels before indexing or shipping the snapshot.
-      const local = new DatabaseSync(snapshot, { readOnly: true });
-      let unread;
-      try {
-        unread = local.prepare(`SELECT 1 ${UNREAD_REGISTRY_REQUESTS} LIMIT 1`).get();
-      } finally {
-        local.close();
+      // Pass 2 deeds can un-quarantine registry_alias declarations (adding newly declared names/EIKs)
+      // or expose 2nd-hop ownership parents. Converge extract + candidates with bounded catch-ups before
+      // decide/load/audit so the rebuild audit sees every searched name and fetched deed.
+      for (let pass = 0; pass < 3; pass++) {
+        await declarations('--from', 'extract', '--until', 'candidates');
+        if (!hasPendingRegistryWork(snapshot)) break;
+        await catchUp('--extend-baseline');
       }
-      if (unread) await catchUp('--extend-baseline');
+      await declarations('--from', 'decide');
 
       // 6. The people in the search index.
       stage('search');
