@@ -879,3 +879,128 @@ test('a relative declared against another company does not unsettle a family nam
   assert.equal(/A_namesake_unproven/.test(out), false, out);
   assert.equal(threw, false, out);
 });
+
+test('a name_stem link with a colliding non-winner deed holds only when all stem-sharing partidas prove the holder', () => {
+  const observations = fs.readFileSync(
+    path.join(ROOT, 'packages/db/migrations/0017_registry_identity_observations.sql'),
+    'utf8',
+  );
+  const historyMigration = fs.readFileSync(
+    path.join(ROOT, 'packages/db/migrations/0020_registry_company_history.sql'),
+    'utf8',
+  );
+  const observe = (eik, n, name) =>
+    `('${eik}','1','00190','${n}','2019-01-01',0,'${String(n).repeat(64)}','EGN','${name}','${name}','person','${'f'.repeat(64)}','2026-01-01')`;
+  const stemKey = K('ТЕСТ СТЕМ ЕООД');
+  const baseDeeds = `
+    CREATE TABLE registry_roles(eik,subject_id,subject_name,entry_number,subject_kind,role);
+    CREATE TABLE registry_deeds(eik TEXT PRIMARY KEY, name TEXT, legal_form TEXT, outcome TEXT);
+    ${observations}
+    ${historyMigration}
+    CREATE TABLE persons(id TEXT PRIMARY KEY, name TEXT);
+    INSERT INTO persons VALUES('p1','Иван Петров Тестов');
+    INSERT INTO registry_deeds VALUES
+      ('100000001','ТЕСТ СТЕМ','EOOD','ok'),
+      ('200000002','ТЕСТ СТЕМ','OOD','ok');
+    INSERT INTO registry_identity_snapshots VALUES('100000001','h','2026-01-01'),('200000002','h','2026-01-01');
+  `;
+  for (const [label, extra, axis] of [
+    [
+      'unique holder in winner partida passes',
+      `INSERT INTO registry_identity_observations VALUES ${observe('100000001', 1, 'Иван Петров Тестов')};`,
+      null,
+    ],
+    [
+      'unread non-winner stem-mate fails',
+      `DELETE FROM registry_identity_snapshots WHERE eik='200000002';
+       INSERT INTO registry_identity_observations VALUES ${observe('100000001', 1, 'Иван Петров Тестов')};`,
+      'A_namesake_unproven',
+    ],
+    [
+      'holder also in non-winner stem-mate fails',
+      `INSERT INTO registry_identity_observations VALUES
+         ${observe('100000001', 1, 'Иван Петров Тестов')},
+         ${observe('200000002', 2, 'Иван Петров Тестов')};`,
+      'A_namesake_unproven',
+    ],
+    [
+      'historic name collision in another unread partida fails',
+      `DELETE FROM registry_deeds WHERE eik='200000002';
+       INSERT INTO registry_deeds VALUES ('300000003','ДРУГО ИМЕ','OOD','ok');
+       INSERT INTO registry_identity_snapshots VALUES ('300000003','h3','2026-01-01');
+       INSERT INTO registry_company_history VALUES ('300000003','[{"name":"ТЕСТ СТЕМ","legalForm":"ООД"}]','h3','2026-01-01');
+       INSERT INTO registry_identity_observations VALUES
+         ${observe('100000001', 1, 'Иван Петров Тестов')},
+         ${observe('300000003', 2, 'Иван Петров Тестов')};`,
+      'A_namesake_unproven',
+    ],
+  ]) {
+    const { threw, out } = buildAndAudit({
+      bidders: [`'b1','ТЕСТ СТЕМ ЕООД','100000001',1`],
+      decls: [`'d1','p1'`],
+      dis: [`'d1','ТЕСТ СТЕМ'`],
+      links: [
+        `'il1','p1|100000001','p1','100000001','${stemKey}','name_stem','document','b1','owns',0,1000,'published'`,
+      ],
+      seals: [
+        `'p1|100000001','document','owner','role:owner:CR_F_19_L','2026-08-05','tr-rules-1','live'`,
+      ],
+      extraSql: baseDeeds + extra,
+    });
+    assert.equal(threw, Boolean(axis), `${label}: ${out}`);
+    if (axis) assert.match(out, new RegExp(axis), `${label}: ${out}`);
+  }
+
+  // Family name_stem link with stem collision uses name_stem matching to collect the relative's name.
+  for (const [registered, axis] of [
+    ['Мария Иванова Тестова', null],
+    ['Иван Петров Тестов', 'A_namesake_unproven'],
+  ]) {
+    const { threw, out } = buildAndAudit({
+      bidders: [`'b1','ТЕСТ СТЕМ ЕООД','100000001',1`],
+      decls: [`'d1','p1'`],
+      dis: [`'d1','ТЕСТ СТЕМ'`],
+      links: [
+        `'il1','p1|100000001|family','p1','100000001','${stemKey}','name_stem','document','b1','related',0,1000,'published'`,
+      ],
+      seals: [
+        `'p1|100000001|family','document','owner','role:owner:CR_F_19_L','2026-08-05','tr-rules-1','live'`,
+      ],
+      extraSql: `${baseDeeds}
+        CREATE TABLE related_persons_internal(id,declaration_id,related_name,related_kind,info,timing);
+        INSERT INTO related_persons_internal VALUES('r1','d1','Мария Иванова Тестова','stake_holder','ТЕСТ СТЕМ','annual');
+        INSERT INTO registry_identity_observations VALUES ${observe('100000001', 1, registered)};`,
+    });
+    assert.equal(threw, Boolean(axis), `family ${registered}: ${out}`);
+    if (axis) assert.match(out, new RegExp(axis), `family ${registered}: ${out}`);
+  }
+
+  // Legacy unique-stem fixture without registry identity tables still passes.
+  const legacy = buildAndAudit({
+    bidders: [`'b1','ТЕСТ СТЕМ ЕООД','100000001',1`],
+    decls: [`'d1','p1'`],
+    dis: [`'d1','ТЕСТ СТЕМ'`],
+    links: [
+      `'il1','p1|100000001','p1','100000001','${stemKey}','name_stem','document','b1','owns',0,1000,'published'`,
+    ],
+    seals: [
+      `'p1|100000001','document','owner','role:owner:CR_F_19_L','2026-08-05','tr-rules-1','live'`,
+    ],
+  });
+  assert.equal(legacy.threw, false, legacy.out);
+
+  // Stray EIK on a name_stem link is still caught by A_eik_mismatch.
+  const mismatch = buildAndAudit({
+    bidders: [`'b1','ТЕСТ СТЕМ ЕООД','100000001',1`, `'b2','ДРУГА ТЕСТ ЕООД','200000002',1`],
+    decls: [`'d1','p1'`],
+    dis: [`'d1','ТЕСТ СТЕМ'`],
+    links: [
+      `'il1','p1|200000002','p1','200000002','${stemKey}','name_stem','document','b2','owns',0,1000,'published'`,
+    ],
+    seals: [
+      `'p1|200000002','document','owner','role:owner:CR_F_19_L','2026-08-05','tr-rules-1','live'`,
+    ],
+  });
+  assert.equal(mismatch.threw, true, mismatch.out);
+  assert.match(mismatch.out, /A_eik_mismatch/, mismatch.out);
+});

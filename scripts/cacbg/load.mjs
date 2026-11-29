@@ -46,7 +46,10 @@ import { TR_DB } from '../tr/paths.mjs';
 // which the decision pass (scripts/tr/decide.mjs) reads and this pass does not. It calls them; this pass
 // reads what they decided.
 import { isSealedFact, RULES_VERSION } from '../tr/evidence.mjs';
-import { PUBLIC_OWNER_UNSETTLED_SQL } from '../../apps/etl/src/public-ownership.ts';
+import {
+  PUBLIC_OWNERSHIP_OWNERS_SQL,
+  PUBLIC_OWNER_UNSETTLED_SQL,
+} from '../../apps/etl/src/public-ownership.ts';
 import {
   fingerprint,
   loadCorrections,
@@ -573,6 +576,8 @@ const ownershipUnsettled = new Set();
       for (const o of owners)
         if (o.unread === 1 && /^\d{9}$/.test(String(o.owner)))
           request.run(String(o.owner), `ownership:${o.eik}`, String(o.name ?? ''));
+      for (const o of db.prepare(PUBLIC_OWNERSHIP_OWNERS_SQL).all())
+        request.run(String(o.owner), `ownership:${o.eik}`, String(o.name ?? ''));
     }
   }
 }

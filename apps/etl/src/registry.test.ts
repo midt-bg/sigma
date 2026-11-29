@@ -29,7 +29,7 @@ import {
   deferXml,
   derivePublicOwnership,
 } from './registry';
-import { PUBLIC_OWNER_UNSETTLED_SQL } from './public-ownership';
+import { PUBLIC_OWNERSHIP_OWNERS_SQL, PUBLIC_OWNER_UNSETTLED_SQL } from './public-ownership';
 
 describe('declaration name requests', () => {
   const now = '2026-11-30T00:00:00.000Z';
@@ -956,6 +956,58 @@ describe('derivePublicOwnership', () => {
           .map((r) => (r as { eik: string }).eik),
       ),
     ]).toEqual(['300000005']);
+    sqlite.close();
+  });
+
+  it('retains read corporate owners of co-owned companies even after settlement', async () => {
+    const { sqlite, db } = ownedTogether();
+    await derivePublicOwnership(db);
+    // Add an absent deed, a non-9-digit owner, a state-owned curated owner, a removed owner, and a private-only company.
+    sqlite.exec(`
+      INSERT INTO state_owned_eik (eik, ownership_kind, canonical_name)
+        VALUES ('300000088', 'state', 'ДЪРЖАВНО ПРЕДПРИЯТИЕ ТЕСТ');
+      INSERT INTO registry_roles (eik, sub_uic, field_ident, role, subject_kind, subject_id, subject_name, share, entry_number, added_on, removed_on) VALUES
+        ('300000004', '0000', '00190', 'partner', 'entity', '300000088', 'ДЪРЖАВНО ПРЕДПРИЯТИЕ ТЕСТ', '10', 'e1', '2020-01-01', NULL),
+        ('300000004', '0000', '00190', 'partner', 'entity', '3000000770001', 'КЛОН ТЕСТ ООД', '10', 'e1', '2020-01-01', NULL),
+        ('300000004', '0000', '00190', 'partner', 'entity', '300000066', 'ПРЕМАХНАТ ТЕСТ ООД', '10', 'e1', '2020-01-01', '2024-01-01'),
+        ('300000050', '0000', '00230', 'sole_owner', 'entity', '300000051', 'ЧАСТЕН ТЕСТ ООД', NULL, 'e1', '2020-01-01', NULL);
+      INSERT INTO registry_deeds (eik, name, legal_form, outcome, fetched_at) VALUES
+        ('300000099', 'ТЕСТ ГРУП', 'OOD', 'absent', '2026-10-01'),
+        ('300000088', 'ДЪРЖАВНО ПРЕДПРИЯТИЕ ТЕСТ', 'EAD', 'ok', '2026-10-01'),
+        ('300000066', 'ПРЕМАХНАТ ТЕСТ', 'OOD', 'ok', '2026-10-01'),
+        ('300000051', 'ЧАСТЕН ТЕСТ', 'OOD', 'ok', '2026-10-01');
+    `);
+    await derivePublicOwnership(db);
+    // Neither 300000001 nor 300000099 has an 'ok' deed yet; excluded rows do not appear.
+    expect(sqlite.prepare(PUBLIC_OWNERSHIP_OWNERS_SQL).all()).toEqual([]);
+
+    // Once 300000099 (corporate owner of 300000004) and 300000001 (settled municipal parent of 300000003)
+    // have outcome='ok' deeds, both are retained — even after 300000004 settles into public_owned_eik.
+    sqlite.exec(`
+      UPDATE registry_deeds SET outcome = 'ok' WHERE eik = '300000099';
+      INSERT INTO registry_deeds (eik, name, legal_form, outcome, fetched_at)
+        VALUES ('300000001', 'ТЕСТ ВОДА', 'OOD', 'ok', '2026-10-01');
+      INSERT INTO registry_roles (eik, sub_uic, field_ident, role, subject_kind, subject_id, subject_name, share, entry_number, added_on)
+        VALUES ${together('300000099', 'sole_owner', 'entity', '000000011', 'Община Тестово', null)};
+    `);
+    await derivePublicOwnership(db);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT eik FROM public_owned_eik WHERE eik IN ('300000003','300000004') ORDER BY eik",
+        )
+        .all()
+        .map((r) => (r as { eik: string }).eik),
+    ).toEqual(['300000003', '300000004']);
+    expect(
+      sqlite
+        .prepare(PUBLIC_OWNERSHIP_OWNERS_SQL)
+        .all()
+        .map((r) => ({ ...r })),
+    ).toEqual([
+      { eik: '300000003', owner: '300000001', name: 'ТЕСТ ВОДА ООД' },
+      { eik: '300000004', owner: '300000099', name: 'ТЕСТ ГРУП ООД' },
+    ]);
     sqlite.close();
   });
 });

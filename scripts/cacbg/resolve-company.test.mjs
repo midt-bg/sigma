@@ -131,3 +131,31 @@ test('namesake companies resolve to the one partida that names the declarant', (
   assert.ok(namesCompany('„Генерик“ ООД', 'registry_namesake', ['ГЕНЕРИК ООД']));
   assert.ok(!namesCompany('„Генерик“ ООД', 'registry_namesake', ['АЛФА ЕООД']));
 });
+
+test('multi-EIK name_stem collisions disambiguate through namesake and otherwise expose candidate EIKs', () => {
+  const byStem = stemIndex([
+    ...companies.map(([eik, name]) => ({ eik, name })),
+    { eik: '777777774', name: 'СТЕМИКС ЕООД' },
+    { eik: '888888883', name: 'СТЕМИКС ООД' },
+  ]);
+  const asked = [];
+  const resolved = resolveDeclaredCompany('СТЕМИКС', {
+    byKey,
+    bidderByEik,
+    byStem,
+    namesake: (eiks) => {
+      asked.push(eiks);
+      return eiks.includes('777777774') ? '777777774' : null;
+    },
+  });
+  assert.deepEqual(resolved, { eik: '777777774', method: 'name_stem' });
+  assert.deepEqual(asked, [['777777774', '888888883']]);
+
+  const unresolved = resolveDeclaredCompany('СТЕМИКС', {
+    byKey,
+    bidderByEik,
+    byStem,
+    namesake: () => null,
+  });
+  assert.deepEqual(unresolved, { ambiguous: true, eiks: ['777777774', '888888883'] });
+});

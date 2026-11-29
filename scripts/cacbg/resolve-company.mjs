@@ -93,5 +93,8 @@ export function resolveDeclaredCompany(
   const named = companyCandidates(entity);
   const stems = byStem.get(companyNameStem(named.length ? named[0] : entity));
   if (!stems) return null;
-  return stems.size === 1 ? { eik: [...stems][0], method: 'name_stem' } : { ambiguous: true };
+  if (stems.size === 1) return { eik: [...stems][0], method: 'name_stem' };
+  if (!namesake) return { ambiguous: true };
+  const picked = namesake([...stems]) ?? null;
+  return picked ? { eik: picked, method: 'name_stem' } : { ambiguous: true, eiks: [...stems] };
 }

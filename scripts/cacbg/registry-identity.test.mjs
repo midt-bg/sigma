@@ -374,3 +374,32 @@ test('an unread procurement namesake is visible to identity resolution too', () 
     db.close();
   }
 });
+
+test('a multi-EIK name_stem collision resolves when every stem-sharing partida is read and names the holder in one', () => {
+  const { db, add, name } = fixture();
+  try {
+    // 123456789 is А ТЕСТ ПРО ООД; 987654321 shares the stem А ТЕСТ ПРО with a different legal form.
+    db.exec("UPDATE registry_deeds SET name='А ТЕСТ ПРО', legal_form='EOOD' WHERE eik='987654321'");
+    add('123456789', 'a'.repeat(64), name);
+    db.exec("INSERT INTO registry_identity_snapshots VALUES('123456789','h','2026-01-01')");
+    // The colliding stem-mate is unread: must stay ambiguous and surface both candidate EIKs.
+    assert.deepEqual(declaredCompanyResolver(db)('А ТЕСТ ПРО', [name]), {
+      ambiguous: true,
+      eiks: ['123456789', '987654321'],
+    });
+    // Once the stem-mate is read and does not name the holder, the stem resolves to 123456789.
+    db.exec("INSERT INTO registry_identity_snapshots VALUES('987654321','h','2026-01-01')");
+    add('987654321', 'b'.repeat(64), 'Петър Димитров Примеров');
+    const resolved = declaredCompanyResolver(db)('А ТЕСТ ПРО', [name]);
+    assert.equal(resolved.eik, '123456789');
+    assert.equal(resolved.method, 'name_stem');
+    // If the holder also appears in the stem-mate, it becomes ambiguous again.
+    add('987654321', 'c'.repeat(64), name);
+    assert.deepEqual(declaredCompanyResolver(db)('А ТЕСТ ПРО', [name]), {
+      ambiguous: true,
+      eiks: ['123456789', '987654321'],
+    });
+  } finally {
+    db.close();
+  }
+});

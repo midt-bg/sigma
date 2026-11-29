@@ -149,3 +149,27 @@ export const PUBLIC_OWNER_UNSETTLED_SQL = `WITH ${PUBLIC_BODY}, ${CANDIDATES}, $
       AND (MAX(public = 0 AND unread = 1) = 1 OR MAX(role = 'partner' AND COALESCE(amount, 0) <= 0) = 1)
   )
   ORDER BY eik, owner`;
+
+/** Standing 9-digit corporate owners whose read partidas already participate in judging companies with a
+ *  standing public owner. Retained in `registry_requested_companies` even after the child settles into
+ *  `public_owned_eik`, so rebuild audits keep them in scope and daily tracking follows the parent. */
+export const PUBLIC_OWNERSHIP_OWNERS_SQL = `WITH ${PUBLIC_BODY}, co_owned AS MATERIALIZED (
+    SELECT DISTINCT r.eik FROM registry_roles r
+    WHERE r.subject_kind = 'entity' AND r.role IN ('sole_owner', 'partner')
+      AND r.removed_on IS NULL AND r.uncertain_after IS NULL
+      AND (r.subject_id IN (SELECT eik FROM public_body)
+        OR ${nameHas(MUNICIPALITY_WORDS, 'r.subject_name')} OR ${nameHas(STATE_WORDS, 'r.subject_name')}
+        OR r.subject_id IN (SELECT eik FROM state_owned_eik WHERE ownership_kind = 'state')
+        OR r.subject_id IN (SELECT eik FROM public_owned_eik))
+  )
+  SELECT DISTINCT r.eik, r.subject_id AS owner, r.subject_name AS name
+  FROM registry_roles r
+  WHERE r.eik IN (SELECT eik FROM co_owned)
+    AND r.subject_kind = 'entity' AND r.role IN ('sole_owner', 'partner')
+    AND r.removed_on IS NULL AND r.uncertain_after IS NULL
+    AND length(r.subject_id) = 9 AND r.subject_id NOT GLOB '*[^0-9]*'
+    AND r.subject_id NOT IN (SELECT eik FROM public_body)
+    AND NOT COALESCE(${nameHas(MUNICIPALITY_WORDS, 'r.subject_name')} OR ${nameHas(STATE_WORDS, 'r.subject_name')}, 0)
+    AND r.subject_id NOT IN (SELECT eik FROM state_owned_eik WHERE ownership_kind = 'state')
+    AND EXISTS (SELECT 1 FROM registry_deeds d WHERE d.eik = r.subject_id AND d.outcome = 'ok')
+  ORDER BY r.eik, r.subject_id`;
