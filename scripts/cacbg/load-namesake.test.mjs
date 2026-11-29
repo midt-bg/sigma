@@ -46,6 +46,11 @@ const PARTIDAS = {
   300000014: ['ВАСИЛ ТЕСТОВ ПРИМЕРОВ'],
   300000016: ['ДИМО ДРУГОВ ЧУЖДЕНЦОВ'],
   300000018: ['НИКОЛАЙ ИВАНОВ ПРИМЕРОВ'],
+  // ТЕСТ СТЕМ: a winner (300000020) and a non-winner sharing its stem (300000022), both read.
+  300000020: ['ПЕТЪР ТЕСТОВ ПРИМЕРОВ', 'СОФИЯ ИВАНОВА ТЕСТОВА'],
+  300000022: ['ДИМО ДРУГОВ ЧУЖДЕНЦОВ'],
+  // ТЕСТ СТЕМ НЕПРОЧЕТЕН: winner (300000024) read, non-winner stem-mate (300000026) unread.
+  300000024: ['РАДОСЛАВ ТЕСТОВ ПРИМЕРОВ'],
 };
 
 before(() => {
@@ -71,7 +76,9 @@ before(() => {
       ('eik:300000012','ТЕСТ ТРИ ООД','300000012',1,'Варна',NULL),
       ('eik:300000014','ТЕСТ ВОДА ООД','300000014',1,'София','state'),
       ('eik:300000016','ТЕСТ ВОДА ООД','300000016',1,'Варна',NULL),
-      ('eik:300000018','ТЕСТ ИСТОРИЯ ЕООД','300000018',1,'София',NULL);
+      ('eik:300000018','ТЕСТ ИСТОРИЯ ЕООД','300000018',1,'София',NULL),
+      ('eik:300000020','ТЕСТ СТЕМ ЕООД','300000020',1,'София',NULL),
+      ('eik:300000024','ТЕСТ СТЕМ НЕПРОЧЕТЕН ЕООД','300000024',1,'София',NULL);
     INSERT INTO contracts VALUES
       ('c1','t1','eik:300000004','2024-05-01',50000),
       ('c2','t1','eik:300000006','2024-05-01',40000),
@@ -79,7 +86,9 @@ before(() => {
       ('c4','t1','eik:300000012','2024-05-01',20000),
       ('c5','t1','eik:300000014','2024-05-01',20000),
       ('c6','t1','eik:300000016','2024-05-01',20000),
-      ('c7','t1','eik:300000018','2024-05-01',20000);
+      ('c7','t1','eik:300000018','2024-05-01',20000),
+      ('c8','t1','eik:300000020','2024-05-01',20000),
+      ('c9','t1','eik:300000024','2024-05-01',20000);
     CREATE TABLE registry_deeds(eik TEXT PRIMARY KEY, name TEXT, legal_form TEXT, outcome TEXT);
     CREATE TABLE registry_company_history(eik TEXT PRIMARY KEY, names_json TEXT, source_hash TEXT, fetched_at TEXT);
     CREATE TABLE state_owned_eik(eik TEXT PRIMARY KEY, ownership_kind TEXT, canonical_name TEXT);
@@ -90,7 +99,11 @@ before(() => {
       ('300000010','ТЕСТ ТРИ','OOD','ok'),
       ('300000014','ТЕСТ ВОДА','OOD','ok'),
       ('300000016','ТЕСТ ВОДА','OOD','ok'),
-      ('300000018','ТЕСТ ИСТОРИЯ','EOOD','ok');
+      ('300000018','ТЕСТ ИСТОРИЯ','EOOD','ok'),
+      ('300000020','ТЕСТ СТЕМ','EOOD','ok'),
+      ('300000022','ТЕСТ СТЕМ','OOD','ok'),
+      ('300000024','ТЕСТ СТЕМ НЕПРОЧЕТЕН','EOOD','ok'),
+      ('300000026','ТЕСТ СТЕМ НЕПРОЧЕТЕН','OOD','ok');
   `);
   for (const m of [
     '0003_related_persons_foundation',
@@ -235,6 +248,27 @@ before(() => {
       person: 'Васил Тестов Примеров',
       entity: 'ТЕСТ ВОДА ООД',
     }),
+    // Own and family name_stem declarations where a non-winner shares the same stem, both partidas read.
+    stake({
+      xmlFile: 'S1.xml',
+      controlHash: 'S1',
+      person: 'Петър Тестов Примеров',
+      entity: 'ТЕСТ СТЕМ',
+    }),
+    stake({
+      xmlFile: 'S2.xml',
+      controlHash: 'S2',
+      person: 'Стефан Тестов Примеров',
+      entity: 'ТЕСТ СТЕМ',
+      holderRelation: 'related',
+    }),
+    // Stem-sharing non-winner is unread: must stay ambiguous.
+    stake({
+      xmlFile: 'S3.xml',
+      controlHash: 'S3',
+      person: 'Радослав Тестов Примеров',
+      entity: 'ТЕСТ СТЕМ НЕПРОЧЕТЕН',
+    }),
   ];
   fs.writeFileSync(
     path.join(STAGING, 'holdings.jsonl'),
@@ -242,19 +276,36 @@ before(() => {
   );
   fs.writeFileSync(
     path.join(STAGING, 'related.jsonl'),
-    JSON.stringify({
-      folder: '2024',
-      xmlFile: 'C.xml',
-      year: '2024',
-      person: 'Цветан Тестов Примеров',
-      institution: 'Община Тест',
-      category: 'Кметове и общински съветници',
-      work: 'Община Тест',
-      related_name: 'Мария Иванова Тестова',
-      related_kind: 'stake_holder',
-      info: 'ТЕСТ ДВА ООД',
-      timing: 'annual',
-    }) + '\n',
+    [
+      {
+        folder: '2024',
+        xmlFile: 'C.xml',
+        year: '2024',
+        person: 'Цветан Тестов Примеров',
+        institution: 'Община Тест',
+        category: 'Кметове и общински съветници',
+        work: 'Община Тест',
+        related_name: 'Мария Иванова Тестова',
+        related_kind: 'stake_holder',
+        info: 'ТЕСТ ДВА ООД',
+        timing: 'annual',
+      },
+      {
+        folder: '2024',
+        xmlFile: 'S2.xml',
+        year: '2024',
+        person: 'Стефан Тестов Примеров',
+        institution: 'Община Тест',
+        category: 'Кметове и общински съветници',
+        work: 'Община Тест',
+        related_name: 'София Иванова Тестова',
+        related_kind: 'stake_holder',
+        info: 'ТЕСТ СТЕМ',
+        timing: 'annual',
+      },
+    ]
+      .map((r) => JSON.stringify(r))
+      .join('\n') + '\n',
   );
   fs.writeFileSync(
     path.join(STAGING, 'filings.jsonl'),
@@ -271,8 +322,8 @@ before(() => {
         ? {
             registry: fixtureRegistry(eik, {
               owners: PARTIDAS[eik],
-              form: eik === '300000018' ? 'EOOD' : 'OOD',
-              suffix: eik === '300000018' ? 'ЕООД' : 'ООД',
+              form: ['300000018', '300000020', '300000024'].includes(eik) ? 'EOOD' : 'OOD',
+              suffix: ['300000018', '300000020', '300000024'].includes(eik) ? 'ЕООД' : 'ООД',
             }),
           }
         : null,
@@ -400,4 +451,18 @@ test('a registry-only historic EIK proof cannot displace a valid winner-name cla
     ),
     [{ first_declared_year: '2024', last_declared_year: '2024' }],
   );
+});
+
+test('a non-winner sharing a stem disambiguates name_stem via namesake once all stem-sharing deeds are read', () => {
+  assert.deepEqual(links('Петър Тестов Примеров'), [
+    { eik: '300000020', match_method: 'name_stem', relation: 'owns' },
+  ]);
+  assert.deepEqual(companiesOf('S1.xml'), [{ eik: '300000020', match_method: 'name_stem' }]);
+  assert.deepEqual(links('Стефан Тестов Примеров'), [
+    { eik: '300000020', match_method: 'name_stem', relation: 'related' },
+  ]);
+  assert.deepEqual(companiesOf('S2.xml'), [{ eik: '300000020', match_method: 'name_stem' }]);
+  // Unread non-winner stem-mate blocks resolution.
+  assert.deepEqual(links('Радослав Тестов Примеров'), []);
+  assert.deepEqual(companiesOf('S3.xml'), []);
 });

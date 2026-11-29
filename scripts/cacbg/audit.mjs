@@ -20,7 +20,7 @@ import { namesakeResolver, registryCompanyResolver } from './registry-identity.m
 import { declarantGuidEvidence, DECLARANT_GUID_RULE } from './declarant-guid.mjs';
 import { documentFingerprint } from './source-identity.mjs';
 import { declaredEiks } from './extract-companies.mjs';
-import { namesCompany } from './resolve-company.mjs';
+import { namesCompany, stemIndex } from './resolve-company.mjs';
 import { RULES_VERSION, isSealedFact } from '../tr/evidence.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -28,21 +28,52 @@ const DB = process.env.CACBG_DB || path.join(ROOT, 'data/work/backfill.sqlite');
 const STAGING = process.env.CACBG_STAGING || path.join(ROOT, 'scratch/cacbg/staging');
 const SNAPSHOT = path.join(STAGING, 'published-snapshot.json');
 const WITHHELD = path.join(STAGING, 'audit-withheld.json');
-const { companyNameKey } = await import('../../packages/shared/src/company-name-key.ts');
+const { companyNameKey, companyNameStem } =
+  await import('../../packages/shared/src/company-name-key.ts');
 
 fs.rmSync(`${DB}.audited.json`, { force: true });
 fs.rmSync(WITHHELD, { force: true });
 const db = new DatabaseSync(DB, { readOnly: true });
+const hasTable = (name) => db.prepare('SELECT 1 FROM sqlite_master WHERE name=?').get(name);
 
 // 1. Rebuild key → {valid ЕИК set, sample names} from ALL bidders — the ground truth the guard rests on.
 const byKey = new Map();
+const stemCompanies = [];
 for (const b of db.prepare('SELECT name, eik_normalized, eik_valid FROM bidders').all()) {
   const k = companyNameKey(b.name);
   let rec = byKey.get(k);
   if (!rec) byKey.set(k, (rec = { valid: new Set(), names: new Set() }));
   rec.names.add(b.name);
-  if (b.eik_valid && b.eik_normalized) rec.valid.add(b.eik_normalized);
+  if (b.eik_valid && b.eik_normalized) {
+    rec.valid.add(b.eik_normalized);
+    stemCompanies.push({ eik: b.eik_normalized, name: b.name });
+  }
 }
+if (hasTable('registry_deeds')) {
+  for (const r of db
+    .prepare("SELECT eik, name FROM registry_deeds WHERE outcome = 'ok' AND name IS NOT NULL")
+    .all()) {
+    stemCompanies.push({ eik: r.eik, name: r.name });
+  }
+}
+if (hasTable('registry_company_history') && hasTable('registry_identity_snapshots')) {
+  for (const r of db
+    .prepare(
+      'SELECT h.eik, h.names_json FROM registry_company_history h JOIN registry_identity_snapshots s USING(eik) WHERE h.source_hash = s.source_hash',
+    )
+    .all()) {
+    let names = [];
+    try {
+      names = JSON.parse(r.names_json) ?? [];
+    } catch {
+      continue;
+    }
+    for (const n of names)
+      if (n?.name)
+        stemCompanies.push({ eik: r.eik, name: n.legalForm ? `${n.name} ${n.legalForm}` : n.name });
+  }
+}
+const byStem = stemIndex(stemCompanies);
 
 const published = db
   .prepare(
@@ -274,7 +305,6 @@ const namesakeOf = namesakeResolver(db);
 // The names the register may show for a link's holder: every spelling of the declarant for their own stake,
 // the relatives their declarations name as stake holders for a family one. Read on the first namesake link
 // only, so older inputs without these tables still audit.
-const hasTable = (name) => db.prepare('SELECT 1 FROM sqlite_master WHERE name=?').get(name);
 let holderStmts;
 // The loader asks the register about the holder each declaration names for THIS stake, one declaration at
 // a time: for a family stake, the relatives that declaration lists against this company. The audit asks the
@@ -312,7 +342,7 @@ const holderNameSets = (l, companyNames) => {
   const byDeclaration = new Map();
   for (const r of holderStmts.relatives?.all(l.person_id) ?? []) {
     if (own.size && !own.has(r.declaration_id)) continue;
-    if (!namesCompany(r.info ?? '', 'registry_namesake', companyNames)) continue;
+    if (!namesCompany(r.info ?? '', l.match_method, companyNames)) continue;
     byDeclaration.set(r.declaration_id, [...(byDeclaration.get(r.declaration_id) ?? []), r]);
   }
   return [...byDeclaration.values()].map(names);
@@ -350,6 +380,35 @@ for (const l of published) {
         'A_namesake_unproven',
         `key ${l.entity_key} → {${[...rec.valid].join(',')}}; the register does not name the holder in ${l.eik} alone, or a namesake partida is unread`,
       );
+  } else if (l.match_method === 'name_stem') {
+    if (!rec.valid.has(l.eik)) {
+      flag(
+        l,
+        'A_eik_mismatch',
+        `name_stem published ${l.eik}, not among key ${l.entity_key}'s valid winners {${[...rec.valid].join(',')}}`,
+      );
+    } else {
+      const stem = companyNameStem(l.bidder_name);
+      const stemEiks = new Set([...rec.valid, ...(byStem.get(stem) ?? [])]);
+      if (stemEiks.size > 1) {
+        if (
+          !holderNameSets(l, [...rec.names]).some(
+            (holders) => namesakeOf([...stemEiks], holders) === l.eik,
+          )
+        )
+          flag(
+            l,
+            'A_namesake_unproven',
+            `stem ${stem} → {${[...stemEiks].join(',')}}; the register does not name the holder in ${l.eik} alone, or a namesake partida is unread`,
+          );
+      } else if (rec.valid.size !== 1 || [...rec.valid][0] !== l.eik) {
+        flag(
+          l,
+          'A_eik_mismatch',
+          `key resolves to ${[...rec.valid][0]} but link published ${l.eik}`,
+        );
+      }
+    }
   } else if (rec.valid.size !== 1)
     flag(
       l,
