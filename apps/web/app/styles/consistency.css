@@ -980,7 +980,7 @@ td .chip {
     outline: 1px solid CanvasText;
   }
 }
-@media (forced-colors: active) and (min-width: 961px) {
+@media (forced-colors: active) and (min-width: 1061px) {
   .site-nav a:not([aria-current='page']) {
     border-bottom-style: none;
     padding-bottom: 6px;

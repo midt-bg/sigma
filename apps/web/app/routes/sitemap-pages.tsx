@@ -11,6 +11,7 @@ const PAGES: Page[] = [
   { loc: '/companies' },
   { loc: '/authorities' },
   { loc: '/contracts' },
+  { loc: '/plans' },
   { loc: '/analytics' },
   { loc: '/flows' },
   { loc: '/network' },

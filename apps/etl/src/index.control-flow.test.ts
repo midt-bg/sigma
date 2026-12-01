@@ -16,7 +16,7 @@ vi.mock('../../../scripts/work-staging-schema.sql', () => ({ default: 'WORK_STAG
 type GateLog = { info: (e: object) => void; warn: (e: object) => void; error: (e: object) => void };
 
 // Hoisted so the vi.mock factories (themselves hoisted above the imports) can close over them.
-const { ingest, eop, integrity } = vi.hoisted(() => ({
+const { ingest, eop, eopCatalog, integrity } = vi.hoisted(() => ({
   ingest: {
     acquireRefreshLease: vi.fn(async (): Promise<RefreshLease> => ({
       acquired: true,
@@ -41,6 +41,7 @@ const { ingest, eop, integrity } = vi.hoisted(() => ({
     })),
     createTransientStaging: vi.fn(async () => {}),
     dropTransientStaging: vi.fn(async () => {}),
+    EOP_ACTIVE_TENDER_STATUS_CODES: [1, 5, 2, 6] as const,
     refreshDerivedContractCount: vi.fn(async () => 42),
     pendingTouchedRows: vi.fn(async () => ({ contracts: 0, bidders: 0, authorities: 0, total: 0 })),
     refreshSliceStatementGroups: vi.fn(() => [
@@ -63,6 +64,19 @@ const { ingest, eop, integrity } = vi.hoisted(() => ({
     windowDays: vi.fn((): string[] => ['2026-06-07']),
     ingestBucketDay: vi.fn(),
   },
+  eopCatalog: {
+    syncActiveTendersForStatusToD1: vi.fn(
+      async (
+        _db: unknown,
+        status: number,
+      ): Promise<{ status: number; sourceTotal: number; written: number }> => ({
+        status,
+        sourceTotal: 2,
+        written: 2,
+      }),
+    ),
+    finalizeActiveTendersSyncToD1: vi.fn(async () => {}),
+  },
   integrity: {
     runServedIntegrityGate: vi.fn(
       async (_db: unknown, _log: GateLog): Promise<{ ok: boolean; violations: string[] }> => ({
@@ -74,6 +88,7 @@ const { ingest, eop, integrity } = vi.hoisted(() => ({
 }));
 vi.mock('@sigma/ingest', () => ingest);
 vi.mock('./eop', () => eop);
+vi.mock('./eop-catalog', () => eopCatalog);
 // The real `incompleteCheck` (it only reads an error message); the gate itself is mocked.
 vi.mock('./integrity', async (original) => ({ ...(await original()), ...integrity }));
 
@@ -1455,5 +1470,82 @@ describe('RefreshWorkflow.run — the stored verdict', () => {
     await run();
 
     expect(ingest.recordRefreshVerdict).not.toHaveBeenCalled();
+  });
+});
+
+describe('RefreshWorkflow — active tenders catalog refresh', () => {
+  it('runs bounded per-status steps and finalize when EOP_SERVICE_BASE_URL is configured', async () => {
+    eop.computeWorkerCatchupPlan.mockResolvedValue(PLAN);
+    eop.ingestBucketDay.mockResolvedValue(dayResult({ baseContracts: 1 }));
+    const wf = new RefreshWorkflow({} as never, {
+      DB,
+      REFRESH: {} as Workflow,
+      EOP_SERVICE_BASE_URL: 'https://service.eop.test',
+    });
+    const names: string[] = [];
+
+    const result = await wf.run({ payload: {} } as never, fakeStep(names) as never);
+
+    expect(result.activeTenders).toEqual({ ok: true, written: 8, sourceTotal: 8 });
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'sync-active-tenders:status:1',
+        'sync-active-tenders:status:5',
+        'sync-active-tenders:status:2',
+        'sync-active-tenders:status:6',
+        'sync-active-tenders:finalize',
+      ]),
+    );
+    expect(eopCatalog.syncActiveTendersForStatusToD1).toHaveBeenCalledTimes(4);
+    expect(eopCatalog.finalizeActiveTendersSyncToD1).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes active tenders even on a zero-ingest procurement window', async () => {
+    eop.computeWorkerCatchupPlan.mockResolvedValue(PLAN);
+    eop.ingestBucketDay.mockResolvedValue(dayResult());
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const wf = new RefreshWorkflow({} as never, {
+      DB,
+      REFRESH: {} as Workflow,
+      EOP_SERVICE_BASE_URL: 'https://service.eop.test',
+    });
+    const names: string[] = [];
+
+    const result = await wf.run({ payload: {} } as never, fakeStep(names) as never);
+
+    expect(result.staged).toBe(0);
+    expect(result.activeTenders).toEqual({ ok: true, written: 8, sourceTotal: 8 });
+    expect(names).toContain('sync-active-tenders:finalize');
+  });
+
+  it('logs a structured warning without failing the main refresh when service.eop.bg is unavailable', async () => {
+    eop.computeWorkerCatchupPlan.mockResolvedValue(PLAN);
+    eop.ingestBucketDay.mockResolvedValue(dayResult({ baseContracts: 1 }));
+    eopCatalog.syncActiveTendersForStatusToD1.mockRejectedValueOnce(new Error('HTTP 503'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const wf = new RefreshWorkflow({} as never, {
+      DB,
+      REFRESH: {} as Workflow,
+      EOP_SERVICE_BASE_URL: 'https://service.eop.test',
+    });
+    const names: string[] = [];
+
+    const result = await wf.run({ payload: {} } as never, fakeStep(names) as never);
+
+    expect(result.integrity).toBe('ok');
+    expect(result.activeTenders).toEqual({ ok: false, written: 0, sourceTotal: 0 });
+    expect(eopCatalog.finalizeActiveTendersSyncToD1).not.toHaveBeenCalled();
+    const warns = warn.mock.calls.map((c) => JSON.parse(String(c[0])));
+    expect(warns).toContainEqual({
+      level: 'warn',
+      event: 'etl_active_tenders_sync_failed',
+      baseUrl: 'https://service.eop.test',
+      error: 'HTTP 503',
+    });
+
+    // Non-Error rejection also logs cleanly
+    eopCatalog.syncActiveTendersForStatusToD1.mockRejectedValueOnce('socket reset');
+    const result2 = await wf.run({ payload: {} } as never, fakeStep([]) as never);
+    expect(result2.activeTenders).toEqual({ ok: false, written: 0, sourceTotal: 0 });
   });
 });

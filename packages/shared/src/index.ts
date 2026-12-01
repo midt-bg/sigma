@@ -6,3 +6,4 @@ export * from './institution';
 export * from './office-organizations';
 export * from './public-stakes';
 export * from './office-status';
+export * from './eop-plans';

@@ -919,6 +919,34 @@ web app-ът го чете без повторен import. Work базата (`d
 - Remote D1 deploy (схема + domain ship към remote) — нужно е явно одобрение за всеки deploy.
 - Извеждане от употреба на наследения CLI slice път.
 
+## Индикативни годишни планове (чл. 230а ЗОП) и текущи процедури (`service.eop.bg`)
+
+Освен дневната архивна емисия на сключените договори (`storage.eop.bg`), СИГМА поддържа два живи каталога от публичния JSON API на ЦАИС ЕОП (`service.eop.bg`, миграция `0033_plans_and_active_tenders.sql`):
+
+- **Индикативни годишни планове за обществени поръчки** (`procurement_plans`, `procurement_plan_stats`, `procurement_plans_fts`) — публикувани по чл. 230а ЗОП (напр. план-график 2027 г.), с предварително изчислени агрегати по вид поръчка, CPV раздел, месец (включително `unspecified` за липсващи или извъндиапазонни дати) и вид процедура.
+- **Текущи публикувани процедури** (`active_tenders`, `active_tender_stats`, `active_tenders_fts`) — статуси `1` (Отворена), `5` (Спряна), `2` (Затворена) и `6` (Сложна), с автоматична конверсия BGN → EUR по фиксирания курс `1.95583`.
+
+### Възпроизводимо CLI зареждане (`pnpm sync:eop-catalog`)
+
+`scripts/eop/sync-eop-catalog.mjs` сваля, валидира (с SHA-256 манифест) и зарежда двата каталога в gzip-JSONL snapshot, локален SQLite или D1:
+
+```bash
+# Сваляне на проверен локален snapshot (планове 2027 + текущи процедури)
+pnpm sync:eop-catalog --out data/eop-catalog --year 2027
+
+# Офлайн презареждане на локален SQLite без мрежа (проверява SHA-256 манифеста)
+pnpm sync:eop-catalog --from-dir data/eop-catalog --db data/work/slot.sqlite
+
+# Зареждане на текущи процедури или планове към D1 (изисква изрично --yes при --remote)
+pnpm sync:eop-catalog --only active --d1 <database> --remote --yes
+```
+
+Пълното изграждане на слот (`scripts/rebuild-slot.mjs`) автоматично пуска етапа `eop-catalog` върху локалния snapshot преди `ship`. Поддържат се `SIGMA_EOP_CATALOG_DIR` (за офлайн възпроизвеждане през `--from-dir`) и `--skip-eop-catalog` / `SIGMA_SKIP_EOP_CATALOG=1` (за офлайн/тестови пускания).
+
+### Автоматично 6-часово опресняване на текущите процедури
+
+В production `RefreshWorkflow` (`apps/etl/src/index.ts`, крон `0 */6 * * *`) автоматично опреснява `active_tenders`, `active_tender_stats`, `active_tenders_fts` и записа `active_tenders` в `eop_catalog_sync` на всеки 6 часа чрез `apps/etl/src/eop-catalog.ts` (същия Worker-safe клиент в `packages/ingest/src/eop-catalog.ts`). Обновяването на текущите процедури е изолирано — евентуална временна недостъпност на `service.eop.bg` не блокира основното опресняване на сключените договори.
+
 ## Свързани документи
 
 - [`architecture.md`](architecture.md) — архитектурата на платформата.

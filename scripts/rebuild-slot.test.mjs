@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   advanceStageProgress,
+  buildEopCatalogStepArgs,
   CLEAR_ROWS,
   clearFiles,
   dataVersionSql,
@@ -33,6 +34,7 @@ import {
   registryTables,
   rehydrate,
   resetStageProgress,
+  resolveEopCatalogOptions,
   runRebuild,
   checkpointRun,
   shippedTables,
@@ -80,6 +82,15 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
         'synthetic_tenders_awaiting_buyer',
         'search_index',
         'search_index_data',
+        'procurement_plans',
+        'procurement_plans_fts',
+        'procurement_plans_fts_data',
+        'procurement_plan_stats',
+        'active_tenders',
+        'active_tenders_fts',
+        'active_tenders_fts_idx',
+        'active_tender_stats',
+        'eop_catalog_sync',
         'sqlite_sequence',
         '_cf_KV',
         'd1_migrations',
@@ -100,6 +111,11 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
       'ocds_contract_buyers',
       'synthetic_tenders_awaiting_buyer',
       'search_index',
+      'procurement_plans',
+      'procurement_plan_stats',
+      'active_tenders',
+      'active_tender_stats',
+      'eop_catalog_sync',
       'persons',
       'declarations',
       'registry_requested_names',
@@ -337,7 +353,13 @@ test('a resumed rebuild takes the schema from the migrations and only the data f
   assert.ok(exported.includes('--no-schema'), 'the slot gives rows, never its schema');
   // The virtual search index and the platform's own tables are never asked for: D1 refuses to export
   // a database that holds a virtual table, and nothing else needs them.
-  for (const excluded of ["NOT LIKE 'search_index%'", "NOT LIKE '_cf_%'", "<> 'd1_migrations'"])
+  for (const excluded of [
+    "NOT LIKE 'search_index%'",
+    "NOT LIKE 'procurement_plans_fts%'",
+    "NOT LIKE 'active_tenders_fts%'",
+    "NOT LIKE '_cf_%'",
+    "<> 'd1_migrations'",
+  ])
     assert.ok(asked.includes(excluded), `${excluded} must be excluded`);
   const local = new DatabaseSync(db, { readOnly: true });
   const names = local
@@ -680,6 +702,10 @@ test('the slot is emptied children first, without the full-text shadow tables', 
     { name: 'amendments', parent: null },
     { name: 'search_index', parent: null },
     { name: 'search_index_data', parent: null },
+    { name: 'procurement_plans_fts', parent: null },
+    { name: 'procurement_plans_fts_data', parent: null },
+    { name: 'active_tenders_fts', parent: null },
+    { name: 'active_tenders_fts_content', parent: null },
     { name: 'persons', parent: 'persons' },
   ];
   const sent = [];
@@ -695,6 +721,10 @@ test('the slot is emptied children first, without the full-text shadow tables', 
   assert.ok(before('contracts', 'tenders') && before('tenders', 'authorities'));
   assert.ok(before('contracts', 'bidders'));
   assert.ok(order.includes('search_index') && !order.includes('search_index_data'));
+  assert.ok(
+    order.includes('procurement_plans_fts') && !order.includes('procurement_plans_fts_data'),
+  );
+  assert.ok(order.includes('active_tenders_fts') && !order.includes('active_tenders_fts_content'));
   assert.ok(order.includes('persons'), 'a table that references itself is dropped once');
   assert.match(sent[0][1], /^PRAGMA defer_foreign_keys=ON;\n/);
 });
@@ -1009,6 +1039,8 @@ function slotRun(
     check = passes,
     readLive = (sql) => s.slot.prepare(sql).all(),
     afterSql = () => {},
+    skipEopCatalog,
+    eopCatalogDir,
   },
 ) {
   const ran = [];
@@ -1125,6 +1157,8 @@ function slotRun(
     emit: () => '',
     version: () => 7,
     check,
+    ...(skipEopCatalog !== undefined ? { skipEopCatalog } : {}),
+    ...(eopCatalogDir !== undefined ? { eopCatalogDir } : {}),
   });
   const ops = Object.fromEntries(
     Object.entries(real).map(([name, op]) => [
@@ -1592,7 +1626,10 @@ const served = (s) =>
     s.slot
       .prepare(
         `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
-           AND name NOT LIKE 'search_index_%' AND name NOT IN ('rebuild_state', 'data_version')
+           AND name NOT LIKE 'search_index_%'
+           AND name NOT LIKE 'procurement_plans_fts_%'
+           AND name NOT LIKE 'active_tenders_fts_%'
+           AND name NOT IN ('rebuild_state', 'data_version')
          ORDER BY name`,
       )
       .all()
@@ -2996,4 +3033,64 @@ test('consecutive step, sqlite, and fillSlot calls in the same stage emit strict
   });
   await assert.rejects(() => ops.verify(), /holds no finished ship/);
   assert.deepEqual(stageEvents('verify'), [5]);
+});
+
+test('local slot build wires sync-eop-catalog with --from-dir and skip flags cleanly', async (t) => {
+  assert.deepEqual(resolveEopCatalogOptions([], {}), {
+    skipEopCatalog: false,
+    eopCatalogDir: null,
+  });
+  assert.deepEqual(resolveEopCatalogOptions(['--skip-eop-catalog'], {}), {
+    skipEopCatalog: true,
+    eopCatalogDir: null,
+  });
+  assert.deepEqual(
+    resolveEopCatalogOptions([], {
+      SIGMA_SKIP_EOP_CATALOG: '1',
+      SIGMA_EOP_CATALOG_DIR: ' /tmp/eop-snap ',
+    }),
+    {
+      skipEopCatalog: true,
+      eopCatalogDir: '/tmp/eop-snap',
+    },
+  );
+  assert.deepEqual(buildEopCatalogStepArgs('/tmp/backfill.sqlite'), [
+    'scripts/eop/sync-eop-catalog.mjs',
+    '--db',
+    '/tmp/backfill.sqlite',
+  ]);
+  assert.deepEqual(
+    buildEopCatalogStepArgs('/tmp/backfill.sqlite', { eopCatalogDir: '/tmp/eop-snap' }),
+    [
+      'scripts/eop/sync-eop-catalog.mjs',
+      '--db',
+      '/tmp/backfill.sqlite',
+      '--from-dir',
+      '/tmp/eop-snap',
+    ],
+  );
+
+  // Default full rebuild runs eop-catalog against the snapshot before ship
+  const s1 = builtSlot(t);
+  const r1 = slotRun(s1, { runId: 'run-eop-default' });
+  await runRebuild({}, r1.ops);
+  const eopSteps1 = r1.steps.filter((st) => st.name === 'eop-catalog');
+  assert.equal(eopSteps1.length, 1);
+  assert.equal(eopSteps1[0].script, 'scripts/eop/sync-eop-catalog.mjs');
+  assert.ok(eopSteps1[0].args.includes('--db'));
+  assert.ok(!eopSteps1[0].args.includes('--from-dir'));
+
+  // With eopCatalogDir set, passes --from-dir for deterministic offline replay
+  const s2 = builtSlot(t);
+  const r2 = slotRun(s2, { runId: 'run-eop-dir', eopCatalogDir: '/tmp/eop-snap' });
+  await runRebuild({}, r2.ops);
+  const eopSteps2 = r2.steps.filter((st) => st.name === 'eop-catalog');
+  assert.equal(eopSteps2.length, 1);
+  assert.deepEqual(eopSteps2[0].args.slice(-2), ['--from-dir', '/tmp/eop-snap']);
+
+  // With skipEopCatalog enabled, the stage is omitted cleanly
+  const s3 = builtSlot(t);
+  const r3 = slotRun(s3, { runId: 'run-eop-skip', skipEopCatalog: true });
+  await runRebuild({}, r3.ops);
+  assert.equal(r3.steps.filter((st) => st.name === 'eop-catalog').length, 0);
 });
