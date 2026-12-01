@@ -69,6 +69,7 @@ export interface RawActiveTenderItem {
   PublishedTenderGuid?: string | null;
   OrganizationId?: number | null;
   SpecialNumber?: string | null;
+  ParentTenderId?: number | null;
   ParentTenderSpecialNumber?: string | null;
   TenderName?: string | null;
   TenderDescription?: string | null;
@@ -85,6 +86,7 @@ export interface RawActiveTenderItem {
   OffersReceivingDeadline?: string | null;
   Deadline?: string | null;
   LotCount?: number | null;
+  OfferCount?: number | null;
   Criterion?: number | null;
   Specialty?: RawActiveTenderSpecialty | null;
   IsComplainedAbout?: boolean | null;
@@ -92,8 +94,13 @@ export interface RawActiveTenderItem {
   IsEcoTender?: boolean | null;
   IsSocialTender?: boolean | null;
   IsInnovativeTender?: boolean | null;
+  IsFrameworkAgreement?: boolean | null;
+  IsJointProcurement?: boolean | null;
+  HasPreliminaryControl?: boolean | null;
   HasEuropeanProgramCode?: boolean | null;
+  EuropeanProgramCodes?: string | string[] | null;
   EuropeanProgramText?: string | null;
+  DossierLinks?: string | string[] | null;
 }
 
 export interface ProcurementPlanRow {
@@ -102,6 +109,7 @@ export interface ProcurementPlanRow {
   year: number;
   plan_version: number;
   order_number: number | null;
+  organization_id: number | null;
   buyer_eik: string | null;
   authority_id: string | null;
   buyer_name: string;
@@ -122,6 +130,7 @@ export interface ProcurementPlanRow {
   confirmation_date: string | null;
   published_date: string | null;
   additional_info: string | null;
+  administrative_info: string | null;
   related_tender_numbers: string | null;
   synced_at: string;
 }
@@ -130,6 +139,7 @@ export interface ActiveTenderRow {
   tender_id: number;
   published_tender_id: number | null;
   special_number: string | null;
+  organization_id: number | null;
   buyer_eik: string | null;
   authority_id: string | null;
   buyer_name: string;
@@ -146,12 +156,22 @@ export interface ActiveTenderRow {
   publication_date: string | null;
   offers_deadline: string | null;
   lot_count: number;
+  offer_count: number | null;
   is_eu_funded: number;
   is_complained: number;
   is_strategic: number;
   is_eco: number;
   is_social: number;
+  is_framework: number;
+  is_joint: number;
+  is_innovative: number;
+  has_preliminary_control: number;
   criterion: number | null;
+  eu_program_codes: string | null;
+  eu_program_text: string | null;
+  dossier_links: string | null;
+  parent_tender_id: number | null;
+  parent_tender_number: string | null;
   synced_at: string;
 }
 
@@ -181,6 +201,7 @@ export const PROCUREMENT_PLAN_COLS = [
   'year',
   'plan_version',
   'order_number',
+  'organization_id',
   'buyer_eik',
   'authority_id',
   'buyer_name',
@@ -201,6 +222,7 @@ export const PROCUREMENT_PLAN_COLS = [
   'confirmation_date',
   'published_date',
   'additional_info',
+  'administrative_info',
   'related_tender_numbers',
   'synced_at',
 ] as const;
@@ -220,6 +242,7 @@ export const ACTIVE_TENDER_COLS = [
   'tender_id',
   'published_tender_id',
   'special_number',
+  'organization_id',
   'buyer_eik',
   'authority_id',
   'buyer_name',
@@ -236,12 +259,22 @@ export const ACTIVE_TENDER_COLS = [
   'publication_date',
   'offers_deadline',
   'lot_count',
+  'offer_count',
   'is_eu_funded',
   'is_complained',
   'is_strategic',
   'is_eco',
   'is_social',
+  'is_framework',
+  'is_joint',
+  'is_innovative',
+  'has_preliminary_control',
   'criterion',
+  'eu_program_codes',
+  'eu_program_text',
+  'dossier_links',
+  'parent_tender_id',
+  'parent_tender_number',
   'synced_at',
 ] as const;
 
@@ -296,6 +329,10 @@ function positiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 }
 
+function nonNegativeInt(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
 function nonNegativeNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
@@ -339,7 +376,7 @@ function normalizeIsoTimestamp(raw: unknown): string | null {
   return match ? match[1]! : null;
 }
 
-function normalizeRelatedTenderNumbers(raw: unknown): string | null {
+function normalizeListText(raw: unknown): string | null {
   if (Array.isArray(raw)) {
     const cleaned = raw.map(cleanText).filter((v): v is string => v !== null);
     return cleaned.length > 0 ? cleaned.join(',') : null;
@@ -369,6 +406,7 @@ export function normalizeAnnualPlan(
     year,
     plan_version: positiveInt(raw.PlanVersion) ?? 1,
     order_number: finiteInt(raw.OrderNumber),
+    organization_id: positiveInt(raw.OrganizationId),
     buyer_eik: buyerEik,
     authority_id: buyerEik ? `auth:${buyerEik}` : null,
     buyer_name: buyerName,
@@ -389,7 +427,8 @@ export function normalizeAnnualPlan(
     confirmation_date: normalizeIsoDate(raw.ConfirmationDate),
     published_date: normalizeIsoDate(raw.PublishedDate),
     additional_info: cleanText(raw.AdditionalInformation),
-    related_tender_numbers: normalizeRelatedTenderNumbers(raw.RelatedTenderSpecialNumbers),
+    administrative_info: cleanText(raw.AdministrativeInformation),
+    related_tender_numbers: normalizeListText(raw.RelatedTenderSpecialNumbers),
     synced_at: syncedAt,
   };
 }
@@ -424,6 +463,7 @@ export function normalizeActiveTender(
     tender_id: tenderId,
     published_tender_id: positiveInt(raw.PublishedTenderId),
     special_number: cleanText(raw.SpecialNumber),
+    organization_id: positiveInt(raw.OrganizationId),
     buyer_eik: buyerEik,
     authority_id: buyerEik ? `auth:${buyerEik}` : null,
     buyer_name: buyerName,
@@ -440,12 +480,22 @@ export function normalizeActiveTender(
     publication_date: normalizeIsoDate(raw.PublicationDate),
     offers_deadline: normalizeIsoTimestamp(raw.OffersReceivingDeadline ?? raw.Deadline),
     lot_count: lotCount !== null && lotCount >= 0 ? lotCount : 0,
+    offer_count: nonNegativeInt(raw.OfferCount),
     is_eu_funded: specialty?.IsEUFunded || raw.HasEuropeanProgramCode ? 1 : 0,
     is_complained: raw.IsComplainedAbout || specialty?.IsAppealProceedingsInstituted ? 1 : 0,
     is_strategic: raw.IsStrategicTender || specialty?.HasStrategicRequirements ? 1 : 0,
     is_eco: raw.IsEcoTender || specialty?.HasGreenCriteria ? 1 : 0,
     is_social: raw.IsSocialTender || specialty?.IsSocialService ? 1 : 0,
+    is_framework: raw.IsFrameworkAgreement ? 1 : 0,
+    is_joint: raw.IsJointProcurement ? 1 : 0,
+    is_innovative: raw.IsInnovativeTender ? 1 : 0,
+    has_preliminary_control: raw.HasPreliminaryControl ? 1 : 0,
     criterion: positiveInt(raw.Criterion),
+    eu_program_codes: normalizeListText(raw.EuropeanProgramCodes),
+    eu_program_text: cleanText(raw.EuropeanProgramText),
+    dossier_links: normalizeListText(raw.DossierLinks),
+    parent_tender_id: positiveInt(raw.ParentTenderId),
+    parent_tender_number: cleanText(raw.ParentTenderSpecialNumber),
     synced_at: syncedAt,
   };
 }

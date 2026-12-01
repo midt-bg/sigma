@@ -18,7 +18,7 @@ catalogs:
 
 overrides:
   esbuild: 0.28.1
-  ws: ^8.21.0
+  ws: ^8.23.0
   vite@7: ^7.3.5
   vite@8: ^8.0.16
   undici: ^7.30.1
@@ -2136,8 +2136,8 @@ packages:
       '@cloudflare/workers-types':
         optional: true
 
-  ws@8.22.0:
-    resolution: {integrity: sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2426,7 +2426,7 @@ snapshots:
       vite: 8.3.4(@types/node@24.13.3)(esbuild@0.28.1)(jiti@2.7.0)
       workerd: 1.20261012.1
       wrangler: 4.151.0(@cloudflare/workers-types@4.20260702.1)(@types/node@24.13.3)
-      ws: 8.22.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - '@types/node'
       - bufferutil
@@ -3443,7 +3443,7 @@ snapshots:
       sharp: 0.35.5(@types/node@24.13.3)
       undici: 7.30.1
       workerd: 1.20261012.1
-      ws: 8.22.0
+      ws: 8.23.1
       youch: 4.1.0-beta.10
     transitivePeerDependencies:
       - '@types/node'
@@ -3822,7 +3822,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  ws@8.22.0: {}
+  ws@8.23.1: {}
 
   xml-name-validator@5.0.0: {}
 

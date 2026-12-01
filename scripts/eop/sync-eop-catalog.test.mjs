@@ -43,6 +43,7 @@ const samplePlan = normalizeAnnualPlan(
   {
     AnnualProcurementPlanItemId: 101,
     AnnualProcurementPlanId: 11,
+    OrganizationId: 500,
     Year: 2027,
     PlanVersion: 1,
     OrderNumber: 1,
@@ -56,6 +57,7 @@ const samplePlan = normalizeAnnualPlan(
     SecuredFunding: true,
     ProcedureType: 12,
     EstimatedProcurementDate: '2027-04-01T00:00:00Z',
+    AdministrativeInformation: 'Тестова административна информация',
   },
   SYNCED_AT,
 );
@@ -64,7 +66,10 @@ const sampleTender = normalizeActiveTender(
   {
     TenderId: 7001,
     PublishedTenderId: 8001,
+    OrganizationId: 500,
     SpecialNumber: '99901-2026-0007',
+    ParentTenderId: 6999,
+    ParentTenderSpecialNumber: '99901-2025-0007',
     TenderName: 'Ремонт на тестова улица',
     TenderDescription: 'Асфалтиране на тестова отсечка',
     OrganizationName: 'Община Тест',
@@ -78,6 +83,14 @@ const sampleTender = normalizeActiveTender(
     PublicationDate: '2026-11-29T00:00:00Z',
     OffersReceivingDeadline: '2026-12-22T21:59:59Z',
     LotCount: 1,
+    OfferCount: 5,
+    IsFrameworkAgreement: true,
+    IsJointProcurement: true,
+    IsInnovativeTender: false,
+    HasPreliminaryControl: true,
+    EuropeanProgramCodes: 'BG16FFPR002',
+    EuropeanProgramText: 'Тестова програма ЕС',
+    DossierLinks: 'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
     Criterion: 2,
     Specialty: { IsEUFunded: true },
   },
@@ -183,6 +196,42 @@ test('loadCatalogIntoSqlite populates tables, FTS5 indexes, stats, and eop_catal
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   t.after(() => db.close());
+
+  const planDetail = db
+    .prepare(
+      'SELECT organization_id, administrative_info FROM procurement_plans WHERE item_id = 101',
+    )
+    .get();
+  assert.deepEqual(
+    { ...planDetail },
+    { organization_id: 500, administrative_info: 'Тестова административна информация' },
+  );
+
+  const tenderDetail = db
+    .prepare(
+      `SELECT organization_id, offer_count, is_framework, is_joint, is_innovative,
+              has_preliminary_control, eu_program_codes, eu_program_text, dossier_links,
+              parent_tender_id, parent_tender_number
+       FROM active_tenders
+       WHERE tender_id = 7001`,
+    )
+    .get();
+  assert.deepEqual(
+    { ...tenderDetail },
+    {
+      organization_id: 500,
+      offer_count: 5,
+      is_framework: 1,
+      is_joint: 1,
+      is_innovative: 0,
+      has_preliminary_control: 1,
+      eu_program_codes: 'BG16FFPR002',
+      eu_program_text: 'Тестова програма ЕС',
+      dossier_links: 'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+      parent_tender_id: 6999,
+      parent_tender_number: '99901-2025-0007',
+    },
+  );
 
   const planMatch = db
     .prepare(

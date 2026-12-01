@@ -243,3 +243,18 @@ export function tenderStatusPillClass(code: number): string {
   if (code === 5) return 'plans-pill plans-pill--accent';
   return 'plans-pill';
 }
+
+export function parsePositiveIntParam(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export function splitProseParagraphs(text: string): string[] {
+  return text
+    .split(/\r?\n+/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}

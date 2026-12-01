@@ -5,9 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { d1FromSqlite } from '@sigma/test-support';
 import {
+  getActiveTenderDetail,
   getActiveTendersOverview,
   getAuthorityPlansAndActive,
   getPlansOverview,
+  getProcurementPlanDetail,
   listActiveTenders,
   listProcurementPlans,
   normalizeActiveTenderSort,
@@ -445,5 +447,249 @@ describe('streamProcurementPlansCsv and streamActiveTendersCsv', () => {
     expect(fullActive.trim().split('\n')).toHaveLength(4);
     const noActive = await streamActiveTendersCsv(db, { buyerEik: '000000000' }).text();
     expect(noActive.trim().split('\n')).toHaveLength(1);
+  });
+});
+
+function seedHistoricalContext(sqlite: DatabaseSync): void {
+  sqlite.exec(`
+    INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+      ('eik:999111222', 'ТЕСТ СТРОЙ ЕООД', '999111222', '999111222', 1, 'company'),
+      ('eik:999333444', 'ПРИМЕР БИЛД АД', '999333444', '999333444', 1, 'company'),
+      ('name:ТЕСТ ОБЕДИНЕНИЕ;ВТОРИ УЧАСТНИК', 'ТЕСТ ОБЕДИНЕНИЕ;ВТОРИ УЧАСТНИК', NULL, NULL, 0, 'consortium');
+
+    INSERT INTO tenders (id, source_id, title, authority_id, cpv_code, procedure_type) VALUES
+      ('t:99901-2026-0011', '99901-2026-0011', 'Ремонт на тестово училище', 'auth:999000101', '45214200', 'Открита процедура'),
+      ('t:99901-2025-0001', '99901-2025-0001', 'Саниране на тестова сграда', 'auth:999000101', '45210000', 'Открита процедура'),
+      ('t:99901-2024-0002', '99901-2024-0002', 'Пътна настилка тест', 'auth:999000101', '45233140', 'Публично състезание'),
+      ('t:99901-2024-0003', '99901-2024-0003', 'Доставка на тестови хартии', 'auth:999000101', '30197630', 'Публично състезание');
+
+    INSERT INTO contracts (
+      id, tender_id, bidder_id, amount, currency, signed_at, published_at,
+      contract_number, bids_received, amount_eur, contract_subject
+    ) VALUES
+      ('c:e:101', 't:99901-2026-0011', 'eik:999111222', 300000, 'EUR', '2026-11-28', '2026-11-29', 'Д-101', 1, 300000, 'Договор за ремонт на училище'),
+      ('c:e:102', 't:99901-2025-0001', 'eik:999111222', 200000, 'EUR', '2025-05-10', '2025-05-15', 'Д-102', 3, 200000, NULL),
+      ('c:e:103', 't:99901-2024-0002', 'eik:999333444', 100000, 'EUR', '2024-08-01', '2024-08-05', 'Д-103', 1, 100000, 'Асфалтиране лот 1'),
+      ('c:e:104', 't:99901-2024-0002', 'name:ТЕСТ ОБЕДИНЕНИЕ;ВТОРИ УЧАСТНИК', 50000, 'EUR', '2024-07-01', '2024-07-05', 'Д-104', NULL, NULL, 'Рамково споразумение без сума'),
+      ('c:e:105', 't:99901-2024-0003', 'eik:999333444', 25000, 'EUR', '2024-06-01', '2024-06-05', 'Д-105', 2, 25000, 'Хартия');
+  `);
+}
+
+describe('getProcurementPlanDetail', () => {
+  it('returns null for invalid or missing item IDs', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+
+    expect(await getProcurementPlanDetail(db, 0)).toBeNull();
+    expect(await getProcurementPlanDetail(db, -5)).toBeNull();
+    expect(await getProcurementPlanDetail(db, 1.5)).toBeNull();
+    expect(await getProcurementPlanDetail(db, 999999)).toBeNull();
+  });
+
+  it('returns enriched plan fields, planSummary, siblings, related active tenders, and SIGMA sector context', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+    seedHistoricalContext(sqlite);
+
+    sqlite.exec(`
+      UPDATE procurement_plans
+      SET organization_id = 777,
+          administrative_info = 'Контактна дирекция Обществени поръчки',
+          related_tender_numbers = '99901-2026-0011, 99901-2027-9999, 99901-2026-0011'
+      WHERE item_id = 1;
+    `);
+
+    const detail = await getProcurementPlanDetail(db, 1);
+    expect(detail).not.toBeNull();
+    expect(detail!.itemId).toBe(1);
+    expect(detail!.organizationId).toBe(777);
+    expect(detail!.administrativeInfo).toBe('Контактна дирекция Обществени поръчки');
+    expect(detail!.additionalInfo).toBe('Финансиране по тестова програма');
+    expect(detail!.hasAuthorityProfile).toBe(true);
+    expect(detail!.authoritySlug).toBe('999000101');
+    expect(detail!.relatedTenderNumbers).toEqual(['99901-2026-0011', '99901-2027-9999']);
+
+    // Same plan_id=10, year=2027 has items 1 (500k) and 2 (80k)
+    expect(detail!.planSummary).toEqual({ totalItems: 2, totalValueEur: 580000 });
+    expect(detail!.siblingItems.map((s) => s.itemId)).toEqual([2]);
+
+    // Matching active tender by special_number
+    expect(detail!.relatedActiveTenders).toEqual([
+      {
+        tenderId: 501,
+        specialNumber: '99901-2026-0011',
+        name: 'Ремонт на тестово училище',
+        statusCode: 1,
+        estimatedValueEur: 350000,
+        offersDeadline: '2026-12-18T21:59:59Z',
+      },
+    ]);
+
+    // Historical context for auth:999000101 in CPV 45 (excludes c:e:104 with NULL amount_eur and c:e:105 in CPV 30)
+    expect(detail!.sectorContext).not.toBeNull();
+    expect(detail!.sectorContext!.contractCount).toBe(3);
+    expect(detail!.sectorContext!.totalValueEur).toBe(600000);
+    expect(detail!.sectorContext!.avgValueEur).toBe(200000);
+    expect(detail!.sectorContext!.singleOfferCount).toBe(2);
+    expect(detail!.sectorContext!.knownBidsCount).toBe(3);
+    expect(detail!.sectorContext!.topContractors).toEqual([
+      {
+        bidderId: 'eik:999111222',
+        eik: '999111222',
+        name: 'ТЕСТ СТРОЙ ЕООД',
+        contractCount: 2,
+        totalValueEur: 500000,
+        slug: '999111222',
+      },
+      {
+        bidderId: 'eik:999333444',
+        eik: '999333444',
+        name: 'ПРИМЕР БИЛД АД',
+        contractCount: 1,
+        totalValueEur: 100000,
+        slug: '999333444',
+      },
+    ]);
+    expect(detail!.sectorContext!.recentContracts.map((c) => c.id)).toEqual([
+      'c:e:101',
+      'c:e:102',
+      'c:e:103',
+    ]);
+    expect(detail!.sectorContext!.recentContracts[1]!.title).toBe('Саниране на тестова сграда');
+  });
+
+  it('returns null sectorContext and empty lists when authority is not in SIGMA', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+
+    const detail = await getProcurementPlanDetail(db, 3);
+    expect(detail).not.toBeNull();
+    expect(detail!.hasAuthorityProfile).toBe(false);
+    expect(detail!.authoritySlug).toBeNull();
+    expect(detail!.relatedTenderNumbers).toEqual([]);
+    expect(detail!.relatedActiveTenders).toEqual([]);
+    expect(detail!.siblingItems).toEqual([]);
+    expect(detail!.sectorContext).toBeNull();
+
+    // Authority in SIGMA with 0 historical contracts in CPV 30 yields contractCount=0 and avgValueEur=null
+    const zeroSector = await getProcurementPlanDetail(db, 2);
+    expect(zeroSector!.sectorContext).toEqual({
+      authorityId: 'auth:999000101',
+      cpvDivision: '30',
+      contractCount: 0,
+      totalValueEur: 0,
+      avgValueEur: null,
+      singleOfferCount: 0,
+      knownBidsCount: 0,
+      topContractors: [],
+      recentContracts: [],
+    });
+
+    // Consortium bidder formatting is exercised in sectorContext
+    seedHistoricalContext(sqlite);
+    sqlite.exec(`UPDATE contracts SET amount_eur = 50000 WHERE id = 'c:e:104';`);
+    const withConsortium = await getProcurementPlanDetail(db, 1);
+    expect(
+      withConsortium!.sectorContext!.topContractors.some((c) => c.name === 'ТЕСТ ОБЕДИНЕНИЕ и др.'),
+    ).toBe(true);
+  });
+});
+
+describe('getActiveTenderDetail', () => {
+  it('returns null for invalid or missing tender IDs', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+
+    expect(await getActiveTenderDetail(db, 0)).toBeNull();
+    expect(await getActiveTenderDetail(db, -1)).toBeNull();
+    expect(await getActiveTenderDetail(db, 999999)).toBeNull();
+  });
+
+  it('returns full enriched fields, awarded contracts, related plans (exact token match), siblings, and sector context', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+    seedHistoricalContext(sqlite);
+
+    sqlite.exec(`
+      UPDATE active_tenders
+      SET organization_id = 777,
+          offer_count = 4,
+          is_framework = 1,
+          is_joint = 1,
+          is_innovative = 1,
+          has_preliminary_control = 1,
+          eu_program_codes = 'BG16FFPR002',
+          eu_program_text = 'Програма за тестови региони',
+          dossier_links = 'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+          parent_tender_id = 499,
+          parent_tender_number = '99901-2025-0099'
+      WHERE tender_id = 501;
+
+      UPDATE procurement_plans
+      SET related_tender_numbers = '99901-2026-0011'
+      WHERE item_id = 1;
+
+      UPDATE procurement_plans
+      SET related_tender_numbers = '99901-2026-00110'
+      WHERE item_id = 2;
+    `);
+
+    const detail = await getActiveTenderDetail(db, 501);
+    expect(detail).not.toBeNull();
+    expect(detail!.tenderId).toBe(501);
+    expect(detail!.organizationId).toBe(777);
+    expect(detail!.offerCount).toBe(4);
+    expect(detail!.isFramework).toBe(true);
+    expect(detail!.isJoint).toBe(true);
+    expect(detail!.isInnovative).toBe(true);
+    expect(detail!.hasPreliminaryControl).toBe(true);
+    expect(detail!.euProgramCodes).toBe('BG16FFPR002');
+    expect(detail!.euProgramText).toBe('Програма за тестови региони');
+    expect(detail!.dossierLinks).toBe('http://reg.cpc.bg/Dossier.aspx?DossID=9990001');
+    expect(detail!.parentTenderId).toBe(499);
+    expect(detail!.parentTenderNumber).toBe('99901-2025-0099');
+
+    // Awarded contract linked by tenders.source_id = active_tenders.special_number
+    expect(detail!.awardedContracts).toEqual([
+      {
+        id: 'c:e:101',
+        slug: 'e:101',
+        title: 'Договор за ремонт на училище',
+        signedAt: '2026-11-28',
+        publishedAt: '2026-11-29',
+        amountEur: 300000,
+        contractNumber: 'Д-101',
+        contractorName: 'ТЕСТ СТРОЙ ЕООД',
+        contractorEik: '999111222',
+        contractorSlug: '999111222',
+      },
+    ]);
+
+    // Related plans matches item 1 exactly and ignores substring false-positive item 2 (99901-2026-00110)
+    expect(detail!.relatedPlans.map((p) => p.itemId)).toEqual([1]);
+
+    // Sibling active tenders for buyer_eik 999000101 (excluding self 501)
+    expect(detail!.siblingActiveTenders.map((s) => s.tenderId)).toEqual([502]);
+
+    // Sector context in CPV 45
+    expect(detail!.sectorContext?.contractCount).toBe(3);
+    expect(detail!.sectorContext?.totalValueEur).toBe(600000);
+  });
+
+  it('handles tenders without special_number, buyer_eik, or SIGMA authority profile', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+    sqlite.exec(`
+      UPDATE active_tenders
+      SET special_number = NULL, buyer_eik = NULL, authority_id = NULL
+      WHERE tender_id = 503;
+    `);
+
+    const detail = await getActiveTenderDetail(db, 503);
+    expect(detail).not.toBeNull();
+    expect(detail!.awardedContracts).toEqual([]);
+    expect(detail!.relatedPlans).toEqual([]);
+    expect(detail!.siblingActiveTenders).toEqual([]);
+    expect(detail!.sectorContext).toBeNull();
   });
 });
