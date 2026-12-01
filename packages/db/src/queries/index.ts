@@ -28,3 +28,4 @@ export * from './public-stakes';
 export * from './declarations';
 export * from './person-activity';
 export * from './refresh-verdict';
+export * from './plans';

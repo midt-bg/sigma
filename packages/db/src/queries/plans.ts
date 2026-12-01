@@ -1,0 +1,769 @@
+// Read-only D1 queries for Indicative Annual Procurement Plans (чл. 230а ЗОП) and
+// Active Published Tenders from ЦАИС ЕОП (migration 0033).
+
+import { EOP_ACTIVE_TENDER_STATUS_CODES, type EopActiveTenderStatusCode } from '@sigma/shared';
+import { lookup } from './lookup';
+import { searchMatchQuery } from './search';
+
+export type PlanSort = 'value_desc' | 'value_asc' | 'date_asc' | 'date_desc';
+export type ActiveTenderSort = 'deadline_asc' | 'published_desc' | 'value_desc';
+
+export interface PlanStatBucket {
+  bucket: string;
+  planCount: number;
+  totalValueEur: number;
+  authorityCount: number;
+  securedCount: number;
+  euCount: number;
+}
+
+export interface PlansOverview {
+  year: number;
+  totalPlans: number;
+  totalValueEur: number;
+  authorityCount: number;
+  securedCount: number;
+  euCount: number;
+  byContractType: PlanStatBucket[];
+  byCpvDivision: PlanStatBucket[];
+  byMonth: PlanStatBucket[];
+  byProcedureType: PlanStatBucket[];
+  syncedAt: string | null;
+  sourceTotal: number;
+}
+
+export interface ProcurementPlanListItem {
+  itemId: number;
+  planId: number;
+  year: number;
+  planVersion: number;
+  orderNumber: number | null;
+  buyerEik: string | null;
+  authorityId: string | null;
+  authoritySlug: string | null;
+  hasAuthorityProfile: boolean;
+  buyerName: string;
+  buyerBatchNumber: number | null;
+  name: string;
+  contractType: number | null;
+  cpvCode: string | null;
+  cpvDivision: string | null;
+  procedureType: number | null;
+  estimatedValueEur: number | null;
+  fundingSource: number | null;
+  securedFunding: boolean | null;
+  estimatedProcurementDate: string | null;
+  estimatedContractDate: string | null;
+  estimatedExecutionStartDate: string | null;
+  durationValue: number | null;
+  durationUnit: number | null;
+  confirmationDate: string | null;
+  publishedDate: string | null;
+  additionalInfo: string | null;
+  relatedTenderNumbers: string | null;
+}
+
+export interface ListProcurementPlansParams {
+  q?: string | null;
+  year?: number;
+  buyerEik?: string | null;
+  contractType?: number | null;
+  cpvDivision?: string | null;
+  procedureType?: number | null;
+  fundingSource?: number | null;
+  securedFunding?: boolean | null;
+  month?: string | null;
+  minValue?: number | null;
+  maxValue?: number | null;
+  sort?: PlanSort;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ProcurementPlansPage {
+  items: ProcurementPlanListItem[];
+  total: number;
+  totalValueEur: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface ActiveTenderStatusSummary {
+  statusCode: EopActiveTenderStatusCode;
+  tenderCount: number;
+  totalValueEur: number;
+  authorityCount: number;
+  euCount: number;
+  complainedCount: number;
+}
+
+export interface ActiveTendersOverview {
+  totalTenders: number;
+  totalValueEur: number;
+  euCount: number;
+  complainedCount: number;
+  byStatus: ActiveTenderStatusSummary[];
+  syncedAt: string | null;
+  sourceTotal: number;
+}
+
+export interface ActiveTenderListItem {
+  tenderId: number;
+  publishedTenderId: number | null;
+  specialNumber: string | null;
+  buyerEik: string | null;
+  authorityId: string | null;
+  authoritySlug: string | null;
+  hasAuthorityProfile: boolean;
+  buyerName: string;
+  name: string;
+  description: string | null;
+  statusCode: number;
+  contractType: number | null;
+  procedureType: number | null;
+  cpvCode: string | null;
+  cpvDivision: string | null;
+  estimatedValueEur: number | null;
+  originalAmount: number | null;
+  originalCurrency: string | null;
+  publicationDate: string | null;
+  offersDeadline: string | null;
+  lotCount: number;
+  isEuFunded: boolean;
+  isComplained: boolean;
+  isStrategic: boolean;
+  isEco: boolean;
+  isSocial: boolean;
+  criterion: number | null;
+}
+
+export interface ListActiveTendersParams {
+  q?: string | null;
+  status?: EopActiveTenderStatusCode | 'all' | null;
+  buyerEik?: string | null;
+  contractType?: number | null;
+  cpvDivision?: string | null;
+  procedureType?: number | null;
+  euOnly?: boolean;
+  complainedOnly?: boolean;
+  minValue?: number | null;
+  maxValue?: number | null;
+  sort?: ActiveTenderSort;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ActiveTendersPage {
+  items: ActiveTenderListItem[];
+  total: number;
+  totalValueEur: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface AuthorityPlansAndActive {
+  eik: string;
+  year: number;
+  activeCount: number;
+  activeOpenCount: number;
+  activeValueEur: number;
+  upcomingActive: ActiveTenderListItem[];
+  planCount: number;
+  planValueEur: number;
+  topPlans: ProcurementPlanListItem[];
+}
+
+const PLAN_SORTS: Record<PlanSort, string> = lookup({
+  value_desc: 'COALESCE(p.estimated_value_eur, -1) DESC, p.item_id ASC',
+  value_asc: 'COALESCE(p.estimated_value_eur, 1e18) ASC, p.item_id ASC',
+  date_asc: "COALESCE(p.estimated_procurement_date, '9999-99-99') ASC, p.item_id ASC",
+  date_desc: "COALESCE(p.estimated_procurement_date, '') DESC, p.item_id ASC",
+});
+
+const ACTIVE_SORTS: Record<ActiveTenderSort, string> = lookup({
+  deadline_asc: "COALESCE(t.offers_deadline, '9999-99-99') ASC, t.tender_id ASC",
+  published_desc: "COALESCE(t.publication_date, '') DESC, t.tender_id DESC",
+  value_desc: 'COALESCE(t.estimated_value_eur, -1) DESC, t.tender_id ASC',
+});
+
+export function normalizePlanSort(value: string | null | undefined): PlanSort {
+  return value != null && value in PLAN_SORTS ? (value as PlanSort) : 'value_desc';
+}
+
+export function normalizeActiveTenderSort(value: string | null | undefined): ActiveTenderSort {
+  return value != null && value in ACTIVE_SORTS ? (value as ActiveTenderSort) : 'deadline_asc';
+}
+
+function clampPage(page: number | undefined): number {
+  return typeof page === 'number' && Number.isInteger(page) && page >= 1 ? page : 1;
+}
+
+function clampPageSize(pageSize: number | undefined): number {
+  if (typeof pageSize !== 'number' || !Number.isInteger(pageSize) || pageSize < 1) return 25;
+  return Math.min(pageSize, 100);
+}
+
+interface PlanStatDbRow {
+  dimension: string;
+  bucket: string;
+  plan_count: number;
+  total_value_eur: number;
+  authority_count: number;
+  secured_count: number;
+  eu_count: number;
+}
+
+interface SyncRow {
+  synced_at: string;
+  row_count: number;
+  source_total: number;
+  year: number | null;
+}
+
+interface PlanDbRow {
+  item_id: number;
+  plan_id: number;
+  year: number;
+  plan_version: number;
+  order_number: number | null;
+  buyer_eik: string | null;
+  authority_id: string | null;
+  has_authority: number;
+  buyer_name: string;
+  buyer_batch_number: number | null;
+  name: string;
+  contract_type: number | null;
+  cpv_code: string | null;
+  cpv_division: string | null;
+  procedure_type: number | null;
+  estimated_value_eur: number | null;
+  funding_source: number | null;
+  secured_funding: number | null;
+  estimated_procurement_date: string | null;
+  estimated_contract_date: string | null;
+  estimated_execution_start_date: string | null;
+  duration_value: number | null;
+  duration_unit: number | null;
+  confirmation_date: string | null;
+  published_date: string | null;
+  additional_info: string | null;
+  related_tender_numbers: string | null;
+}
+
+interface ActiveStatDbRow {
+  status_code: number;
+  tender_count: number;
+  total_value_eur: number;
+  authority_count: number;
+  eu_count: number;
+  complained_count: number;
+}
+
+interface ActiveTenderDbRow {
+  tender_id: number;
+  published_tender_id: number | null;
+  special_number: string | null;
+  buyer_eik: string | null;
+  authority_id: string | null;
+  has_authority: number;
+  buyer_name: string;
+  name: string;
+  description: string | null;
+  status_code: number;
+  contract_type: number | null;
+  procedure_type: number | null;
+  cpv_code: string | null;
+  cpv_division: string | null;
+  estimated_value_eur: number | null;
+  original_amount: number | null;
+  original_currency: string | null;
+  publication_date: string | null;
+  offers_deadline: string | null;
+  lot_count: number;
+  is_eu_funded: number;
+  is_complained: number;
+  is_strategic: number;
+  is_eco: number;
+  is_social: number;
+  criterion: number | null;
+}
+
+function toPlanItem(r: PlanDbRow): ProcurementPlanListItem {
+  const hasProfile = r.has_authority === 1;
+  return {
+    itemId: r.item_id,
+    planId: r.plan_id,
+    year: r.year,
+    planVersion: r.plan_version,
+    orderNumber: r.order_number,
+    buyerEik: r.buyer_eik,
+    authorityId: r.authority_id,
+    authoritySlug: hasProfile && r.buyer_eik ? r.buyer_eik : null,
+    hasAuthorityProfile: hasProfile,
+    buyerName: r.buyer_name,
+    buyerBatchNumber: r.buyer_batch_number,
+    name: r.name,
+    contractType: r.contract_type,
+    cpvCode: r.cpv_code,
+    cpvDivision: r.cpv_division,
+    procedureType: r.procedure_type,
+    estimatedValueEur: r.estimated_value_eur,
+    fundingSource: r.funding_source,
+    securedFunding: r.secured_funding === 1 ? true : r.secured_funding === 0 ? false : null,
+    estimatedProcurementDate: r.estimated_procurement_date,
+    estimatedContractDate: r.estimated_contract_date,
+    estimatedExecutionStartDate: r.estimated_execution_start_date,
+    durationValue: r.duration_value,
+    durationUnit: r.duration_unit,
+    confirmationDate: r.confirmation_date,
+    publishedDate: r.published_date,
+    additionalInfo: r.additional_info,
+    relatedTenderNumbers: r.related_tender_numbers,
+  };
+}
+
+function toActiveTenderItem(r: ActiveTenderDbRow): ActiveTenderListItem {
+  const hasProfile = r.has_authority === 1;
+  return {
+    tenderId: r.tender_id,
+    publishedTenderId: r.published_tender_id,
+    specialNumber: r.special_number,
+    buyerEik: r.buyer_eik,
+    authorityId: r.authority_id,
+    authoritySlug: hasProfile && r.buyer_eik ? r.buyer_eik : null,
+    hasAuthorityProfile: hasProfile,
+    buyerName: r.buyer_name,
+    name: r.name,
+    description: r.description,
+    statusCode: r.status_code,
+    contractType: r.contract_type,
+    procedureType: r.procedure_type,
+    cpvCode: r.cpv_code,
+    cpvDivision: r.cpv_division,
+    estimatedValueEur: r.estimated_value_eur,
+    originalAmount: r.original_amount,
+    originalCurrency: r.original_currency,
+    publicationDate: r.publication_date,
+    offersDeadline: r.offers_deadline,
+    lotCount: r.lot_count,
+    isEuFunded: r.is_eu_funded === 1,
+    isComplained: r.is_complained === 1,
+    isStrategic: r.is_strategic === 1,
+    isEco: r.is_eco === 1,
+    isSocial: r.is_social === 1,
+    criterion: r.criterion,
+  };
+}
+
+function toPlanBucket(r: PlanStatDbRow): PlanStatBucket {
+  return {
+    bucket: r.bucket,
+    planCount: r.plan_count,
+    totalValueEur: r.total_value_eur,
+    authorityCount: r.authority_count,
+    securedCount: r.secured_count,
+    euCount: r.eu_count,
+  };
+}
+
+const byValueDesc = (a: PlanStatBucket, b: PlanStatBucket): number =>
+  b.totalValueEur - a.totalValueEur || b.planCount - a.planCount;
+
+/** Precomputed KPI & breakdown rollups for the /plans overview page (<2ms D1 read). */
+export async function getPlansOverview(db: D1Database, year = 2027): Promise<PlansOverview> {
+  const [statRes, syncRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT dimension, bucket, plan_count, total_value_eur, authority_count, secured_count, eu_count
+         FROM procurement_plan_stats
+         WHERE year = ?`,
+      )
+      .bind(year)
+      .all<PlanStatDbRow>(),
+    db
+      .prepare(
+        `SELECT synced_at, row_count, source_total, year
+         FROM eop_catalog_sync
+         WHERE kind = 'procurement_plans'`,
+      )
+      .first<SyncRow>(),
+  ]);
+
+  let allRow: PlanStatDbRow | null = null;
+  const byContractType: PlanStatBucket[] = [];
+  const byCpvDivision: PlanStatBucket[] = [];
+  const byMonth: PlanStatBucket[] = [];
+  const byProcedureType: PlanStatBucket[] = [];
+
+  for (const row of statRes.results) {
+    if (row.dimension === 'all') allRow = row;
+    else if (row.dimension === 'contract_type') byContractType.push(toPlanBucket(row));
+    else if (row.dimension === 'cpv_division') byCpvDivision.push(toPlanBucket(row));
+    else if (row.dimension === 'month') byMonth.push(toPlanBucket(row));
+    else if (row.dimension === 'procedure_type') byProcedureType.push(toPlanBucket(row));
+  }
+
+  byContractType.sort(byValueDesc);
+  byCpvDivision.sort(byValueDesc);
+  byProcedureType.sort(byValueDesc);
+  byMonth.sort((a, b) => a.bucket.localeCompare(b.bucket));
+
+  return {
+    year,
+    totalPlans: allRow?.plan_count ?? 0,
+    totalValueEur: allRow?.total_value_eur ?? 0,
+    authorityCount: allRow?.authority_count ?? 0,
+    securedCount: allRow?.secured_count ?? 0,
+    euCount: allRow?.eu_count ?? 0,
+    byContractType,
+    byCpvDivision,
+    byMonth,
+    byProcedureType,
+    syncedAt:
+      syncRow && (syncRow.year === null || syncRow.year === year) ? syncRow.synced_at : null,
+    sourceTotal:
+      syncRow && (syncRow.year === null || syncRow.year === year) ? syncRow.source_total : 0,
+  };
+}
+
+/** Paginated, filterable list of indicative procurement plan items with FTS5 search. */
+export async function listProcurementPlans(
+  db: D1Database,
+  params: ListProcurementPlansParams = {},
+): Promise<ProcurementPlansPage> {
+  const year = params.year ?? 2027;
+  const page = clampPage(params.page);
+  const pageSize = clampPageSize(params.pageSize);
+  const offset = (page - 1) * pageSize;
+  const sortSql = PLAN_SORTS[normalizePlanSort(params.sort)];
+
+  const where: string[] = ['p.year = ?'];
+  const binds: unknown[] = [year];
+
+  if (params.buyerEik) {
+    where.push('p.buyer_eik = ?');
+    binds.push(params.buyerEik.trim());
+  }
+  if (typeof params.contractType === 'number' && Number.isInteger(params.contractType)) {
+    where.push('p.contract_type = ?');
+    binds.push(params.contractType);
+  }
+  if (params.cpvDivision) {
+    where.push('p.cpv_division = ?');
+    binds.push(params.cpvDivision.trim().slice(0, 2));
+  }
+  if (typeof params.procedureType === 'number' && Number.isInteger(params.procedureType)) {
+    where.push('p.procedure_type = ?');
+    binds.push(params.procedureType);
+  }
+  if (typeof params.fundingSource === 'number' && Number.isInteger(params.fundingSource)) {
+    where.push('p.funding_source = ?');
+    binds.push(params.fundingSource);
+  }
+  if (params.securedFunding === true) {
+    where.push('p.secured_funding = 1');
+  } else if (params.securedFunding === false) {
+    where.push('p.secured_funding = 0');
+  }
+  if (params.month && /^\d{4}-\d{2}$/.test(params.month)) {
+    where.push('p.estimated_procurement_date >= ? AND p.estimated_procurement_date < ?');
+    const [y, m] = params.month.split('-').map(Number) as [number, number];
+    const nextMonth =
+      m === 12
+        ? `${String(y + 1).padStart(4, '0')}-01-01`
+        : `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-01`;
+    binds.push(`${params.month}-01`, nextMonth);
+  }
+  if (typeof params.minValue === 'number' && Number.isFinite(params.minValue)) {
+    where.push('p.estimated_value_eur >= ?');
+    binds.push(params.minValue);
+  }
+  if (typeof params.maxValue === 'number' && Number.isFinite(params.maxValue)) {
+    where.push('p.estimated_value_eur <= ?');
+    binds.push(params.maxValue);
+  }
+  const match = searchMatchQuery(params.q ?? '');
+  if (match) {
+    where.push(
+      'p.item_id IN (SELECT rowid FROM procurement_plans_fts WHERE procurement_plans_fts MATCH ?)',
+    );
+    binds.push(match);
+  }
+
+  const whereSql = `WHERE ${where.join(' AND ')}`;
+
+  const [countRow, rowsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total, COALESCE(SUM(p.estimated_value_eur), 0) AS total_value_eur
+         FROM procurement_plans p
+         ${whereSql}`,
+      )
+      .bind(...binds)
+      .first<{ total: number; total_value_eur: number }>(),
+    db
+      .prepare(
+        `SELECT p.item_id, p.plan_id, p.year, p.plan_version, p.order_number,
+                p.buyer_eik, p.authority_id, CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+                p.buyer_name, p.buyer_batch_number, p.name, p.contract_type,
+                p.cpv_code, p.cpv_division, p.procedure_type, p.estimated_value_eur,
+                p.funding_source, p.secured_funding, p.estimated_procurement_date,
+                p.estimated_contract_date, p.estimated_execution_start_date,
+                p.duration_value, p.duration_unit, p.confirmation_date, p.published_date,
+                p.additional_info, p.related_tender_numbers
+         FROM procurement_plans p
+         LEFT JOIN authorities a ON a.id = p.authority_id
+         ${whereSql}
+         ORDER BY ${sortSql}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...binds, pageSize, offset)
+      .all<PlanDbRow>(),
+  ]);
+
+  const total = countRow!.total;
+  return {
+    items: rowsRes.results.map(toPlanItem),
+    total,
+    totalValueEur: countRow!.total_value_eur,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+/** Precomputed per-status counts & totals for active published tenders. */
+export async function getActiveTendersOverview(db: D1Database): Promise<ActiveTendersOverview> {
+  const [statRes, syncRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT status_code, tender_count, total_value_eur, authority_count, eu_count, complained_count
+         FROM active_tender_stats`,
+      )
+      .all<ActiveStatDbRow>(),
+    db
+      .prepare(
+        `SELECT synced_at, row_count, source_total, year
+         FROM eop_catalog_sync
+         WHERE kind = 'active_tenders'`,
+      )
+      .first<SyncRow>(),
+  ]);
+
+  const map = new Map(statRes.results.map((r) => [r.status_code, r]));
+  const byStatus: ActiveTenderStatusSummary[] = EOP_ACTIVE_TENDER_STATUS_CODES.map((code) => {
+    const row = map.get(code);
+    return {
+      statusCode: code,
+      tenderCount: row?.tender_count ?? 0,
+      totalValueEur: row?.total_value_eur ?? 0,
+      authorityCount: row?.authority_count ?? 0,
+      euCount: row?.eu_count ?? 0,
+      complainedCount: row?.complained_count ?? 0,
+    };
+  });
+
+  return {
+    totalTenders: byStatus.reduce((s, x) => s + x.tenderCount, 0),
+    totalValueEur: byStatus.reduce((s, x) => s + x.totalValueEur, 0),
+    euCount: byStatus.reduce((s, x) => s + x.euCount, 0),
+    complainedCount: byStatus.reduce((s, x) => s + x.complainedCount, 0),
+    byStatus,
+    syncedAt: syncRow?.synced_at ?? null,
+    sourceTotal: syncRow?.source_total ?? 0,
+  };
+}
+
+/** Paginated, filterable list of active published tenders with FTS5 / УНП search. */
+export async function listActiveTenders(
+  db: D1Database,
+  params: ListActiveTendersParams = {},
+): Promise<ActiveTendersPage> {
+  const page = clampPage(params.page);
+  const pageSize = clampPageSize(params.pageSize);
+  const offset = (page - 1) * pageSize;
+  const sortSql = ACTIVE_SORTS[normalizeActiveTenderSort(params.sort)];
+
+  const where: string[] = [];
+  const binds: unknown[] = [];
+
+  if (params.status != null && params.status !== 'all') {
+    where.push('t.status_code = ?');
+    binds.push(params.status);
+  }
+  if (params.buyerEik) {
+    where.push('t.buyer_eik = ?');
+    binds.push(params.buyerEik.trim());
+  }
+  if (typeof params.contractType === 'number' && Number.isInteger(params.contractType)) {
+    where.push('t.contract_type = ?');
+    binds.push(params.contractType);
+  }
+  if (params.cpvDivision) {
+    where.push('t.cpv_division = ?');
+    binds.push(params.cpvDivision.trim().slice(0, 2));
+  }
+  if (typeof params.procedureType === 'number' && Number.isInteger(params.procedureType)) {
+    where.push('t.procedure_type = ?');
+    binds.push(params.procedureType);
+  }
+  if (params.euOnly) {
+    where.push('t.is_eu_funded = 1');
+  }
+  if (params.complainedOnly) {
+    where.push('t.is_complained = 1');
+  }
+  if (typeof params.minValue === 'number' && Number.isFinite(params.minValue)) {
+    where.push('t.estimated_value_eur >= ?');
+    binds.push(params.minValue);
+  }
+  if (typeof params.maxValue === 'number' && Number.isFinite(params.maxValue)) {
+    where.push('t.estimated_value_eur <= ?');
+    binds.push(params.maxValue);
+  }
+
+  const rawQ = (params.q ?? '').trim();
+  const match = searchMatchQuery(rawQ);
+  if (match) {
+    where.push(
+      '(t.special_number = ? OR t.tender_id IN (SELECT rowid FROM active_tenders_fts WHERE active_tenders_fts MATCH ?))',
+    );
+    binds.push(rawQ, match);
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+  const [countRow, rowsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total, COALESCE(SUM(t.estimated_value_eur), 0) AS total_value_eur
+         FROM active_tenders t
+         ${whereSql}`,
+      )
+      .bind(...binds)
+      .first<{ total: number; total_value_eur: number }>(),
+    db
+      .prepare(
+        `SELECT t.tender_id, t.published_tender_id, t.special_number, t.buyer_eik, t.authority_id,
+                CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+                t.buyer_name, t.name, t.description, t.status_code, t.contract_type,
+                t.procedure_type, t.cpv_code, t.cpv_division, t.estimated_value_eur,
+                t.original_amount, t.original_currency, t.publication_date, t.offers_deadline,
+                t.lot_count, t.is_eu_funded, t.is_complained, t.is_strategic, t.is_eco,
+                t.is_social, t.criterion
+         FROM active_tenders t
+         LEFT JOIN authorities a ON a.id = t.authority_id
+         ${whereSql}
+         ORDER BY ${sortSql}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(...binds, pageSize, offset)
+      .all<ActiveTenderDbRow>(),
+  ]);
+
+  const total = countRow!.total;
+  return {
+    items: rowsRes.results.map(toActiveTenderItem),
+    total,
+    totalValueEur: countRow!.total_value_eur,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+/** Summary + top 5 upcoming active tenders + top 5 planned items for /authorities/:eik. */
+export async function getAuthorityPlansAndActive(
+  db: D1Database,
+  eik: string,
+  year = 2027,
+): Promise<AuthorityPlansAndActive> {
+  const cleanEik = eik.trim();
+  if (!cleanEik) {
+    return {
+      eik: '',
+      year,
+      activeCount: 0,
+      activeOpenCount: 0,
+      activeValueEur: 0,
+      upcomingActive: [],
+      planCount: 0,
+      planValueEur: 0,
+      topPlans: [],
+    };
+  }
+
+  const [activeAgg, activeRows, planAgg, planRows] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                COALESCE(SUM(CASE WHEN status_code = 1 THEN 1 ELSE 0 END), 0) AS open_n,
+                COALESCE(SUM(estimated_value_eur), 0) AS total_eur
+         FROM active_tenders
+         WHERE buyer_eik = ?`,
+      )
+      .bind(cleanEik)
+      .first<{ n: number; open_n: number; total_eur: number }>(),
+    db
+      .prepare(
+        `SELECT t.tender_id, t.published_tender_id, t.special_number, t.buyer_eik, t.authority_id,
+                CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+                t.buyer_name, t.name, t.description, t.status_code, t.contract_type,
+                t.procedure_type, t.cpv_code, t.cpv_division, t.estimated_value_eur,
+                t.original_amount, t.original_currency, t.publication_date, t.offers_deadline,
+                t.lot_count, t.is_eu_funded, t.is_complained, t.is_strategic, t.is_eco,
+                t.is_social, t.criterion
+         FROM active_tenders t
+         LEFT JOIN authorities a ON a.id = t.authority_id
+         WHERE t.buyer_eik = ?
+         ORDER BY CASE t.status_code WHEN 1 THEN 0 WHEN 5 THEN 1 WHEN 2 THEN 2 ELSE 3 END ASC,
+                  COALESCE(t.offers_deadline, '9999-99-99') ASC,
+                  t.tender_id ASC
+         LIMIT 5`,
+      )
+      .bind(cleanEik)
+      .all<ActiveTenderDbRow>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(estimated_value_eur), 0) AS total_eur
+         FROM procurement_plans
+         WHERE buyer_eik = ? AND year = ?`,
+      )
+      .bind(cleanEik, year)
+      .first<{ n: number; total_eur: number }>(),
+    db
+      .prepare(
+        `SELECT p.item_id, p.plan_id, p.year, p.plan_version, p.order_number,
+                p.buyer_eik, p.authority_id, CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+                p.buyer_name, p.buyer_batch_number, p.name, p.contract_type,
+                p.cpv_code, p.cpv_division, p.procedure_type, p.estimated_value_eur,
+                p.funding_source, p.secured_funding, p.estimated_procurement_date,
+                p.estimated_contract_date, p.estimated_execution_start_date,
+                p.duration_value, p.duration_unit, p.confirmation_date, p.published_date,
+                p.additional_info, p.related_tender_numbers
+         FROM procurement_plans p
+         LEFT JOIN authorities a ON a.id = p.authority_id
+         WHERE p.buyer_eik = ? AND p.year = ?
+         ORDER BY COALESCE(p.estimated_value_eur, -1) DESC,
+                  COALESCE(p.estimated_procurement_date, '9999-99-99') ASC,
+                  p.item_id ASC
+         LIMIT 5`,
+      )
+      .bind(cleanEik, year)
+      .all<PlanDbRow>(),
+  ]);
+
+  return {
+    eik: cleanEik,
+    year,
+    activeCount: activeAgg!.n,
+    activeOpenCount: activeAgg!.open_n,
+    activeValueEur: activeAgg!.total_eur,
+    upcomingActive: activeRows.results.map(toActiveTenderItem),
+    planCount: planAgg!.n,
+    planValueEur: planAgg!.total_eur,
+    topPlans: planRows.results.map(toPlanItem),
+  };
+}
