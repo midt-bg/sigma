@@ -413,44 +413,50 @@ function ActiveTendersPanel({
           </div>
           <div className="plans-filter-field">
             <label htmlFor="active-contract-type">Вид поръчка</label>
-            <select
-              id="active-contract-type"
-              name="contractType"
-              defaultValue={filters.contractType != null ? String(filters.contractType) : ''}
-            >
-              <option value="">Всички видове</option>
-              {CONTRACT_TYPE_ENTRIES.map(([code, label]) => (
-                <option key={code} value={code}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select
+                id="active-contract-type"
+                name="contractType"
+                defaultValue={filters.contractType != null ? String(filters.contractType) : ''}
+              >
+                <option value="">Всички видове</option>
+                {CONTRACT_TYPE_ENTRIES.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="active-cpv">Сектор (CPV)</label>
-            <select id="active-cpv" name="cpvDivision" defaultValue={filters.cpvDivision ?? ''}>
-              <option value="">Всички сектори</option>
-              {CPV_SECTORS.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.code} — {s.short ?? s.label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select id="active-cpv" name="cpvDivision" defaultValue={filters.cpvDivision ?? ''}>
+                <option value="">Всички сектори</option>
+                {CPV_SECTORS.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.code} — {s.short ?? s.label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="active-procedure">Вид процедура</label>
-            <select
-              id="active-procedure"
-              name="procedureType"
-              defaultValue={filters.procedureType != null ? String(filters.procedureType) : ''}
-            >
-              <option value="">Всички процедури</option>
-              {PROCEDURE_TYPE_ENTRIES.map(([code, label]) => (
-                <option key={code} value={code}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select
+                id="active-procedure"
+                name="procedureType"
+                defaultValue={filters.procedureType != null ? String(filters.procedureType) : ''}
+              >
+                <option value="">Всички процедури</option>
+                {PROCEDURE_TYPE_ENTRIES.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field plans-filter-field--half">
             <label htmlFor="active-min">Мин. стойност (€)</label>
@@ -478,11 +484,13 @@ function ActiveTendersPanel({
           </div>
           <div className="plans-filter-field">
             <label htmlFor="active-sort">Подредба</label>
-            <select id="active-sort" name="sort" defaultValue={filters.sort}>
-              <option value="deadline_asc">Краен срок ↑</option>
-              <option value="published_desc">Най-нови публикации</option>
-              <option value="value_desc">Прогнозна стойност ↓</option>
-            </select>
+            <span className="plans-select-wrap">
+              <select id="active-sort" name="sort" defaultValue={filters.sort}>
+                <option value="deadline_asc">Краен срок ↑</option>
+                <option value="published_desc">Най-нови публикации</option>
+                <option value="value_desc">Прогнозна стойност ↓</option>
+              </select>
+            </span>
           </div>
         </div>
         <div className="plans-filter-actions">
@@ -679,84 +687,100 @@ function PlansSchedulePanel({
           </div>
           <div className="plans-filter-field plans-filter-field--wide">
             <label htmlFor="plans-cpv">Сектор (CPV)</label>
-            <select id="plans-cpv" name="cpvDivision" defaultValue={filters.cpvDivision ?? ''}>
-              <option value="">Всички сектори</option>
-              {CPV_SECTORS.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.code} — {s.short ?? s.label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select id="plans-cpv" name="cpvDivision" defaultValue={filters.cpvDivision ?? ''}>
+                <option value="">Всички сектори</option>
+                {CPV_SECTORS.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.code} — {s.short ?? s.label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-contract-type">Вид поръчка</label>
-            <select
-              id="plans-contract-type"
-              name="contractType"
-              defaultValue={filters.contractType != null ? String(filters.contractType) : ''}
-            >
-              <option value="">Всички видове</option>
-              {CONTRACT_TYPE_ENTRIES.map(([code, label]) => (
-                <option key={code} value={code}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select
+                id="plans-contract-type"
+                name="contractType"
+                defaultValue={filters.contractType != null ? String(filters.contractType) : ''}
+              >
+                <option value="">Всички видове</option>
+                {CONTRACT_TYPE_ENTRIES.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-procedure">Вид процедура</label>
-            <select
-              id="plans-procedure"
-              name="procedureType"
-              defaultValue={filters.procedureType != null ? String(filters.procedureType) : ''}
-            >
-              <option value="">Всички процедури</option>
-              {PROCEDURE_TYPE_ENTRIES.map(([code, label]) => (
-                <option key={code} value={code}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select
+                id="plans-procedure"
+                name="procedureType"
+                defaultValue={filters.procedureType != null ? String(filters.procedureType) : ''}
+              >
+                <option value="">Всички процедури</option>
+                {PROCEDURE_TYPE_ENTRIES.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-funding">Финансиране</label>
-            <select
-              id="plans-funding"
-              name="fundingSource"
-              defaultValue={filters.fundingSource != null ? String(filters.fundingSource) : ''}
-            >
-              <option value="">Всички източници</option>
-              {FUNDING_SOURCE_ENTRIES.map(([code, label]) => (
-                <option key={code} value={code}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select
+                id="plans-funding"
+                name="fundingSource"
+                defaultValue={filters.fundingSource != null ? String(filters.fundingSource) : ''}
+              >
+                <option value="">Всички източници</option>
+                {FUNDING_SOURCE_ENTRIES.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-secured">Осигурено</label>
-            <select
-              id="plans-secured"
-              name="securedFunding"
-              defaultValue={
-                filters.securedFunding === true ? '1' : filters.securedFunding === false ? '0' : ''
-              }
-            >
-              <option value="">Всички</option>
-              <option value="1">Осигурено</option>
-              <option value="0">Неосигурено</option>
-            </select>
+            <span className="plans-select-wrap">
+              <select
+                id="plans-secured"
+                name="securedFunding"
+                defaultValue={
+                  filters.securedFunding === true
+                    ? '1'
+                    : filters.securedFunding === false
+                      ? '0'
+                      : ''
+                }
+              >
+                <option value="">Всички</option>
+                <option value="1">Осигурено</option>
+                <option value="0">Неосигурено</option>
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-month">Планиран месец</label>
-            <select id="plans-month" name="month" defaultValue={filters.month ?? ''}>
-              <option value="">Всички месеци</option>
-              {overview.byMonth.map((b) => (
-                <option key={b.bucket} value={b.bucket}>
-                  {formatPlanMonthBucket(b.bucket)} ({count(b.planCount)})
-                </option>
-              ))}
-            </select>
+            <span className="plans-select-wrap">
+              <select id="plans-month" name="month" defaultValue={filters.month ?? ''}>
+                <option value="">Всички месеци</option>
+                {overview.byMonth.map((b) => (
+                  <option key={b.bucket} value={b.bucket}>
+                    {formatPlanMonthBucket(b.bucket)} ({count(b.planCount)})
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="plans-filter-field plans-filter-field--half">
             <label htmlFor="plans-min">Мин. прогноза (€)</label>
@@ -784,12 +808,14 @@ function PlansSchedulePanel({
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-sort">Подредба</label>
-            <select id="plans-sort" name="sort" defaultValue={filters.sort}>
-              <option value="value_desc">Прогнозна стойност ↓</option>
-              <option value="value_asc">Прогнозна стойност ↑</option>
-              <option value="date_asc">Планирана дата ↑</option>
-              <option value="date_desc">Планирана дата ↓</option>
-            </select>
+            <span className="plans-select-wrap">
+              <select id="plans-sort" name="sort" defaultValue={filters.sort}>
+                <option value="value_desc">Прогнозна стойност ↓</option>
+                <option value="value_asc">Прогнозна стойност ↑</option>
+                <option value="date_asc">Планирана дата ↑</option>
+                <option value="date_desc">Планирана дата ↓</option>
+              </select>
+            </span>
           </div>
         </div>
         <div className="plans-filter-actions">
