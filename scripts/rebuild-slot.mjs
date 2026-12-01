@@ -8,6 +8,8 @@
 //   SIGMA_LIVE_D1_NAME/SIGMA_LIVE_D1_ID the live slot, read for the published-link and registry gates
 //   SIGMA_REBUILD_RESUME=1              continue what an earlier run of the build left in the slot
 //   SIGMA_REBUILD_VERIFY=1              only verify what the slot already holds, and stamp it once it passes
+//   SIGMA_EOP_CATALOG_DIR               replay verified EOP plans & active tenders snapshot via --from-dir
+//   SIGMA_SKIP_EOP_CATALOG=1            skip EOP catalog sync stage (or pass --skip-eop-catalog)
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -1215,6 +1217,24 @@ export async function runRebuild({ verify = false, resume = false }, ops) {
  *   version             the data version of the code that builds
  *   check, now          the integrity gate and the clock, for the ship's verification
  */
+/** Resolve EOP catalog rebuild options from CLI flags and environment variables. */
+export function resolveEopCatalogOptions(argv = process.argv.slice(2), env = process.env) {
+  return {
+    skipEopCatalog: argv.includes('--skip-eop-catalog') || env.SIGMA_SKIP_EOP_CATALOG === '1',
+    eopCatalogDir: env.SIGMA_EOP_CATALOG_DIR?.trim() || null,
+  };
+}
+
+/** Build the CLI arguments for syncing EOP annual plans and active tenders into the local snapshot. */
+export function buildEopCatalogStepArgs(snapshotPath, { eopCatalogDir = null } = {}) {
+  return [
+    'scripts/eop/sync-eop-catalog.mjs',
+    '--db',
+    snapshotPath,
+    ...(eopCatalogDir ? ['--from-dir', eopCatalogDir] : []),
+  ];
+}
+
 export function slotOps({
   target,
   live,
@@ -1234,6 +1254,8 @@ export function slotOps({
     JSON.parse(readFileSync(resolve(root, 'packages/db/data-version.json'), 'utf8')).version,
   check,
   now = () => new Date().toISOString(),
+  skipEopCatalog = process.env.SIGMA_SKIP_EOP_CATALOG === '1',
+  eopCatalogDir = process.env.SIGMA_EOP_CATALOG_DIR?.trim() || null,
 }) {
   const db = join(work, 'slot.sqlite');
   const jobDir = join(work, 'declarations');
@@ -1408,6 +1430,12 @@ export function slotOps({
         snapshot,
         readFileSync(resolve(root, 'scripts/person-search-index.sql'), 'utf8'),
       );
+
+      // 6b. Indicative annual procurement plans and active published tenders from ЦАИС ЕОП.
+      if (!skipEopCatalog) {
+        stage('eop-catalog');
+        await child('eop-catalog', buildEopCatalogStepArgs(snapshot, { eopCatalogDir }));
+      }
     },
 
     // 7. The slot takes the finished snapshot: its own DDL where the migrations left a gap, then every
@@ -1492,6 +1520,7 @@ async function main() {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   const runId = process.env.SIGMA_RUN_ID ?? '';
+  const { skipEopCatalog, eopCatalogDir } = resolveEopCatalogOptions();
   const ops = slotOps({
     target,
     live,
@@ -1505,6 +1534,8 @@ async function main() {
     verifyRead: slotReader(target.name, {
       beat: () => progress('verify', advanceStageProgress('verify', 1)),
     }),
+    skipEopCatalog,
+    eopCatalogDir,
   });
   const result = await runRebuild(
     {

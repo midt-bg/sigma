@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   advanceStageProgress,
+  buildEopCatalogStepArgs,
   CLEAR_ROWS,
   clearFiles,
   dataVersionSql,
@@ -33,6 +34,7 @@ import {
   registryTables,
   rehydrate,
   resetStageProgress,
+  resolveEopCatalogOptions,
   runRebuild,
   checkpointRun,
   shippedTables,
@@ -1037,6 +1039,8 @@ function slotRun(
     check = passes,
     readLive = (sql) => s.slot.prepare(sql).all(),
     afterSql = () => {},
+    skipEopCatalog,
+    eopCatalogDir,
   },
 ) {
   const ran = [];
@@ -1153,6 +1157,8 @@ function slotRun(
     emit: () => '',
     version: () => 7,
     check,
+    ...(skipEopCatalog !== undefined ? { skipEopCatalog } : {}),
+    ...(eopCatalogDir !== undefined ? { eopCatalogDir } : {}),
   });
   const ops = Object.fromEntries(
     Object.entries(real).map(([name, op]) => [
@@ -3027,4 +3033,64 @@ test('consecutive step, sqlite, and fillSlot calls in the same stage emit strict
   });
   await assert.rejects(() => ops.verify(), /holds no finished ship/);
   assert.deepEqual(stageEvents('verify'), [5]);
+});
+
+test('local slot build wires sync-eop-catalog with --from-dir and skip flags cleanly', async (t) => {
+  assert.deepEqual(resolveEopCatalogOptions([], {}), {
+    skipEopCatalog: false,
+    eopCatalogDir: null,
+  });
+  assert.deepEqual(resolveEopCatalogOptions(['--skip-eop-catalog'], {}), {
+    skipEopCatalog: true,
+    eopCatalogDir: null,
+  });
+  assert.deepEqual(
+    resolveEopCatalogOptions([], {
+      SIGMA_SKIP_EOP_CATALOG: '1',
+      SIGMA_EOP_CATALOG_DIR: ' /tmp/eop-snap ',
+    }),
+    {
+      skipEopCatalog: true,
+      eopCatalogDir: '/tmp/eop-snap',
+    },
+  );
+  assert.deepEqual(buildEopCatalogStepArgs('/tmp/backfill.sqlite'), [
+    'scripts/eop/sync-eop-catalog.mjs',
+    '--db',
+    '/tmp/backfill.sqlite',
+  ]);
+  assert.deepEqual(
+    buildEopCatalogStepArgs('/tmp/backfill.sqlite', { eopCatalogDir: '/tmp/eop-snap' }),
+    [
+      'scripts/eop/sync-eop-catalog.mjs',
+      '--db',
+      '/tmp/backfill.sqlite',
+      '--from-dir',
+      '/tmp/eop-snap',
+    ],
+  );
+
+  // Default full rebuild runs eop-catalog against the snapshot before ship
+  const s1 = builtSlot(t);
+  const r1 = slotRun(s1, { runId: 'run-eop-default' });
+  await runRebuild({}, r1.ops);
+  const eopSteps1 = r1.steps.filter((st) => st.name === 'eop-catalog');
+  assert.equal(eopSteps1.length, 1);
+  assert.equal(eopSteps1[0].script, 'scripts/eop/sync-eop-catalog.mjs');
+  assert.ok(eopSteps1[0].args.includes('--db'));
+  assert.ok(!eopSteps1[0].args.includes('--from-dir'));
+
+  // With eopCatalogDir set, passes --from-dir for deterministic offline replay
+  const s2 = builtSlot(t);
+  const r2 = slotRun(s2, { runId: 'run-eop-dir', eopCatalogDir: '/tmp/eop-snap' });
+  await runRebuild({}, r2.ops);
+  const eopSteps2 = r2.steps.filter((st) => st.name === 'eop-catalog');
+  assert.equal(eopSteps2.length, 1);
+  assert.deepEqual(eopSteps2[0].args.slice(-2), ['--from-dir', '/tmp/eop-snap']);
+
+  // With skipEopCatalog enabled, the stage is omitted cleanly
+  const s3 = builtSlot(t);
+  const r3 = slotRun(s3, { runId: 'run-eop-skip', skipEopCatalog: true });
+  await runRebuild({}, r3.ops);
+  assert.equal(r3.steps.filter((st) => st.name === 'eop-catalog').length, 0);
 });

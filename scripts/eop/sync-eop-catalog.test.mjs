@@ -4,25 +4,27 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  ACTIVE_FILE_NAME,
-  MANIFEST_FILE_NAME,
-  buildD1ActiveBatches,
-  buildD1PlanBatches,
-  loadCatalogIntoD1,
-  loadCatalogIntoSqlite,
-  parseArgs,
-  plansFileName,
-  readSnapshotDir,
-  runSync,
-  writeSnapshotDir,
-} from './sync-eop-catalog.mjs';
-import {
-  computeActiveTenderStats,
-  computePlanStats,
-  normalizeActiveTender,
-  normalizeAnnualPlan,
-} from '../../packages/ingest/src/eop-catalog.ts';
+import '../cacbg/register-ts.mjs';
+
+const [
+  {
+    ACTIVE_FILE_NAME,
+    MANIFEST_FILE_NAME,
+    buildD1ActiveBatches,
+    buildD1PlanBatches,
+    loadCatalogIntoD1,
+    loadCatalogIntoSqlite,
+    parseArgs,
+    plansFileName,
+    readSnapshotDir,
+    runSync,
+    writeSnapshotDir,
+  },
+  { computeActiveTenderStats, computePlanStats, normalizeActiveTender, normalizeAnnualPlan },
+] = await Promise.all([
+  import('./sync-eop-catalog.mjs'),
+  import('../../packages/ingest/src/eop-catalog.ts'),
+]);
 
 const SYNCED_AT = '2026-12-01T11:00:00Z';
 const migrationsDir = resolve(import.meta.dirname, '../../packages/db/migrations');

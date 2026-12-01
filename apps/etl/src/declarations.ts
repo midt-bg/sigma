@@ -97,6 +97,7 @@ const rebuildStages = [
   'declarations',
   ...stages.slice(0, stages.indexOf('publish')),
   'search',
+  'eop-catalog',
   'ship',
   'verify',
 ];
