@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   EOP_ACTIVE_TENDER_STATUS_CODES,
+  EOP_ANNUAL_PLANS_PORTAL_URL,
   EOP_CONTRACT_TYPES,
   EOP_CRITERIA,
   EOP_CURRENCY_CODES,
@@ -9,6 +10,7 @@ import {
   EOP_PROCEDURE_TYPES,
   EOP_TENDER_STATUS_DESCRIPTIONS,
   EOP_TENDER_STATUSES,
+  eopBuyerProfileUrl,
   eopTenderUrl,
   formatContractType,
   formatCriterion,
@@ -18,6 +20,7 @@ import {
   formatProcedureType,
   formatTenderStatus,
   formatTenderStatusDescription,
+  parseCpcDossierUrls,
 } from './index';
 
 describe('eop-plans shared labels and helpers', () => {
@@ -123,8 +126,38 @@ describe('eop-plans shared labels and helpers', () => {
     expect(formatDuration(12, 99)).toBe('—');
   });
 
-  it('builds official app.eop.bg tender URLs', () => {
+  it('builds official app.eop.bg tender and buyer profile URLs and exposes the plans portal URL', () => {
     expect(eopTenderUrl(123456)).toBe('https://app.eop.bg/today/123456');
     expect(eopTenderUrl(' 987654 ')).toBe('https://app.eop.bg/today/987654');
+    expect(eopBuyerProfileUrl(4567)).toBe('https://app.eop.bg/buyer/4567');
+    expect(eopBuyerProfileUrl(' 8901 ')).toBe('https://app.eop.bg/buyer/8901');
+    expect(EOP_ANNUAL_PLANS_PORTAL_URL).toBe('https://app.eop.bg/today/reporting/search');
+  });
+
+  it('strictly validates and deduplicates КЗК dossier URLs on reg.cpc.bg', () => {
+    expect(parseCpcDossierUrls(null)).toEqual([]);
+    expect(parseCpcDossierUrls(undefined)).toEqual([]);
+    expect(parseCpcDossierUrls('   ')).toEqual([]);
+    expect(
+      parseCpcDossierUrls(
+        'http://reg.cpc.bg/Dossier.aspx?DossID=9990001, https://REG.CPC.BG/Dossier.aspx?DossID=9990002; http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+      ),
+    ).toEqual([
+      'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+      'https://reg.cpc.bg/Dossier.aspx?DossID=9990002',
+    ]);
+    expect(
+      parseCpcDossierUrls(
+        [
+          'javascript:alert(1)',
+          'https://evil.example/reg.cpc.bg/Dossier.aspx?DossID=1',
+          'https://reg.cpc.bg.evil.example/Dossier.aspx?DossID=2',
+          'ftp://reg.cpc.bg/Dossier.aspx?DossID=3',
+          'https://user:pass@reg.cpc.bg/Dossier.aspx?DossID=4',
+          'not-a-url',
+          'https://reg.cpc.bg/Dossier.aspx?DossID=9990003',
+        ].join('\n'),
+      ),
+    ).toEqual(['https://reg.cpc.bg/Dossier.aspx?DossID=9990003']);
   });
 });

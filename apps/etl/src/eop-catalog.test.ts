@@ -32,6 +32,7 @@ function rawTender(overrides: Partial<RawActiveTenderItem> = {}): RawActiveTende
   return {
     TenderId: 1001,
     PublishedTenderId: 2001,
+    OrganizationId: 500,
     SpecialNumber: '99901-2026-0001',
     TenderName: 'Тестова процедура за ремонт',
     TenderDescription: 'Описание на тестова процедура',
@@ -46,6 +47,16 @@ function rawTender(overrides: Partial<RawActiveTenderItem> = {}): RawActiveTende
     PublicationDate: '2026-11-28T00:00:00Z',
     OffersReceivingDeadline: '2026-12-20T21:59:59Z',
     LotCount: 1,
+    OfferCount: 3,
+    IsFrameworkAgreement: true,
+    IsJointProcurement: false,
+    IsInnovativeTender: true,
+    HasPreliminaryControl: true,
+    EuropeanProgramCodes: 'BG16FFPR002',
+    EuropeanProgramText: 'Тестова оперативна програма',
+    DossierLinks: 'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+    ParentTenderId: 999,
+    ParentTenderSpecialNumber: '99901-2025-0009',
     Criterion: 1,
     Specialty: { IsEUFunded: true },
     ...overrides,
@@ -110,6 +121,30 @@ describe('apps/etl active tenders sync', () => {
       byStatus: { 1: 2, 5: 1, 2: 0, 6: 0 },
     });
     expect(sleeps).toEqual([10]);
+
+    // Enriched 0034 detail columns are persisted cleanly
+    const detailRow = sqlite
+      .prepare(
+        `SELECT organization_id, offer_count, is_framework, is_joint, is_innovative,
+                has_preliminary_control, eu_program_codes, eu_program_text, dossier_links,
+                parent_tender_id, parent_tender_number
+         FROM active_tenders
+         WHERE tender_id = 1001`,
+      )
+      .get();
+    expect(detailRow).toEqual({
+      organization_id: 500,
+      offer_count: 3,
+      is_framework: 1,
+      is_joint: 0,
+      is_innovative: 1,
+      has_preliminary_control: 1,
+      eu_program_codes: 'BG16FFPR002',
+      eu_program_text: 'Тестова оперативна програма',
+      dossier_links: 'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+      parent_tender_id: 999,
+      parent_tender_number: '99901-2025-0009',
+    });
 
     // FTS5 index is rebuilt and searchable
     const ftsHits = sqlite

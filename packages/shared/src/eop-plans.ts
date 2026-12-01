@@ -159,6 +159,52 @@ export function formatDuration(
   return `${value} ${unitLabel}`;
 }
 
+export const EOP_ANNUAL_PLANS_PORTAL_URL = 'https://app.eop.bg/today/reporting/search';
+
 export function eopTenderUrl(tenderId: number | string): string {
   return `https://app.eop.bg/today/${String(tenderId).trim()}`;
+}
+
+export function eopBuyerProfileUrl(organizationId: number | string): string {
+  return `https://app.eop.bg/buyer/${String(organizationId).trim()}`;
+}
+
+interface ParsedUrl {
+  readonly protocol: string;
+  readonly hostname: string;
+  readonly username: string;
+  readonly password: string;
+  readonly href: string;
+}
+
+type UrlConstructor = new (input: string) => ParsedUrl;
+
+/**
+ * Parse and strictly validate КЗК (Commission for Protection of Competition) dossier URLs.
+ * Keeps only http(s) URLs whose host is strictly `reg.cpc.bg`, deduplicated in source order.
+ */
+export function parseCpcDossierUrls(raw: string | null | undefined): string[] {
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  const UrlCtor = (globalThis as unknown as { URL: UrlConstructor }).URL;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of trimmed.split(/[\s,;]+/)) {
+    if (!token) continue;
+    let url: ParsedUrl;
+    try {
+      url = new UrlCtor(token);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+    if (url.hostname.toLowerCase() !== 'reg.cpc.bg') continue;
+    if (url.username || url.password) continue;
+    if (!seen.has(url.href)) {
+      seen.add(url.href);
+      out.push(url.href);
+    }
+  }
+  return out;
 }

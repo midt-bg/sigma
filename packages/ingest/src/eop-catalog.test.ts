@@ -46,6 +46,7 @@ function makeRawPlan(overrides: Partial<RawAnnualPlanItem> = {}): RawAnnualPlanI
     EstimatedExecutionDurationValue: 12,
     EstimatedExecutionDurationUnit: 2,
     AdditionalInformation: '  Допълнителна бележка  ',
+    AdministrativeInformation: '  Административни указания  ',
     RelatedTenderSpecialNumbers: '99901-2027-0001',
     ...overrides,
   };
@@ -55,7 +56,10 @@ function makeRawTender(overrides: Partial<RawActiveTenderItem> = {}): RawActiveT
   return {
     TenderId: 500001,
     PublishedTenderId: 600001,
+    OrganizationId: 500,
     SpecialNumber: '99901-2026-0042',
+    ParentTenderId: 499999,
+    ParentTenderSpecialNumber: '99901-2025-0099',
     TenderName: '  Ремонт на тестова сграда  ',
     TenderDescription: '  Основен ремонт  ',
     OrganizationName: '  Община Тест  ',
@@ -69,6 +73,7 @@ function makeRawTender(overrides: Partial<RawActiveTenderItem> = {}): RawActiveT
     PublicationDate: '2026-11-28T10:00:00Z',
     OffersReceivingDeadline: '2026-12-20T21:59:59Z',
     LotCount: 2,
+    OfferCount: 4,
     Criterion: 1,
     Specialty: {
       IsEUFunded: true,
@@ -81,7 +86,14 @@ function makeRawTender(overrides: Partial<RawActiveTenderItem> = {}): RawActiveT
     IsStrategicTender: false,
     IsEcoTender: false,
     IsSocialTender: false,
+    IsInnovativeTender: true,
+    IsFrameworkAgreement: true,
+    IsJointProcurement: true,
+    HasPreliminaryControl: true,
     HasEuropeanProgramCode: false,
+    EuropeanProgramCodes: '  BG16FFPR002  ',
+    EuropeanProgramText: '  Програма за тестово развитие  ',
+    DossierLinks: '  http://reg.cpc.bg/Dossier.aspx?DossID=9990001  ',
     ...overrides,
   };
 }
@@ -114,6 +126,7 @@ describe('normalizeAnnualPlan', () => {
       year: 2027,
       plan_version: 2,
       order_number: 3,
+      organization_id: 500,
       buyer_eik: '999000101',
       authority_id: 'auth:999000101',
       buyer_name: 'Община Тест',
@@ -134,6 +147,7 @@ describe('normalizeAnnualPlan', () => {
       confirmation_date: '2026-11-15',
       published_date: '2026-11-20',
       additional_info: 'Допълнителна бележка',
+      administrative_info: 'Административни указания',
       related_tender_numbers: '99901-2027-0001',
       synced_at: SYNCED_AT,
     });
@@ -201,6 +215,7 @@ describe('normalizeActiveTender', () => {
       tender_id: 500001,
       published_tender_id: 600001,
       special_number: '99901-2026-0042',
+      organization_id: 500,
       buyer_eik: '999000101',
       authority_id: 'auth:999000101',
       buyer_name: 'Община Тест',
@@ -217,14 +232,60 @@ describe('normalizeActiveTender', () => {
       publication_date: '2026-11-28',
       offers_deadline: '2026-12-20T21:59:59Z',
       lot_count: 2,
+      offer_count: 4,
       is_eu_funded: 1,
       is_complained: 0,
       is_strategic: 0,
       is_eco: 1,
       is_social: 0,
+      is_framework: 1,
+      is_joint: 1,
+      is_innovative: 1,
+      has_preliminary_control: 1,
       criterion: 1,
+      eu_program_codes: 'BG16FFPR002',
+      eu_program_text: 'Програма за тестово развитие',
+      dossier_links: 'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+      parent_tender_id: 499999,
+      parent_tender_number: '99901-2025-0099',
       synced_at: SYNCED_AT,
     });
+  });
+
+  it('handles zero offer count, negative/invalid numeric detail fields, and array program/dossier lists', () => {
+    const row = normalizeActiveTender(
+      makeRawTender({
+        OrganizationId: 0,
+        OfferCount: 0,
+        ParentTenderId: -1,
+        ParentTenderSpecialNumber: '  ',
+        IsFrameworkAgreement: false,
+        IsJointProcurement: false,
+        IsInnovativeTender: false,
+        HasPreliminaryControl: false,
+        EuropeanProgramCodes: ['BG16FFPR001', ' ', 'BG16FFPR002'],
+        DossierLinks: [
+          'http://reg.cpc.bg/Dossier.aspx?DossID=9990001',
+          'http://reg.cpc.bg/Dossier.aspx?DossID=9990002',
+        ],
+      }),
+      SYNCED_AT,
+    );
+    expect(row?.organization_id).toBeNull();
+    expect(row?.offer_count).toBe(0);
+    expect(row?.parent_tender_id).toBeNull();
+    expect(row?.parent_tender_number).toBeNull();
+    expect(row?.is_framework).toBe(0);
+    expect(row?.is_joint).toBe(0);
+    expect(row?.is_innovative).toBe(0);
+    expect(row?.has_preliminary_control).toBe(0);
+    expect(row?.eu_program_codes).toBe('BG16FFPR001,BG16FFPR002');
+    expect(row?.dossier_links).toBe(
+      'http://reg.cpc.bg/Dossier.aspx?DossID=9990001,http://reg.cpc.bg/Dossier.aspx?DossID=9990002',
+    );
+
+    const rowNeg = normalizeActiveTender(makeRawTender({ OfferCount: -2 }), SYNCED_AT);
+    expect(rowNeg?.offer_count).toBeNull();
   });
 
   it('keeps EUR as-is, nulls estimated_value_eur for non-EUR/BGN while keeping original amount/currency', () => {
