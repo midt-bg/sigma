@@ -6,3 +6,4 @@ export * from './refresh';
 export * from './registry';
 export * from './registry-roles';
 export * from './registry-company-names';
+export * from './eop-catalog';
