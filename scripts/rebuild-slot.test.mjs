@@ -80,6 +80,15 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
         'synthetic_tenders_awaiting_buyer',
         'search_index',
         'search_index_data',
+        'procurement_plans',
+        'procurement_plans_fts',
+        'procurement_plans_fts_data',
+        'procurement_plan_stats',
+        'active_tenders',
+        'active_tenders_fts',
+        'active_tenders_fts_idx',
+        'active_tender_stats',
+        'eop_catalog_sync',
         'sqlite_sequence',
         '_cf_KV',
         'd1_migrations',
@@ -100,6 +109,11 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
       'ocds_contract_buyers',
       'synthetic_tenders_awaiting_buyer',
       'search_index',
+      'procurement_plans',
+      'procurement_plan_stats',
+      'active_tenders',
+      'active_tender_stats',
+      'eop_catalog_sync',
       'persons',
       'declarations',
       'registry_requested_names',
@@ -337,7 +351,13 @@ test('a resumed rebuild takes the schema from the migrations and only the data f
   assert.ok(exported.includes('--no-schema'), 'the slot gives rows, never its schema');
   // The virtual search index and the platform's own tables are never asked for: D1 refuses to export
   // a database that holds a virtual table, and nothing else needs them.
-  for (const excluded of ["NOT LIKE 'search_index%'", "NOT LIKE '_cf_%'", "<> 'd1_migrations'"])
+  for (const excluded of [
+    "NOT LIKE 'search_index%'",
+    "NOT LIKE 'procurement_plans_fts%'",
+    "NOT LIKE 'active_tenders_fts%'",
+    "NOT LIKE '_cf_%'",
+    "<> 'd1_migrations'",
+  ])
     assert.ok(asked.includes(excluded), `${excluded} must be excluded`);
   const local = new DatabaseSync(db, { readOnly: true });
   const names = local
@@ -680,6 +700,10 @@ test('the slot is emptied children first, without the full-text shadow tables', 
     { name: 'amendments', parent: null },
     { name: 'search_index', parent: null },
     { name: 'search_index_data', parent: null },
+    { name: 'procurement_plans_fts', parent: null },
+    { name: 'procurement_plans_fts_data', parent: null },
+    { name: 'active_tenders_fts', parent: null },
+    { name: 'active_tenders_fts_content', parent: null },
     { name: 'persons', parent: 'persons' },
   ];
   const sent = [];
@@ -695,6 +719,10 @@ test('the slot is emptied children first, without the full-text shadow tables', 
   assert.ok(before('contracts', 'tenders') && before('tenders', 'authorities'));
   assert.ok(before('contracts', 'bidders'));
   assert.ok(order.includes('search_index') && !order.includes('search_index_data'));
+  assert.ok(
+    order.includes('procurement_plans_fts') && !order.includes('procurement_plans_fts_data'),
+  );
+  assert.ok(order.includes('active_tenders_fts') && !order.includes('active_tenders_fts_content'));
   assert.ok(order.includes('persons'), 'a table that references itself is dropped once');
   assert.match(sent[0][1], /^PRAGMA defer_foreign_keys=ON;\n/);
 });
@@ -1592,7 +1620,10 @@ const served = (s) =>
     s.slot
       .prepare(
         `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
-           AND name NOT LIKE 'search_index_%' AND name NOT IN ('rebuild_state', 'data_version')
+           AND name NOT LIKE 'search_index_%'
+           AND name NOT LIKE 'procurement_plans_fts_%'
+           AND name NOT LIKE 'active_tenders_fts_%'
+           AND name NOT IN ('rebuild_state', 'data_version')
          ORDER BY name`,
       )
       .all()

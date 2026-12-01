@@ -73,6 +73,14 @@ export const NOT_SHIPPED = [
   [/^_cf_/, 'Cloudflare’s own'],
   [/^d1_migrations$/, 'the migration ledger: the slot keeps its own'],
   [/^search_index_/, 'the full-text index’s shadow tables: SQLite fills them from search_index'],
+  [
+    /^procurement_plans_fts($|_)/,
+    'external-content FTS index over procurement_plans and its shadow tables: rebuilt from procurement_plans',
+  ],
+  [
+    /^active_tenders_fts($|_)/,
+    'external-content FTS index over active_tenders and its shadow tables: rebuilt from active_tenders',
+  ],
   [/^rp_(next|prev)_/, 'the declarations ship’s generations: the served database’s alone'],
   [/^contractor_identity$/, 'the import’s working table: nothing served reads it'],
   [/^data_version$/, 'written by the verification alone, never carried in with the rows'],
@@ -454,7 +462,9 @@ export function emptySlot(name, apply, read = d1Json) {
        LEFT JOIN pragma_foreign_key_list(m.name) f
      WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT LIKE '_cf_%'`,
   );
-  const tables = [...new Set(rows.map((r) => r.name))].filter((n) => !/^search_index_/.test(n));
+  const tables = [...new Set(rows.map((r) => r.name))].filter(
+    (n) => !/^(search_index|procurement_plans_fts|active_tenders_fts)_/.test(n),
+  );
   const foreignKeys = new Map(
     tables.map((t) => [t, rows.filter((r) => r.name === t && r.parent).map((r) => r.parent)]),
   );
@@ -567,28 +577,44 @@ export function fillSlot(
     );
     const last = withRows.findLast((t) => counts[t] > 0);
     let shipped = 0;
+    const externalFts = new Map([
+      ['procurement_plans', 'procurement_plans_fts'],
+      ['active_tenders', 'active_tenders_fts'],
+    ]);
     for (const table of withRows) {
       const cols = snap
         .prepare(`PRAGMA table_info(${sqlIdent(table)})`)
         .all()
         .map((c) => c.name);
       const n = counts[table];
+      const ftsTable = externalFts.get(table);
       for (let offset = 0, part = 0; offset < n; offset += 20_000, part++) {
         const rows = snap
           .prepare(
             `SELECT ${cols.map(sqlIdent).join(',')} FROM ${sqlIdent(table)} LIMIT 20000 OFFSET ${offset}`,
           )
           .all();
-        const sealed = seal && table === last && offset + 20_000 >= n ? seal(counts) : '';
+        const isLastChunk = offset + 20_000 >= n;
+        const ftsRebuild =
+          ftsTable && isLastChunk
+            ? `INSERT INTO ${sqlIdent(ftsTable)}(${sqlIdent(ftsTable)}) VALUES('rebuild');\n`
+            : '';
+        const sealed = seal && table === last && isLastChunk ? seal(counts) : '';
         apply(
           `ship-${table}-${String(part).padStart(3, '0')}`,
-          `PRAGMA defer_foreign_keys=ON;\n${insertStatements(table, cols, rows).join('')}${sealed}`,
+          `PRAGMA defer_foreign_keys=ON;\n${insertStatements(table, cols, rows).join('')}${ftsRebuild}${sealed}`,
         );
         shipped += rows.length;
         if (rows.length > 0) {
           const progressStage = label === 'ship' ? 'ship' : label;
           progress(progressStage, advanceStageProgress(progressStage, rows.length));
         }
+      }
+      if (ftsTable && n === 0 && (held[table] ?? 0) > 0) {
+        apply(
+          `ship-${ftsTable}-rebuild`,
+          `INSERT INTO ${sqlIdent(ftsTable)}(${sqlIdent(ftsTable)}) VALUES('rebuild');\n`,
+        );
       }
     }
     // A snapshot without a single row still finishes the stage.
@@ -633,7 +659,9 @@ export async function rehydrate(db, name, work, deps = {}) {
   const tables = read(
     name,
     `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
-       AND name NOT LIKE '_cf_%' AND name NOT LIKE 'search_index%' AND name <> 'd1_migrations'
+       AND name NOT LIKE '_cf_%' AND name NOT LIKE 'search_index%'
+       AND name NOT LIKE 'procurement_plans_fts%' AND name NOT LIKE 'active_tenders_fts%'
+       AND name <> 'd1_migrations'
      ORDER BY name`,
   )
     .map((r) => r.name)
