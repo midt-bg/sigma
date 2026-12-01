@@ -87,12 +87,19 @@ function makeRawTender(overrides: Partial<RawActiveTenderItem> = {}): RawActiveT
 }
 
 describe('normalizeBuyerEik', () => {
-  it('accepts valid trimmed 9-digit EIKs and rejects invalid values', () => {
+  it('accepts valid 9- and 13-digit EIKs, extracts the first valid EIK from multi-EIK strings, and rejects invalid values', () => {
     expect(normalizeBuyerEik('999000101')).toBe('999000101');
     expect(normalizeBuyerEik(' 999000102 ')).toBe('999000102');
+    expect(normalizeBuyerEik('9990001010001')).toBe('9990001010001');
+    expect(normalizeBuyerEik(' 9990001010002 ')).toBe('9990001010002');
+    expect(normalizeBuyerEik('999000101, 999000202')).toBe('999000101');
+    expect(normalizeBuyerEik('9990001010001;999000202')).toBe('9990001010001');
+    expect(normalizeBuyerEik('INVALID, 999000202 ; 999000303')).toBe('999000202');
     expect(normalizeBuyerEik('99900010')).toBeNull();
-    expect(normalizeBuyerEik('9990001011234')).toBeNull();
+    expect(normalizeBuyerEik('9990001011')).toBeNull();
+    expect(normalizeBuyerEik('99900010112345')).toBeNull();
     expect(normalizeBuyerEik('BG999000101')).toBeNull();
+    expect(normalizeBuyerEik(' , ; ')).toBeNull();
     expect(normalizeBuyerEik('')).toBeNull();
     expect(normalizeBuyerEik(null)).toBeNull();
   });
@@ -366,6 +373,94 @@ describe('computePlanStats and computeActiveTenderStats', () => {
     expect(
       stats.find((s) => s.dimension === 'procedure_type' && s.bucket === '26')?.plan_count,
     ).toBe(1);
+    expect(stats.find((s) => s.dimension === 'month' && s.bucket === 'unspecified')).toEqual({
+      year: 2027,
+      dimension: 'month',
+      bucket: 'unspecified',
+      plan_count: 1,
+      total_value_eur: 0,
+      authority_count: 1,
+      secured_count: 0,
+      eu_count: 0,
+    });
+  });
+
+  it('buckets out-of-range typo years and invalid months into month=unspecified while keeping [year-1, year+2]', () => {
+    const inLow = normalizeAnnualPlan(
+      makeRawPlan({
+        AnnualProcurementPlanItemId: 10,
+        Year: 2027,
+        EstimatedProcurementDate: '2026-12-01T00:00:00Z',
+        EstimatedValue: 1000,
+      }),
+      SYNCED_AT,
+    )!;
+    const inHigh = normalizeAnnualPlan(
+      makeRawPlan({
+        AnnualProcurementPlanItemId: 11,
+        Year: 2027,
+        EstimatedProcurementDate: '2029-01-15T00:00:00Z',
+        EstimatedValue: 2000,
+      }),
+      SYNCED_AT,
+    )!;
+    const typoOld = normalizeAnnualPlan(
+      makeRawPlan({
+        AnnualProcurementPlanItemId: 12,
+        Year: 2027,
+        EstimatedProcurementDate: '1899-12-30T00:00:00Z',
+        EstimatedValue: 3000,
+      }),
+      SYNCED_AT,
+    )!;
+    const typoMid = normalizeAnnualPlan(
+      makeRawPlan({
+        AnnualProcurementPlanItemId: 13,
+        Year: 2027,
+        EstimatedProcurementDate: '2007-05-01T00:00:00Z',
+        EstimatedValue: 4000,
+      }),
+      SYNCED_AT,
+    )!;
+    const typoFuture = normalizeAnnualPlan(
+      makeRawPlan({
+        AnnualProcurementPlanItemId: 14,
+        Year: 2027,
+        EstimatedProcurementDate: '2030-01-01T00:00:00Z',
+        EstimatedValue: 5000,
+      }),
+      SYNCED_AT,
+    )!;
+    const badMonth = {
+      ...inLow,
+      item_id: 15,
+      estimated_procurement_date: '2027-13-01',
+      estimated_value_eur: 6000,
+    };
+    const malformedDate = {
+      ...inLow,
+      item_id: 16,
+      estimated_procurement_date: 'bad-date',
+      estimated_value_eur: 7000,
+    };
+
+    const stats = computePlanStats([
+      inLow,
+      inHigh,
+      typoOld,
+      typoMid,
+      typoFuture,
+      badMonth,
+      malformedDate,
+    ]);
+    const months = stats
+      .filter((s) => s.dimension === 'month')
+      .map((s) => [s.bucket, s.plan_count, s.total_value_eur]);
+    expect(months).toEqual([
+      ['2026-12', 1, 1000],
+      ['2029-01', 1, 2000],
+      ['unspecified', 5, 25000],
+    ]);
   });
 
   it('computes deterministic active tender stats grouped by status_code', () => {

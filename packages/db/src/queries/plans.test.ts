@@ -12,6 +12,8 @@ import {
   listProcurementPlans,
   normalizeActiveTenderSort,
   normalizePlanSort,
+  streamActiveTendersCsv,
+  streamProcurementPlansCsv,
 } from './plans';
 
 const migrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../migrations');
@@ -66,6 +68,7 @@ function seedFixture(sqlite: DatabaseSync): void {
       (2027, 'cpv_division', '45', 1, 500000, 1, 1, 1),
       (2027, 'cpv_division', '30', 1, 80000, 1, 0, 0),
       (2027, 'month', '2027-12', 1, 80000, 1, 0, 0),
+      (2027, 'month', 'unspecified', 1, 0, 1, 0, 0),
       (2027, 'month', '2027-03', 1, 500000, 1, 1, 1),
       (2027, 'procedure_type', '2', 1, 500000, 1, 1, 1),
       (2027, 'procedure_type', '12', 1, 80000, 1, 0, 0);
@@ -158,7 +161,7 @@ describe('getPlansOverview', () => {
     expect(overview.byContractType.map((b) => b.bucket)).toEqual(['3', '2']);
     expect(overview.byCpvDivision.map((b) => b.bucket)).toEqual(['45', '30']);
     expect(overview.byProcedureType.map((b) => b.bucket)).toEqual(['2', '12']);
-    expect(overview.byMonth.map((b) => b.bucket)).toEqual(['2027-03', '2027-12']);
+    expect(overview.byMonth.map((b) => b.bucket)).toEqual(['2027-03', '2027-12', 'unspecified']);
 
     // Different year has no stats and does not inherit 2027 sync metadata.
     const otherYear = await getPlansOverview(db, 2028);
@@ -223,6 +226,27 @@ describe('listProcurementPlans', () => {
       securedFunding: false,
     });
     expect(dec.items.map((i) => i.itemId)).toEqual([2]);
+
+    // month='unspecified' matches NULL dates, out-of-range typo years, and invalid months
+    sqlite.exec(`
+      INSERT INTO procurement_plans (
+        item_id, plan_id, year, plan_version, buyer_eik, authority_id, buyer_name, name,
+        estimated_procurement_date, synced_at
+      ) VALUES
+        (4, 21, 2027, 1, '999000202', 'auth:999000202', 'Агенция Пример', 'План със сгрешена година 1899',
+         '1899-12-30', '2026-12-01T08:00:00Z'),
+        (5, 22, 2027, 1, '999000202', 'auth:999000202', 'Агенция Пример', 'План с далечна година 2031',
+         '2031-04-01', '2026-12-01T08:00:00Z'),
+        (6, 23, 2027, 1, '999000202', 'auth:999000202', 'Агенция Пример', 'План в допустим прозорец 2026',
+         '2026-12-15', '2026-12-01T08:00:00Z');
+    `);
+    const unspec = await listProcurementPlans(db, { year: 2027, month: 'unspecified' });
+    expect(unspec.items.map((i) => i.itemId)).toEqual([3, 4, 5]);
+    // Invalid month number (13) is ignored safely
+    const badMonth = await listProcurementPlans(db, { year: 2027, month: '2027-13' });
+    expect(badMonth.total).toBe(6);
+    // Clean up extra test rows so subsequent assertions stay unchanged
+    sqlite.exec('DELETE FROM procurement_plans WHERE item_id IN (4, 5, 6);');
 
     // Sort orders + pagination
     const asc = await listProcurementPlans(db, { sort: 'value_asc', pageSize: 2, page: 1 });
@@ -357,5 +381,69 @@ describe('getAuthorityPlansAndActive', () => {
     expect(summary.planValueEur).toBe(580000);
     // Sorted by estimated_value_eur DESC
     expect(summary.topPlans.map((p) => p.itemId)).toEqual([1, 2]);
+  });
+});
+
+describe('streamProcurementPlansCsv and streamActiveTendersCsv', () => {
+  it('streams UTF-8 BOM CSV with formula-injection protection, filters, and row cap', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+    sqlite.exec(`
+      UPDATE procurement_plans SET name = '=SUM(1,2) Тест' WHERE item_id = 1;
+      UPDATE active_tenders SET name = '+CMD("calc") Тест' WHERE tender_id = 501;
+    `);
+
+    const plansRes = streamProcurementPlansCsv(db, { year: 2027, buyerEik: '999000101' });
+    expect(plansRes.headers.get('Content-Type')).toBe('text/csv; charset=utf-8');
+    expect(plansRes.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="sigma-plans-2027.csv"',
+    );
+    const plansBuf = new Uint8Array(await plansRes.arrayBuffer());
+    expect([...plansBuf.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    const plansText = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(plansBuf);
+    expect(plansText.startsWith('\uFEFFitem_id,plan_id,year,')).toBe(true);
+    expect(plansText).toContain('"\'=SUM(1,2) Тест"');
+    const plansLines = plansText.trim().split('\n');
+    expect(plansLines).toHaveLength(3); // header + 2 rows
+
+    // Row cap is respected cleanly (including 0)
+    const cappedPlans = await streamProcurementPlansCsv(db, { year: 2027 }, 1).text();
+    expect(cappedPlans.trim().split('\n')).toHaveLength(2);
+    const emptyPlans = await streamProcurementPlansCsv(db, { year: 2027 }, 0).text();
+    expect(emptyPlans.trim().split('\n')).toHaveLength(1);
+
+    const activeRes = streamActiveTendersCsv(db, { status: 1 });
+    expect(activeRes.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="sigma-active-tenders.csv"',
+    );
+    const activeBuf = new Uint8Array(await activeRes.arrayBuffer());
+    expect([...activeBuf.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    const activeText = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(
+      activeBuf,
+    );
+    expect(activeText.startsWith('\uFEFFtender_id,special_number,status,')).toBe(true);
+    expect(activeText).toContain('"\'+CMD(""calc"") Тест"');
+    expect(activeText).toContain('https://app.eop.bg/today/501');
+    expect(activeText.trim().split('\n')).toHaveLength(2); // header + 1 open tender
+
+    const allActive = await streamActiveTendersCsv(db, { status: 'all' }, 2).text();
+    expect(allActive.trim().split('\n')).toHaveLength(3); // header + 2 capped rows
+    const zeroActive = await streamActiveTendersCsv(db, { status: 'all' }, 0).text();
+    expect(zeroActive.trim().split('\n')).toHaveLength(1);
+
+    // Full export covers nullable columns (contract_type, procedure_type, funding_source, duration, is_social) and empty match
+    sqlite.exec(`
+      UPDATE procurement_plans SET contract_type = NULL, procedure_type = NULL, funding_source = NULL WHERE item_id = 3;
+      UPDATE active_tenders SET contract_type = NULL, procedure_type = NULL WHERE tender_id = 503;
+    `);
+    const fullPlans = await streamProcurementPlansCsv(db).text();
+    expect(fullPlans.trim().split('\n')).toHaveLength(4);
+    const noPlans = await streamProcurementPlansCsv(db, { buyerEik: '000000000' }).text();
+    expect(noPlans.trim().split('\n')).toHaveLength(1);
+
+    const fullActive = await streamActiveTendersCsv(db).text();
+    expect(fullActive.trim().split('\n')).toHaveLength(4);
+    const noActive = await streamActiveTendersCsv(db, { buyerEik: '000000000' }).text();
+    expect(noActive.trim().split('\n')).toHaveLength(1);
   });
 });

@@ -300,11 +300,20 @@ function nonNegativeNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-/** Normalize a Bulgarian 9-digit contracting-authority EIK, or return null if invalid/absent. */
+const VALID_BUYER_EIK_RE = /^\d{9}(?:\d{4})?$/;
+
+/**
+ * Normalize a Bulgarian 9- or 13-digit contracting-authority EIK, or return null if invalid/absent.
+ * Joint procurements may contain comma- or semicolon-separated EIKs; returns the first valid one.
+ */
 export function normalizeBuyerEik(raw: unknown): string | null {
   const trimmed = cleanText(raw);
   if (!trimmed) return null;
-  return /^\d{9}$/.test(trimmed) ? trimmed : null;
+  for (const part of trimmed.split(/[,;]+/)) {
+    const token = part.trim();
+    if (VALID_BUYER_EIK_RE.test(token)) return token;
+  }
+  return null;
 }
 
 function normalizeCpvCode(raw: unknown): { code: string | null; division: string | null } {
@@ -452,6 +461,16 @@ interface PlanBucketAcc {
   euCount: number;
 }
 
+function planMonthBucket(date: string | null, planYear: number): string {
+  if (!date) return 'unspecified';
+  const match = date.match(/^(\d{4})-(\d{2})/);
+  if (!match) return 'unspecified';
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  if (y < planYear - 1 || y > planYear + 2 || m < 1 || m > 12) return 'unspecified';
+  return `${match[1]}-${match[2]}`;
+}
+
 /** Deterministically precompute KPI & filter rollups for procurement_plan_stats. */
 export function computePlanStats(plans: readonly ProcurementPlanRow[]): ProcurementPlanStatRow[] {
   const buckets = new Map<string, PlanBucketAcc>();
@@ -487,9 +506,7 @@ export function computePlanStats(plans: readonly ProcurementPlanRow[]): Procurem
     add(plan, 'all', 'all');
     if (plan.contract_type !== null) add(plan, 'contract_type', String(plan.contract_type));
     if (plan.cpv_division !== null) add(plan, 'cpv_division', plan.cpv_division);
-    if (plan.estimated_procurement_date && /^\d{4}-\d{2}/.test(plan.estimated_procurement_date)) {
-      add(plan, 'month', plan.estimated_procurement_date.slice(0, 7));
-    }
+    add(plan, 'month', planMonthBucket(plan.estimated_procurement_date, plan.year));
     if (plan.procedure_type !== null) add(plan, 'procedure_type', String(plan.procedure_type));
   }
 

@@ -1,7 +1,18 @@
 // Read-only D1 queries for Indicative Annual Procurement Plans (чл. 230а ЗОП) and
 // Active Published Tenders from ЦАИС ЕОП (migration 0033).
 
-import { EOP_ACTIVE_TENDER_STATUS_CODES, type EopActiveTenderStatusCode } from '@sigma/shared';
+import {
+  EOP_ACTIVE_TENDER_STATUS_CODES,
+  cents,
+  eopTenderUrl,
+  formatContractType,
+  formatDuration,
+  formatFundingSource,
+  formatProcedureType,
+  formatTenderStatus,
+  type EopActiveTenderStatusCode,
+} from '@sigma/shared';
+import { csvResponse } from './csv';
 import { lookup } from './lookup';
 import { searchMatchQuery } from './search';
 
@@ -408,7 +419,13 @@ export async function getPlansOverview(db: D1Database, year = 2027): Promise<Pla
   byContractType.sort(byValueDesc);
   byCpvDivision.sort(byValueDesc);
   byProcedureType.sort(byValueDesc);
-  byMonth.sort((a, b) => a.bucket.localeCompare(b.bucket));
+  byMonth.sort((a, b) =>
+    a.bucket === 'unspecified'
+      ? 1
+      : b.bucket === 'unspecified'
+        ? -1
+        : a.bucket.localeCompare(b.bucket),
+  );
 
   return {
     year,
@@ -428,17 +445,14 @@ export async function getPlansOverview(db: D1Database, year = 2027): Promise<Pla
   };
 }
 
-/** Paginated, filterable list of indicative procurement plan items with FTS5 search. */
-export async function listProcurementPlans(
-  db: D1Database,
-  params: ListProcurementPlansParams = {},
-): Promise<ProcurementPlansPage> {
-  const year = params.year ?? 2027;
-  const page = clampPage(params.page);
-  const pageSize = clampPageSize(params.pageSize);
-  const offset = (page - 1) * pageSize;
-  const sortSql = PLAN_SORTS[normalizePlanSort(params.sort)];
+export const PLANS_CSV_MAX_ROWS = 10_000;
 
+function buildPlansWhere(params: ListProcurementPlansParams): {
+  year: number;
+  where: string[];
+  binds: unknown[];
+} {
+  const year = params.year ?? 2027;
   const where: string[] = ['p.year = ?'];
   const binds: unknown[] = [year];
 
@@ -467,14 +481,23 @@ export async function listProcurementPlans(
   } else if (params.securedFunding === false) {
     where.push('p.secured_funding = 0');
   }
-  if (params.month && /^\d{4}-\d{2}$/.test(params.month)) {
-    where.push('p.estimated_procurement_date >= ? AND p.estimated_procurement_date < ?');
+  if (params.month === 'unspecified') {
+    const minDate = `${String(year - 1).padStart(4, '0')}-01-01`;
+    const maxDate = `${String(year + 3).padStart(4, '0')}-01-01`;
+    where.push(
+      "(p.estimated_procurement_date IS NULL OR p.estimated_procurement_date < ? OR p.estimated_procurement_date >= ? OR substr(p.estimated_procurement_date, 6, 2) NOT BETWEEN '01' AND '12')",
+    );
+    binds.push(minDate, maxDate);
+  } else if (params.month && /^\d{4}-\d{2}$/.test(params.month)) {
     const [y, m] = params.month.split('-').map(Number) as [number, number];
-    const nextMonth =
-      m === 12
-        ? `${String(y + 1).padStart(4, '0')}-01-01`
-        : `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-01`;
-    binds.push(`${params.month}-01`, nextMonth);
+    if (m >= 1 && m <= 12) {
+      where.push('p.estimated_procurement_date >= ? AND p.estimated_procurement_date < ?');
+      const nextMonth =
+        m === 12
+          ? `${String(y + 1).padStart(4, '0')}-01-01`
+          : `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-01`;
+      binds.push(`${params.month}-01`, nextMonth);
+    }
   }
   if (typeof params.minValue === 'number' && Number.isFinite(params.minValue)) {
     where.push('p.estimated_value_eur >= ?');
@@ -491,7 +514,19 @@ export async function listProcurementPlans(
     );
     binds.push(match);
   }
+  return { year, where, binds };
+}
 
+/** Paginated, filterable list of indicative procurement plan items with FTS5 search. */
+export async function listProcurementPlans(
+  db: D1Database,
+  params: ListProcurementPlansParams = {},
+): Promise<ProcurementPlansPage> {
+  const page = clampPage(params.page);
+  const pageSize = clampPageSize(params.pageSize);
+  const offset = (page - 1) * pageSize;
+  const sortSql = PLAN_SORTS[normalizePlanSort(params.sort)];
+  const { where, binds } = buildPlansWhere(params);
   const whereSql = `WHERE ${where.join(' AND ')}`;
 
   const [countRow, rowsRes] = await Promise.all([
@@ -576,16 +611,10 @@ export async function getActiveTendersOverview(db: D1Database): Promise<ActiveTe
   };
 }
 
-/** Paginated, filterable list of active published tenders with FTS5 / УНП search. */
-export async function listActiveTenders(
-  db: D1Database,
-  params: ListActiveTendersParams = {},
-): Promise<ActiveTendersPage> {
-  const page = clampPage(params.page);
-  const pageSize = clampPageSize(params.pageSize);
-  const offset = (page - 1) * pageSize;
-  const sortSql = ACTIVE_SORTS[normalizeActiveTenderSort(params.sort)];
-
+function buildActiveTendersWhere(params: ListActiveTendersParams): {
+  where: string[];
+  binds: unknown[];
+} {
   const where: string[] = [];
   const binds: unknown[] = [];
 
@@ -633,6 +662,19 @@ export async function listActiveTenders(
     binds.push(rawQ, match);
   }
 
+  return { where, binds };
+}
+
+/** Paginated, filterable list of active published tenders with FTS5 / УНП search. */
+export async function listActiveTenders(
+  db: D1Database,
+  params: ListActiveTendersParams = {},
+): Promise<ActiveTendersPage> {
+  const page = clampPage(params.page);
+  const pageSize = clampPageSize(params.pageSize);
+  const offset = (page - 1) * pageSize;
+  const sortSql = ACTIVE_SORTS[normalizeActiveTenderSort(params.sort)];
+  const { where, binds } = buildActiveTendersWhere(params);
   const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
   const [countRow, rowsRes] = await Promise.all([
@@ -766,4 +808,173 @@ export async function getAuthorityPlansAndActive(
     planValueEur: planAgg!.total_eur,
     topPlans: planRows.results.map(toPlanItem),
   };
+}
+
+/** Stream filtered indicative procurement plans as UTF-8 BOM CSV, safely bounded by maxRows. */
+export function streamProcurementPlansCsv(
+  db: D1Database,
+  params: ListProcurementPlansParams = {},
+  maxRows = PLANS_CSV_MAX_ROWS,
+): Response {
+  const { year, where, binds } = buildPlansWhere(params);
+  const cols = [
+    'item_id',
+    'plan_id',
+    'year',
+    'name',
+    'buyer_name',
+    'buyer_eik',
+    'contract_type',
+    'procedure_type',
+    'cpv_code',
+    'estimated_value_eur',
+    'funding_source',
+    'secured_funding',
+    'estimated_procurement_date',
+    'estimated_contract_date',
+    'estimated_execution_start_date',
+    'duration',
+    'related_tender_numbers',
+  ];
+  const CHUNK = 1000;
+  let afterId = 0;
+  let remaining = Math.max(0, maxRows);
+  const conds = [...where, 'p.item_id > ?'].join(' AND ');
+
+  return csvResponse(
+    cols,
+    CHUNK,
+    async () => {
+      if (remaining <= 0) return [];
+      const limit = Math.min(CHUNK, remaining);
+      const { results } = await db
+        .prepare(
+          `SELECT p.item_id, p.plan_id, p.year, p.name, p.buyer_name, p.buyer_eik,
+                  p.contract_type, p.procedure_type, p.cpv_code, p.estimated_value_eur,
+                  p.funding_source, p.secured_funding, p.estimated_procurement_date,
+                  p.estimated_contract_date, p.estimated_execution_start_date,
+                  p.duration_value, p.duration_unit, p.related_tender_numbers
+           FROM procurement_plans p
+           WHERE ${conds}
+           ORDER BY p.item_id ASC
+           LIMIT ?`,
+        )
+        .bind(...binds, afterId, limit)
+        .all<PlanDbRow>();
+      if (results.length) {
+        afterId = results[results.length - 1]!.item_id;
+        remaining -= results.length;
+      }
+      return results;
+    },
+    (r) => [
+      r.item_id,
+      r.plan_id,
+      r.year,
+      r.name,
+      r.buyer_name,
+      r.buyer_eik,
+      r.contract_type != null ? formatContractType(r.contract_type) : null,
+      r.procedure_type != null ? formatProcedureType(r.procedure_type) : null,
+      r.cpv_code,
+      cents(r.estimated_value_eur),
+      r.funding_source != null ? formatFundingSource(r.funding_source) : null,
+      r.secured_funding === 1 ? 'да' : r.secured_funding === 0 ? 'не' : null,
+      r.estimated_procurement_date,
+      r.estimated_contract_date,
+      r.estimated_execution_start_date,
+      r.duration_value != null && r.duration_unit != null
+        ? formatDuration(r.duration_value, r.duration_unit)
+        : null,
+      r.related_tender_numbers,
+    ],
+    `sigma-plans-${year}.csv`,
+  );
+}
+
+/** Stream filtered active published tenders as UTF-8 BOM CSV, safely bounded by maxRows. */
+export function streamActiveTendersCsv(
+  db: D1Database,
+  params: ListActiveTendersParams = {},
+  maxRows = PLANS_CSV_MAX_ROWS,
+): Response {
+  const { where, binds } = buildActiveTendersWhere(params);
+  const cols = [
+    'tender_id',
+    'special_number',
+    'status',
+    'name',
+    'buyer_name',
+    'buyer_eik',
+    'contract_type',
+    'procedure_type',
+    'cpv_code',
+    'estimated_value_eur',
+    'original_amount',
+    'original_currency',
+    'publication_date',
+    'offers_deadline',
+    'lot_count',
+    'is_eu_funded',
+    'is_complained',
+    'is_eco',
+    'is_social',
+    'is_strategic',
+    'eop_url',
+  ];
+  const CHUNK = 1000;
+  let afterId = 0;
+  let remaining = Math.max(0, maxRows);
+  const conds = [...where, 't.tender_id > ?'].join(' AND ');
+
+  return csvResponse(
+    cols,
+    CHUNK,
+    async () => {
+      if (remaining <= 0) return [];
+      const limit = Math.min(CHUNK, remaining);
+      const { results } = await db
+        .prepare(
+          `SELECT t.tender_id, t.special_number, t.status_code, t.name, t.buyer_name, t.buyer_eik,
+                  t.contract_type, t.procedure_type, t.cpv_code, t.estimated_value_eur,
+                  t.original_amount, t.original_currency, t.publication_date, t.offers_deadline,
+                  t.lot_count, t.is_eu_funded, t.is_complained, t.is_eco, t.is_social, t.is_strategic
+           FROM active_tenders t
+           WHERE ${conds}
+           ORDER BY t.tender_id ASC
+           LIMIT ?`,
+        )
+        .bind(...binds, afterId, limit)
+        .all<ActiveTenderDbRow>();
+      if (results.length) {
+        afterId = results[results.length - 1]!.tender_id;
+        remaining -= results.length;
+      }
+      return results;
+    },
+    (r) => [
+      r.tender_id,
+      r.special_number,
+      formatTenderStatus(r.status_code),
+      r.name,
+      r.buyer_name,
+      r.buyer_eik,
+      r.contract_type != null ? formatContractType(r.contract_type) : null,
+      r.procedure_type != null ? formatProcedureType(r.procedure_type) : null,
+      r.cpv_code,
+      cents(r.estimated_value_eur),
+      cents(r.original_amount),
+      r.original_currency,
+      r.publication_date,
+      r.offers_deadline,
+      r.lot_count,
+      r.is_eu_funded === 1 ? 'да' : 'не',
+      r.is_complained === 1 ? 'да' : 'не',
+      r.is_eco === 1 ? 'да' : 'не',
+      r.is_social === 1 ? 'да' : 'не',
+      r.is_strategic === 1 ? 'да' : 'не',
+      eopTenderUrl(r.tender_id),
+    ],
+    'sigma-active-tenders.csv',
+  );
 }
