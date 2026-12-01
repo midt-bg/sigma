@@ -22,6 +22,7 @@ port = 8789
 
 [vars]
 EOP_OPEN_DATA_BASE_URL = "https://storage.eop.bg"
+EOP_SERVICE_BASE_URL = "https://service.eop.bg"
 # The currently published Trade Register API used by the register layer (ADR-0041).
 REGISTRY_API_BASE_URL = "https://api-sigma-cr.registryagency.bg"
 REGISTRY_PORTAL_URL = "https://portal.registryagency.bg/CR/api/Applications/Entries"

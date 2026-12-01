@@ -8,6 +8,7 @@ import {
   addDays,
   createTransientStaging,
   dropTransientStaging,
+  EOP_ACTIVE_TENDER_STATUS_CODES,
   loadFxRates,
   pendingTouchedRows,
   pendingWindows,
@@ -33,6 +34,7 @@ import {
   type CatchupPlan,
   type DayIngestResult,
 } from './eop';
+import { finalizeActiveTendersSyncToD1, syncActiveTendersForStatusToD1 } from './eop-catalog';
 import { incompleteCheck, runServedIntegrityGate } from './integrity';
 import { readScheduledPause } from './pause';
 import {
@@ -69,6 +71,8 @@ export interface Env extends DeclarationEnv {
   DB: D1Database;
   REFRESH: Workflow;
   EOP_OPEN_DATA_BASE_URL?: string;
+  /** Official public ЦАИС ЕОП JSON API base URL for active tenders refresh. Unset → skipped. */
+  EOP_SERVICE_BASE_URL?: string;
   /** The register layer (ADR-0041): its Workflow, and the API it reads. Unset → the layer does not run. */
   REGISTRY?: Workflow;
   REGISTRY_API_BASE_URL?: string;
@@ -110,6 +114,8 @@ interface RefreshResult {
   skipped?: 'lease-held';
   /** The instance that held the lease when this run stepped aside. */
   leaseHolder?: string;
+  /** Non-blocking active-tenders catalog refresh summary (present when EOP_SERVICE_BASE_URL is set). */
+  activeTenders?: { ok: boolean; written: number; sourceTotal: number };
 }
 
 function stagedRows(results: DayIngestResult[]): number {
@@ -185,6 +191,40 @@ async function storeVerdict(
       }),
     );
     return false;
+  }
+}
+
+async function syncActiveTendersStep(
+  step: WorkflowStep,
+  db: D1Database,
+  baseUrl: string | undefined,
+  syncedAt: string,
+): Promise<{ ok: boolean; written: number; sourceTotal: number } | undefined> {
+  if (!baseUrl) return undefined;
+  let written = 0;
+  let sourceTotal = 0;
+  try {
+    for (const status of EOP_ACTIVE_TENDER_STATUS_CODES) {
+      const res = await step.do(`sync-active-tenders:status:${status}`, () =>
+        syncActiveTendersForStatusToD1(db, status, { baseUrl, syncedAt }),
+      );
+      written += res.written;
+      sourceTotal += res.sourceTotal;
+    }
+    await step.do('sync-active-tenders:finalize', () =>
+      finalizeActiveTendersSyncToD1(db, { syncedAt, sourceTotal }),
+    );
+    return { ok: true, written, sourceTotal };
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        event: 'etl_active_tenders_sync_failed',
+        baseUrl,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return { ok: false, written, sourceTotal };
   }
 }
 
@@ -385,6 +425,12 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
             }),
           'skipped',
         );
+        const activeTenders = await syncActiveTendersStep(
+          step,
+          this.env.DB,
+          this.env.EOP_SERVICE_BASE_URL,
+          fetchedAt,
+        );
         outcome = {
           ...plan,
           days: results.length,
@@ -393,6 +439,7 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
           pendingTouched: 0,
           uncoveredWindows: 0,
           verdictRecorded,
+          ...(activeTenders ? { activeTenders } : {}),
         };
         return outcome;
       }
@@ -554,6 +601,12 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
           }),
         );
       }
+      const activeTenders = await syncActiveTendersStep(
+        step,
+        this.env.DB,
+        this.env.EOP_SERVICE_BASE_URL,
+        fetchedAt,
+      );
       outcome = {
         ...plan,
         days: results.length,
@@ -563,6 +616,7 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
         uncoveredWindows: integrity === 'ok' ? windows.remaining.length : null,
         integrity,
         verdictRecorded,
+        ...(activeTenders ? { activeTenders } : {}),
       };
       return outcome;
     } catch (err) {
