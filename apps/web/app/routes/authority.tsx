@@ -3,6 +3,10 @@ import { EU_SCOREBOARD, type IndicatorRating, PROCEDURE_GROUPS } from '@sigma/co
 import { euRating, SMALL_SAMPLE_LABEL } from '../lib/eu-rating';
 import {
   count,
+  date,
+  eopTenderUrl,
+  formatContractType,
+  formatTenderStatus,
   money,
   moneyBare,
   pct,
@@ -14,6 +18,7 @@ import {
   authorityIdFromSlug,
   getAuthority,
   getAuthorityConflictSummary,
+  getAuthorityPlansAndActive,
   getAuthoritySupplierTies,
   getSpendingTrend,
   getDb,
@@ -31,10 +36,12 @@ import { layoutTies } from '../lib/tie-layout.server';
 import { TieGraph } from '../components/TieGraph';
 import { ContractMiniTable } from '../components/ContractMiniTable';
 import { EuBenchmarkStat } from '../components/EuBenchmarkStat';
-import { Abbr, ShareBar, Chip, Section, RegistryCta } from '../components/ui';
+import { TotalsStrip } from '../components/TotalsStrip';
+import { Abbr, ShareBar, Chip, Flag, NewTabLink, Section, RegistryCta } from '../components/ui';
 import { cached } from '../lib/cache';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
+import { formatTenderDeadline } from '../lib/plans-filters';
 import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
 
@@ -56,9 +63,11 @@ export async function loader({ params, context }: Route.LoaderArgs) {
   if (!slug?.trim()) throw new Response('Not Found', { status: 404 });
   const db = getDb(context.cloudflare.env);
   const authorityId = authorityIdFromSlug(slug);
+  const trimmedSlug = slug.trim();
+  const numericEik = /^\d{9}(?:\d{4})?$/.test(trimmedSlug) ? trimmedSlug : null;
   return withDbRetry(async () => {
-    const [authority, coverage, trend, ties, competition, procedure, conflicts] = await Promise.all(
-      [
+    const [authority, coverage, trend, ties, competition, procedure, conflicts, plansAndActive] =
+      await Promise.all([
         getAuthority(db, authorityId),
         getCoverageMeta(db),
         getSpendingTrend(db, { authorityId, granularity: 'year' }, { includeSectors: false }),
@@ -66,8 +75,8 @@ export async function loader({ params, context }: Route.LoaderArgs) {
         competitionTotals(db, { authorityId }),
         procedureCompetition(db, { authorityId }),
         getAuthorityConflictSummary(db, authorityId),
-      ],
-    );
+        numericEik ? getAuthorityPlansAndActive(db, numericEik) : Promise.resolve(null),
+      ]);
     if (!authority) throw new Response('Not Found', { status: 404 });
     return {
       authority,
@@ -78,6 +87,7 @@ export async function loader({ params, context }: Route.LoaderArgs) {
       competition,
       procedure,
       conflicts,
+      plansAndActive,
     };
   });
 }
@@ -100,7 +110,7 @@ const RATING_LABEL: Record<IndicatorRating, string> = {
 };
 export default function Authority({ loaderData }: Route.ComponentProps) {
   const a = loaderData.authority;
-  const { trend, ties, tieLayout, competition, procedure, conflicts } = loaderData;
+  const { trend, ties, tieLayout, competition, procedure, conflicts, plansAndActive } = loaderData;
   const ct = competition;
   // Both verdicts use the COUNT share - the basis the EU Scoreboard thresholds are defined on.
   const singleOfferRating = euRating(ct.singleOfferShare, ct.contracts, EU_SCOREBOARD.singleBidder);
@@ -451,6 +461,155 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             </Link>
           </p>
         </Section>
+
+        {plansAndActive && (plansAndActive.activeCount > 0 || plansAndActive.planCount > 0) && (
+          <Section
+            id="plans-and-active"
+            title={`Текущи процедури и план-график ${plansAndActive.year}`}
+            hint="Активни публикувани процедури и индикативен годишен план-график по чл. 230а ЗОП от ЦАИС ЕОП."
+          >
+            <TotalsStrip
+              label="Текущи процедури и план-график"
+              totals={[
+                {
+                  num: count(plansAndActive.activeCount),
+                  label: 'Текущи процедури',
+                },
+                {
+                  num: count(plansAndActive.activeOpenCount),
+                  label: 'Отворени за оферти',
+                },
+                {
+                  num: money(plansAndActive.activeValueEur),
+                  label: 'Прогноза (текущи)',
+                },
+                {
+                  num: count(plansAndActive.planCount),
+                  label: `Позиции в план ${plansAndActive.year}`,
+                },
+                {
+                  num: money(plansAndActive.planValueEur),
+                  label: `Планирана стойност ${plansAndActive.year}`,
+                },
+              ]}
+            />
+
+            {plansAndActive.upcomingActive.length > 0 && (
+              <>
+                <h3 className="subhead">Текущи процедури</h3>
+                <div className="table-wrap tbl-cards">
+                  <table>
+                    <caption className="sr-only">Текущи процедури на {a.name}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Процедура</th>
+                        <th scope="col">Статус</th>
+                        <th scope="col">Краен срок</th>
+                        <th scope="col" className="num">
+                          Прогноза (€)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {plansAndActive.upcomingActive.map((item) => (
+                        <tr className="contract-row" key={item.tenderId}>
+                          <td className="subj cell-title" data-label="Процедура">
+                            <span className="title">{item.name}</span>
+                            <span className="unp">
+                              {item.specialNumber ? (
+                                <>
+                                  <Abbr>УНП</Abbr> {item.specialNumber}
+                                </>
+                              ) : (
+                                `ID ${item.tenderId}`
+                              )}
+                            </span>
+                            <NewTabLink
+                              className="plans-eop-link"
+                              href={eopTenderUrl(item.tenderId)}
+                            >
+                              Отвори в ЦАИС ЕОП ↗
+                            </NewTabLink>
+                          </td>
+                          <td data-label="Статус">
+                            <Flag variant={item.statusCode === 1 ? 'info' : 'neutral'}>
+                              {formatTenderStatus(item.statusCode)}
+                            </Flag>
+                          </td>
+                          <td className="meta" data-label="Краен срок">
+                            {formatTenderDeadline(item.offersDeadline)}
+                          </td>
+                          <td className="money" data-label="Прогноза (€)">
+                            {item.estimatedValueEur != null
+                              ? moneyBare(item.estimatedValueEur)
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="small muted mt-8">
+                  <Link to={`/plans?tab=active&status=all&buyerEik=${plansAndActive.eik}`}>
+                    Виж всички текущи →
+                  </Link>
+                </p>
+              </>
+            )}
+
+            {plansAndActive.topPlans.length > 0 && (
+              <>
+                <h3 className="subhead">План-график {plansAndActive.year}</h3>
+                <div className="table-wrap tbl-cards">
+                  <table>
+                    <caption className="sr-only">
+                      План-график {plansAndActive.year} на {a.name}
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Планирана поръчка</th>
+                        <th scope="col">Вид</th>
+                        <th scope="col">Планирана дата</th>
+                        <th scope="col" className="num">
+                          Прогноза без ДДС (€)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {plansAndActive.topPlans.map((item) => (
+                        <tr className="contract-row" key={item.itemId}>
+                          <td className="subj cell-title" data-label="Планирана поръчка">
+                            <span className="title">{item.name}</span>
+                          </td>
+                          <td data-label="Вид">
+                            {item.contractType != null ? (
+                              <Chip explain={false}>{formatContractType(item.contractType)}</Chip>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="meta" data-label="Планирана дата">
+                            {date(item.estimatedProcurementDate)}
+                          </td>
+                          <td className="money" data-label="Прогноза без ДДС (€)">
+                            {item.estimatedValueEur != null
+                              ? moneyBare(item.estimatedValueEur)
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="small muted mt-8">
+                  <Link to={`/plans?tab=plans&buyerEik=${plansAndActive.eik}`}>
+                    Виж целия план-график {plansAndActive.year} →
+                  </Link>
+                </p>
+              </>
+            )}
+          </Section>
+        )}
       </main>
     </>
   );

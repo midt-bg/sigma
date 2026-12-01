@@ -129,6 +129,7 @@ const baseData = {
   competition,
   procedure,
   conflicts: { companies: 0, ownCompanies: 0 },
+  plansAndActive: null,
 };
 
 let container: HTMLDivElement;
@@ -311,6 +312,161 @@ describe('/authorities/:eik — the profile', () => {
     const block = section('single-offer')!.textContent;
     expect(block).toContain('Няма договори с известен брой оферти.');
     expect(block).toContain('Няма класифицирани договори по тип процедура.');
+    expect(section('plans-and-active')).toBeNull();
+  });
+
+  it('renders active tenders and 2027 plan schedule when present for the authority', async () => {
+    await mount({
+      ...baseData,
+      plansAndActive: {
+        eik: '000000000',
+        year: 2027,
+        activeCount: 2,
+        activeOpenCount: 1,
+        activeValueEur: 450_000,
+        upcomingActive: [
+          {
+            tenderId: 501,
+            publishedTenderId: 601,
+            specialNumber: '00999-2026-0001',
+            buyerEik: '000000000',
+            authorityId: 'auth:000000000',
+            authoritySlug: '000000000',
+            hasAuthorityProfile: true,
+            buyerName: 'Тестова институция',
+            name: 'Ремонт на тестова сграда',
+            description: null,
+            statusCode: 1,
+            contractType: 3,
+            procedureType: 2,
+            cpvCode: '45000000',
+            cpvDivision: '45',
+            estimatedValueEur: 350_000,
+            originalAmount: 350_000,
+            originalCurrency: 'EUR',
+            publicationDate: '2026-11-25',
+            offersDeadline: '2026-12-18T21:59:59Z',
+            lotCount: 1,
+            isEuFunded: true,
+            isComplained: false,
+            isStrategic: false,
+            isEco: false,
+            isSocial: false,
+            criterion: 1,
+          },
+          {
+            tenderId: 502,
+            publishedTenderId: 602,
+            specialNumber: null,
+            buyerEik: '000000000',
+            authorityId: 'auth:000000000',
+            authoritySlug: '000000000',
+            hasAuthorityProfile: true,
+            buyerName: 'Тестова институция',
+            name: 'Процедура без УНП и прогноза',
+            description: null,
+            statusCode: 5,
+            contractType: null,
+            procedureType: null,
+            cpvCode: null,
+            cpvDivision: null,
+            estimatedValueEur: null,
+            originalAmount: null,
+            originalCurrency: null,
+            publicationDate: null,
+            offersDeadline: null,
+            lotCount: 0,
+            isEuFunded: false,
+            isComplained: true,
+            isStrategic: false,
+            isEco: false,
+            isSocial: false,
+            criterion: null,
+          },
+        ],
+        planCount: 3,
+        planValueEur: 750_000,
+        topPlans: [
+          {
+            itemId: 1,
+            planId: 10,
+            year: 2027,
+            planVersion: 1,
+            orderNumber: 1,
+            buyerEik: '000000000',
+            authorityId: 'auth:000000000',
+            authoritySlug: '000000000',
+            hasAuthorityProfile: true,
+            buyerName: 'Тестова институция',
+            buyerBatchNumber: 1,
+            name: 'Доставка на тестови компютри',
+            contractType: 2,
+            cpvCode: '30213000',
+            cpvDivision: '30',
+            procedureType: 12,
+            estimatedValueEur: 250_000,
+            fundingSource: 2,
+            securedFunding: true,
+            estimatedProcurementDate: '2027-04-01',
+            estimatedContractDate: null,
+            estimatedExecutionStartDate: null,
+            durationValue: 6,
+            durationUnit: 2,
+            confirmationDate: null,
+            publishedDate: null,
+            additionalInfo: null,
+            relatedTenderNumbers: null,
+          },
+          {
+            itemId: 2,
+            planId: 10,
+            year: 2027,
+            planVersion: 1,
+            orderNumber: 2,
+            buyerEik: '000000000',
+            authorityId: 'auth:000000000',
+            authoritySlug: '000000000',
+            hasAuthorityProfile: true,
+            buyerName: 'Тестова институция',
+            buyerBatchNumber: 1,
+            name: 'План без вид и стойност',
+            contractType: null,
+            cpvCode: null,
+            cpvDivision: null,
+            procedureType: null,
+            estimatedValueEur: null,
+            fundingSource: null,
+            securedFunding: null,
+            estimatedProcurementDate: null,
+            estimatedContractDate: null,
+            estimatedExecutionStartDate: null,
+            durationValue: null,
+            durationUnit: null,
+            confirmationDate: null,
+            publishedDate: null,
+            additionalInfo: null,
+            relatedTenderNumbers: null,
+          },
+        ],
+      },
+    });
+
+    const sec = section('plans-and-active')!;
+    expect(sec).not.toBeNull();
+    expect(sec.textContent).toContain('Текущи процедури и план-график 2027');
+    expect(sec.textContent).toContain('Ремонт на тестова сграда');
+    expect(sec.textContent).toContain('Доставка на тестови компютри');
+    const links = [...sec.querySelectorAll('a')];
+    expect(links.some((a) => a.getAttribute('href') === 'https://app.eop.bg/today/501')).toBe(true);
+    expect(
+      links.find(
+        (a) => a.getAttribute('href') === '/plans?tab=active&status=all&buyerEik=000000000',
+      )?.textContent,
+    ).toContain('Виж всички текущи');
+    expect(
+      links.find((a) => a.getAttribute('href') === '/plans?tab=plans&buyerEik=000000000')
+        ?.textContent,
+    ).toContain('Виж целия план-график 2027');
   });
 });
 

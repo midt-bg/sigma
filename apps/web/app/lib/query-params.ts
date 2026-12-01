@@ -11,26 +11,39 @@ export const CANONICAL_QUERY_PARAMS = new Set([
   'bidder',
   'bids', // single-bid filter — changes the result set + totals
   'buyer', // /conflicts — contracts from the person's own institution only
+  'buyerEik', // /plans — contracting authority EIK filter
   'center',
   'company', // person profile company filter
+  'complainedOnly', // /plans — appealed active tenders only
+  'contractType', // /plans — contract type (1/2/3)
   'count',
+  'cpvDivision', // /plans — 2-digit CPV division
   'cursor',
   'eu',
+  'euOnly', // /plans — EU-funded active tenders only
   'funding',
+  'fundingSource', // /plans — funding source (1/2/3)
   'g',
   'include', // /conflicts — widen the scope: ties without contracts in the period, seats on boards
   'institution', // /conflicts — the official's institution
   'kind',
+  'maxValue', // /plans — upper EUR bound
+  'minValue', // /plans — lower EUR bound
+  'month', // /plans — planned procurement month (YYYY-MM or unspecified)
   'p',
   'page', // keyed unconditionally — harmless over-key when there's no cursor
   'procedure',
+  'procedureType', // /plans — EOP numeric procedure type
   'q',
   'role', // /conflicts — old address: now include=boards (redirected)
+  'securedFunding', // /plans — secured funding flag (1/0)
   'sector',
   'signal', // /conflicts — old address: now buyer=own (redirected)
   'sort',
   'source', // /conflicts — where the tie comes from: own declaration, a relative's, the register
   'stake', // /conflicts — old address: now source (redirected)
+  'status', // /plans — active tender status code or 'all'
+  'tab', // /plans — active vs plans tab
   'top', // top-20 vs top-50 on /flows, /competition
   'type',
   'value',
@@ -44,6 +57,25 @@ const COMPANIES = [...LIST, 'count', 'kind'];
 const AUTHORITIES = [...LIST, 'type'];
 const EXPLORER = ['funding', 'sector', 'top', 'year'];
 const PERSON = ['authorities', 'authority', 'basis', 'company', 'page', 'view', 'year'];
+const PLANS = [
+  'buyerEik',
+  'complainedOnly',
+  'contractType',
+  'cpvDivision',
+  'euOnly',
+  'fundingSource',
+  'maxValue',
+  'minValue',
+  'month',
+  'page',
+  'procedureType',
+  'q',
+  'securedFunding',
+  'sort',
+  'status',
+  'tab',
+  'year',
+];
 
 // The params each route reads, keyed by the route path (lowercase, no `.data`, no trailing slash).
 // A route that is not listed reads none: `/?q=…` or `/analytics?p=…` would otherwise mint a fresh cache
@@ -58,6 +90,8 @@ const ROUTE_QUERY_PARAMS: Record<string, readonly string[]> = {
   '/companies.csv': COMPANIES,
   '/authorities': AUTHORITIES,
   '/authorities.csv': AUTHORITIES,
+  '/plans': PLANS,
+  '/plans.csv': PLANS,
   '/flows': EXPLORER,
   '/competition': EXPLORER,
   '/map': ['funding', 'sector', 'year'],

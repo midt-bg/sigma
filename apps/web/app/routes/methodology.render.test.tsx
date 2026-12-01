@@ -61,6 +61,8 @@ describe('/methodology', () => {
       'Европейската централна банка',
       'EuroGeographics',
       'Шрифтът ADYS',
+      'service.eop.bg',
+      'Индикативен годишен план-график',
     ])
       expect(t).toContain(source);
   });

@@ -907,3 +907,231 @@
   cursor: pointer;
   color: var(--ink-soft);
 }
+
+/* ── Plans & Active Tenders (/plans) ─────────────────────────────────────── */
+
+.plans-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border-bottom: 1px solid var(--ink);
+  margin: var(--s-5) 0 var(--s-4);
+}
+.plans-tab {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-5);
+  border: 1px solid transparent;
+  border-bottom: 0;
+  color: var(--ink-mid);
+  text-decoration: none;
+  font: 500 0.875rem/1.3 var(--font-sans);
+}
+.plans-tab:hover {
+  color: var(--ink);
+  background: var(--paper-warm);
+}
+.plans-tab[aria-current='page'] {
+  background: var(--paper);
+  border-color: var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+  margin-bottom: -1px;
+  padding-bottom: calc(var(--s-3) + 1px);
+}
+.plans-tab-count {
+  font: 400 0.75rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-soft);
+}
+.plans-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: var(--s-4) 0;
+}
+.plans-status-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px var(--s-3);
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-mid);
+  text-decoration: none;
+  font: 500 0.8125rem/1.3 var(--font-sans);
+}
+.plans-status-chip:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+  background: var(--paper-warm);
+}
+.plans-status-chip[aria-current='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+.plans-status-chip[aria-current='true'] .plans-tab-count {
+  color: var(--paper-deep);
+}
+.plans-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--s-3);
+  margin: var(--s-4) 0 var(--s-5);
+}
+.plans-breakdown-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+}
+.plans-breakdown-card:hover {
+  border-color: var(--ink);
+  background: var(--paper-warm);
+}
+.plans-breakdown-card[aria-current='true'] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.plans-breakdown-label {
+  font: 500 0.75rem/1.3 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.plans-breakdown-value {
+  font: 400 1.25rem/1.2 var(--font-serif);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.plans-breakdown-meta {
+  font: 400 0.75rem/1.3 var(--font-mono);
+  color: var(--ink-mid);
+}
+.plans-filter-form {
+  background: var(--paper-warm);
+  border: 1px solid var(--rule);
+  padding: var(--s-4);
+  margin: var(--s-4) 0 var(--s-5);
+}
+.plans-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--s-3);
+}
+.plans-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.plans-filter-field label {
+  font: 500 0.75rem/1.3 var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.plans-filter-field input,
+.plans-filter-field select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink);
+  font: 0.875rem/1.4 var(--font-sans);
+  padding: 7px var(--s-2);
+}
+.plans-filter-field input:focus-visible,
+.plans-filter-field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.plans-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  margin-top: var(--s-3);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--rule-soft);
+}
+.plans-filter-checks,
+.plans-filter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+}
+.plans-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 0.875rem/1.4 var(--font-sans);
+  color: var(--ink);
+  cursor: pointer;
+}
+.plans-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px var(--s-4);
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 0.75rem/1.3 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+}
+.plans-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--paper);
+}
+.plans-btn-secondary {
+  background: var(--paper);
+  color: var(--ink);
+  border-color: var(--rule);
+}
+.plans-btn-secondary:hover {
+  background: var(--paper-deep);
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.plans-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.plans-sub {
+  display: block;
+  font: 0.75rem/1.4 var(--font-mono);
+  color: var(--ink-soft);
+  margin-top: 2px;
+}
+.plans-eop-link {
+  display: inline-block;
+  margin-top: 4px;
+  font: 500 0.75rem/1.3 var(--font-mono);
+  letter-spacing: 0.04em;
+}
+.plans-sync-note {
+  margin: calc(var(--s-5) * -1) 0 var(--s-4);
+  font: 0.75rem/1.4 var(--font-mono);
+  color: var(--ink-soft);
+}
+@media (max-width: 760px) {
+  .plans-filter-field input,
+  .plans-filter-field select {
+    font-size: 1rem;
+  }
+}

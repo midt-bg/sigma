@@ -6,6 +6,17 @@ const q = vi.hoisted(() => ({
   authorityIdFromSlug: vi.fn((slug: string) => `auth:${slug}`),
   getAuthority: vi.fn(),
   getAuthorityConflictSummary: vi.fn(async () => ({ companies: 0, ownCompanies: 0 })),
+  getAuthorityPlansAndActive: vi.fn(async () => ({
+    eik: '000000000',
+    year: 2027,
+    activeCount: 0,
+    activeOpenCount: 0,
+    activeValueEur: 0,
+    upcomingActive: [],
+    planCount: 0,
+    planValueEur: 0,
+    topPlans: [],
+  })),
   getAuthoritySupplierTies: vi.fn(async () => ({ center: null, nodes: [], edges: [], omitted: 0 })),
   getSpendingTrend: vi.fn(async () => ({ points: [], years: [] })),
   competitionTotals: vi.fn(async () => ({ contracts: 0 })),
@@ -50,5 +61,13 @@ describe('authority loader', () => {
     expect(q.competitionTotals).toHaveBeenCalledWith(DB, { authorityId: 'auth:000000000' });
     expect(q.procedureCompetition).toHaveBeenCalledWith(DB, { authorityId: 'auth:000000000' });
     expect(q.getAuthorityConflictSummary).toHaveBeenCalledWith(DB, 'auth:000000000');
+    expect(q.getAuthorityPlansAndActive).toHaveBeenCalledWith(DB, '000000000');
+  });
+
+  it('skips plans lookup for non-numeric synthetic authority slugs', async () => {
+    q.getAuthority.mockResolvedValue({ slug: 'ocds-auth:test', name: 'Тестов възложител' });
+    const data = (await call('ocds-auth:test')) as { plansAndActive: unknown };
+    expect(data.plansAndActive).toBeNull();
+    expect(q.getAuthorityPlansAndActive).not.toHaveBeenCalled();
   });
 });
