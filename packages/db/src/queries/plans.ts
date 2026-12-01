@@ -4,6 +4,8 @@
 import {
   EOP_ACTIVE_TENDER_STATUS_CODES,
   cents,
+  cleanName,
+  entityName,
   eopTenderUrl,
   formatContractType,
   formatDuration,
@@ -13,6 +15,7 @@ import {
   type EopActiveTenderStatusCode,
 } from '@sigma/shared';
 import { csvResponse } from './csv';
+import { companySlug, contractSlug } from './identity';
 import { lookup } from './lookup';
 import { searchMatchQuery } from './search';
 
@@ -184,6 +187,108 @@ export interface AuthorityPlansAndActive {
   planCount: number;
   planValueEur: number;
   topPlans: ProcurementPlanListItem[];
+}
+
+export interface SectorTopContractor {
+  bidderId: string;
+  eik: string | null;
+  name: string;
+  contractCount: number;
+  totalValueEur: number;
+  slug: string;
+}
+
+export interface SectorRecentContract {
+  id: string;
+  slug: string;
+  title: string;
+  signedAt: string | null;
+  amountEur: number | null;
+  contractorName: string;
+  contractorEik: string | null;
+  contractorSlug: string;
+}
+
+export interface AuthoritySectorContext {
+  authorityId: string;
+  cpvDivision: string;
+  contractCount: number;
+  totalValueEur: number;
+  avgValueEur: number | null;
+  singleOfferCount: number;
+  knownBidsCount: number;
+  topContractors: SectorTopContractor[];
+  recentContracts: SectorRecentContract[];
+}
+
+export interface PlanSummary {
+  totalItems: number;
+  totalValueEur: number;
+}
+
+export interface RelatedActiveTenderSummary {
+  tenderId: number;
+  specialNumber: string | null;
+  name: string;
+  statusCode: number;
+  estimatedValueEur: number | null;
+  offersDeadline: string | null;
+}
+
+export interface ProcurementPlanDetail extends Omit<
+  ProcurementPlanListItem,
+  'relatedTenderNumbers'
+> {
+  organizationId: number | null;
+  administrativeInfo: string | null;
+  relatedTenderNumbers: string[];
+  syncedAt: string;
+  planSummary: PlanSummary;
+  siblingItems: ProcurementPlanListItem[];
+  relatedActiveTenders: RelatedActiveTenderSummary[];
+  sectorContext: AuthoritySectorContext | null;
+}
+
+export interface AwardedContractSummary {
+  id: string;
+  slug: string;
+  title: string;
+  signedAt: string | null;
+  publishedAt: string | null;
+  amountEur: number | null;
+  contractNumber: string | null;
+  contractorName: string;
+  contractorEik: string | null;
+  contractorSlug: string;
+}
+
+export interface RelatedPlanSummary {
+  itemId: number;
+  planId: number;
+  year: number;
+  name: string;
+  estimatedValueEur: number | null;
+  estimatedProcurementDate: string | null;
+  buyerName: string;
+}
+
+export interface ActiveTenderDetail extends ActiveTenderListItem {
+  organizationId: number | null;
+  offerCount: number | null;
+  isFramework: boolean;
+  isJoint: boolean;
+  isInnovative: boolean;
+  hasPreliminaryControl: boolean;
+  euProgramCodes: string | null;
+  euProgramText: string | null;
+  dossierLinks: string | null;
+  parentTenderId: number | null;
+  parentTenderNumber: string | null;
+  syncedAt: string;
+  awardedContracts: AwardedContractSummary[];
+  relatedPlans: RelatedPlanSummary[];
+  siblingActiveTenders: ActiveTenderListItem[];
+  sectorContext: AuthoritySectorContext | null;
 }
 
 const PLAN_SORTS: Record<PlanSort, string> = lookup({
@@ -807,6 +912,452 @@ export async function getAuthorityPlansAndActive(
     planCount: planAgg!.n,
     planValueEur: planAgg!.total_eur,
     topPlans: planRows.results.map(toPlanItem),
+  };
+}
+
+function parseRelatedTenderNumbers(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;\s]+/)) {
+    const token = part.trim();
+    if (token && !seen.has(token)) {
+      seen.add(token);
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+function formatBidderName(name: string, kind: string | null | undefined): string {
+  const normalizedKind = kind === 'consortium' || kind === 'framework_parties' ? kind : 'company';
+  return cleanName(entityName(name, normalizedKind));
+}
+
+interface SectorSummaryDbRow {
+  contract_count: number;
+  total_value_eur: number;
+  single_offer_count: number;
+  known_bids_count: number;
+}
+
+interface SectorTopContractorDbRow {
+  bidder_id: string;
+  eik: string | null;
+  name: string;
+  kind: string | null;
+  contract_count: number;
+  total_value_eur: number;
+}
+
+interface SectorRecentContractDbRow {
+  id: string;
+  title: string;
+  signed_at: string | null;
+  amount_eur: number | null;
+  bidder_id: string;
+  contractor_name: string;
+  contractor_eik: string | null;
+  contractor_kind: string | null;
+}
+
+async function getAuthoritySectorContext(
+  db: D1Database,
+  authorityId: string | null,
+  cpvDivision: string | null,
+): Promise<AuthoritySectorContext | null> {
+  if (!authorityId || !cpvDivision || !/^\d{2}$/.test(cpvDivision)) return null;
+  const cpvPrefix = `${cpvDivision}%`;
+
+  const [summaryRow, topContractorsRes, recentContractsRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS contract_count,
+                COALESCE(SUM(c.amount_eur), 0) AS total_value_eur,
+                COALESCE(SUM(CASE WHEN c.bids_received = 1 THEN 1 ELSE 0 END), 0) AS single_offer_count,
+                COALESCE(SUM(CASE WHEN c.bids_received IS NOT NULL AND c.bids_received > 0 THEN 1 ELSE 0 END), 0) AS known_bids_count
+         FROM tenders t
+         JOIN contracts c ON c.tender_id = t.id
+         WHERE t.authority_id = ?
+           AND t.cpv_code LIKE ?
+           AND c.amount_eur IS NOT NULL`,
+      )
+      .bind(authorityId, cpvPrefix)
+      .first<SectorSummaryDbRow>(),
+    db
+      .prepare(
+        `SELECT c.bidder_id,
+                b.eik_normalized AS eik,
+                b.name,
+                b.kind,
+                COUNT(*) AS contract_count,
+                COALESCE(SUM(c.amount_eur), 0) AS total_value_eur
+         FROM tenders t
+         JOIN contracts c ON c.tender_id = t.id
+         JOIN bidders b ON b.id = c.bidder_id
+         WHERE t.authority_id = ?
+           AND t.cpv_code LIKE ?
+           AND c.amount_eur IS NOT NULL
+         GROUP BY c.bidder_id, b.eik_normalized, b.name, b.kind
+         ORDER BY total_value_eur DESC, contract_count DESC, c.bidder_id ASC
+         LIMIT 5`,
+      )
+      .bind(authorityId, cpvPrefix)
+      .all<SectorTopContractorDbRow>(),
+    db
+      .prepare(
+        `SELECT c.id,
+                COALESCE(NULLIF(TRIM(c.contract_subject), ''), t.title) AS title,
+                c.signed_at,
+                c.amount_eur,
+                c.bidder_id,
+                b.name AS contractor_name,
+                b.eik_normalized AS contractor_eik,
+                b.kind AS contractor_kind
+         FROM tenders t
+         JOIN contracts c ON c.tender_id = t.id
+         JOIN bidders b ON b.id = c.bidder_id
+         WHERE t.authority_id = ?
+           AND t.cpv_code LIKE ?
+           AND c.amount_eur IS NOT NULL
+         ORDER BY COALESCE(c.signed_at, c.published_at, '') DESC, c.id ASC
+         LIMIT 5`,
+      )
+      .bind(authorityId, cpvPrefix)
+      .all<SectorRecentContractDbRow>(),
+  ]);
+
+  const contractCount = summaryRow!.contract_count;
+  const totalValueEur = summaryRow!.total_value_eur;
+
+  return {
+    authorityId,
+    cpvDivision,
+    contractCount,
+    totalValueEur,
+    avgValueEur: contractCount > 0 ? Math.round((totalValueEur / contractCount) * 100) / 100 : null,
+    singleOfferCount: summaryRow!.single_offer_count,
+    knownBidsCount: summaryRow!.known_bids_count,
+    topContractors: topContractorsRes.results.map((r) => ({
+      bidderId: r.bidder_id,
+      eik: r.eik,
+      name: formatBidderName(r.name, r.kind),
+      contractCount: r.contract_count,
+      totalValueEur: r.total_value_eur,
+      slug: companySlug(r.bidder_id),
+    })),
+    recentContracts: recentContractsRes.results.map((r) => ({
+      id: r.id,
+      slug: contractSlug(r.id),
+      title: r.title,
+      signedAt: r.signed_at,
+      amountEur: r.amount_eur,
+      contractorName: formatBidderName(r.contractor_name, r.contractor_kind),
+      contractorEik: r.contractor_eik,
+      contractorSlug: companySlug(r.bidder_id),
+    })),
+  };
+}
+
+interface PlanDetailDbRow extends PlanDbRow {
+  organization_id: number | null;
+  administrative_info: string | null;
+  synced_at: string;
+}
+
+interface RelatedActiveTenderDbRow {
+  tender_id: number;
+  special_number: string | null;
+  name: string;
+  status_code: number;
+  estimated_value_eur: number | null;
+  offers_deadline: string | null;
+}
+
+/** Rich detail view for a single indicative procurement plan item (/plans/item/:itemId). */
+export async function getProcurementPlanDetail(
+  db: D1Database,
+  itemId: number,
+): Promise<ProcurementPlanDetail | null> {
+  if (!Number.isInteger(itemId) || itemId <= 0) return null;
+
+  const row = await db
+    .prepare(
+      `SELECT p.item_id, p.plan_id, p.year, p.plan_version, p.order_number,
+              p.organization_id, p.buyer_eik, p.authority_id,
+              CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+              p.buyer_name, p.buyer_batch_number, p.name, p.contract_type,
+              p.cpv_code, p.cpv_division, p.procedure_type, p.estimated_value_eur,
+              p.funding_source, p.secured_funding, p.estimated_procurement_date,
+              p.estimated_contract_date, p.estimated_execution_start_date,
+              p.duration_value, p.duration_unit, p.confirmation_date, p.published_date,
+              p.additional_info, p.administrative_info, p.related_tender_numbers, p.synced_at
+       FROM procurement_plans p
+       LEFT JOIN authorities a ON a.id = p.authority_id
+       WHERE p.item_id = ?`,
+    )
+    .bind(itemId)
+    .first<PlanDetailDbRow>();
+
+  if (!row) return null;
+
+  const base = toPlanItem(row);
+  const relatedTenderNumbers = parseRelatedTenderNumbers(row.related_tender_numbers);
+  const lookupNumbers = relatedTenderNumbers.slice(0, 20);
+
+  const [summaryRow, siblingsRes, relatedTendersRes, sectorContext] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total_items, COALESCE(SUM(estimated_value_eur), 0) AS total_value_eur
+         FROM procurement_plans
+         WHERE plan_id = ? AND year = ?`,
+      )
+      .bind(row.plan_id, row.year)
+      .first<{ total_items: number; total_value_eur: number }>(),
+    db
+      .prepare(
+        `SELECT p.item_id, p.plan_id, p.year, p.plan_version, p.order_number,
+                p.buyer_eik, p.authority_id, CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+                p.buyer_name, p.buyer_batch_number, p.name, p.contract_type,
+                p.cpv_code, p.cpv_division, p.procedure_type, p.estimated_value_eur,
+                p.funding_source, p.secured_funding, p.estimated_procurement_date,
+                p.estimated_contract_date, p.estimated_execution_start_date,
+                p.duration_value, p.duration_unit, p.confirmation_date, p.published_date,
+                p.additional_info, p.related_tender_numbers
+         FROM procurement_plans p
+         LEFT JOIN authorities a ON a.id = p.authority_id
+         WHERE p.plan_id = ? AND p.year = ? AND p.item_id != ?
+         ORDER BY COALESCE(p.estimated_value_eur, -1) DESC, p.item_id ASC
+         LIMIT 6`,
+      )
+      .bind(row.plan_id, row.year, row.item_id)
+      .all<PlanDbRow>(),
+    lookupNumbers.length > 0
+      ? db
+          .prepare(
+            `SELECT tender_id, special_number, name, status_code, estimated_value_eur, offers_deadline
+             FROM active_tenders
+             WHERE special_number IN (${lookupNumbers.map(() => '?').join(', ')})
+             ORDER BY tender_id ASC`,
+          )
+          .bind(...lookupNumbers)
+          .all<RelatedActiveTenderDbRow>()
+      : Promise.resolve({ results: [] as RelatedActiveTenderDbRow[] }),
+    getAuthoritySectorContext(
+      db,
+      base.hasAuthorityProfile ? row.authority_id : null,
+      row.cpv_division,
+    ),
+  ]);
+
+  return {
+    ...base,
+    organizationId: row.organization_id,
+    administrativeInfo: row.administrative_info,
+    relatedTenderNumbers,
+    syncedAt: row.synced_at,
+    planSummary: {
+      totalItems: summaryRow!.total_items,
+      totalValueEur: summaryRow!.total_value_eur,
+    },
+    siblingItems: siblingsRes.results.map(toPlanItem),
+    relatedActiveTenders: relatedTendersRes.results.map((t) => ({
+      tenderId: t.tender_id,
+      specialNumber: t.special_number,
+      name: t.name,
+      statusCode: t.status_code,
+      estimatedValueEur: t.estimated_value_eur,
+      offersDeadline: t.offers_deadline,
+    })),
+    sectorContext,
+  };
+}
+
+interface ActiveTenderDetailDbRow extends ActiveTenderDbRow {
+  organization_id: number | null;
+  offer_count: number | null;
+  is_framework: number;
+  is_joint: number;
+  is_innovative: number;
+  has_preliminary_control: number;
+  eu_program_codes: string | null;
+  eu_program_text: string | null;
+  dossier_links: string | null;
+  parent_tender_id: number | null;
+  parent_tender_number: string | null;
+  synced_at: string;
+}
+
+interface AwardedContractDbRow {
+  id: string;
+  title: string;
+  signed_at: string | null;
+  published_at: string | null;
+  amount_eur: number | null;
+  contract_number: string | null;
+  bidder_id: string;
+  contractor_name: string;
+  contractor_eik: string | null;
+  contractor_kind: string | null;
+}
+
+interface RelatedPlanDbRow {
+  item_id: number;
+  plan_id: number;
+  year: number;
+  name: string;
+  estimated_value_eur: number | null;
+  estimated_procurement_date: string | null;
+  buyer_name: string;
+  related_tender_numbers: string | null;
+}
+
+/** Rich detail view for a single active published procedure (/plans/tender/:tenderId). */
+export async function getActiveTenderDetail(
+  db: D1Database,
+  tenderId: number,
+): Promise<ActiveTenderDetail | null> {
+  if (!Number.isInteger(tenderId) || tenderId <= 0) return null;
+
+  const row = await db
+    .prepare(
+      `SELECT t.tender_id, t.published_tender_id, t.special_number, t.organization_id,
+              t.buyer_eik, t.authority_id,
+              CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+              t.buyer_name, t.name, t.description, t.status_code, t.contract_type,
+              t.procedure_type, t.cpv_code, t.cpv_division, t.estimated_value_eur,
+              t.original_amount, t.original_currency, t.publication_date, t.offers_deadline,
+              t.lot_count, t.offer_count, t.is_eu_funded, t.is_complained, t.is_strategic,
+              t.is_eco, t.is_social, t.is_framework, t.is_joint, t.is_innovative,
+              t.has_preliminary_control, t.criterion, t.eu_program_codes, t.eu_program_text,
+              t.dossier_links, t.parent_tender_id, t.parent_tender_number, t.synced_at
+       FROM active_tenders t
+       LEFT JOIN authorities a ON a.id = t.authority_id
+       WHERE t.tender_id = ?`,
+    )
+    .bind(tenderId)
+    .first<ActiveTenderDetailDbRow>();
+
+  if (!row) return null;
+
+  const base = toActiveTenderItem(row);
+  const specialNumber = row.special_number;
+
+  const [awardedRes, relatedPlansRes, siblingsRes, sectorContext] = await Promise.all([
+    specialNumber
+      ? db
+          .prepare(
+            `SELECT c.id,
+                    COALESCE(NULLIF(TRIM(c.contract_subject), ''), t.title) AS title,
+                    c.signed_at,
+                    c.published_at,
+                    c.amount_eur,
+                    c.contract_number,
+                    c.bidder_id,
+                    b.name AS contractor_name,
+                    b.eik_normalized AS contractor_eik,
+                    b.kind AS contractor_kind
+             FROM contracts c
+             JOIN tenders t ON t.id = c.tender_id
+             JOIN bidders b ON b.id = c.bidder_id
+             WHERE t.source_id = ?
+             ORDER BY COALESCE(c.signed_at, c.published_at, '') DESC, c.id ASC
+             LIMIT 10`,
+          )
+          .bind(specialNumber)
+          .all<AwardedContractDbRow>()
+      : Promise.resolve({ results: [] as AwardedContractDbRow[] }),
+    specialNumber
+      ? db
+          .prepare(
+            `SELECT p.item_id, p.plan_id, p.year, p.name, p.estimated_value_eur,
+                    p.estimated_procurement_date, p.buyer_name, p.related_tender_numbers
+             FROM procurement_plans p
+             WHERE p.related_tender_numbers IS NOT NULL
+               AND p.related_tender_numbers LIKE ? ESCAPE '\\'
+             ORDER BY p.year DESC, p.item_id ASC
+             LIMIT 15`,
+          )
+          .bind(`%${escapeLike(specialNumber)}%`)
+          .all<RelatedPlanDbRow>()
+      : Promise.resolve({ results: [] as RelatedPlanDbRow[] }),
+    row.buyer_eik
+      ? db
+          .prepare(
+            `SELECT t.tender_id, t.published_tender_id, t.special_number, t.buyer_eik, t.authority_id,
+                    CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS has_authority,
+                    t.buyer_name, t.name, t.description, t.status_code, t.contract_type,
+                    t.procedure_type, t.cpv_code, t.cpv_division, t.estimated_value_eur,
+                    t.original_amount, t.original_currency, t.publication_date, t.offers_deadline,
+                    t.lot_count, t.is_eu_funded, t.is_complained, t.is_strategic, t.is_eco,
+                    t.is_social, t.criterion
+             FROM active_tenders t
+             LEFT JOIN authorities a ON a.id = t.authority_id
+             WHERE t.buyer_eik = ? AND t.tender_id != ?
+             ORDER BY CASE t.status_code WHEN 1 THEN 0 WHEN 5 THEN 1 WHEN 2 THEN 2 ELSE 3 END ASC,
+                      COALESCE(t.offers_deadline, '9999-99-99') ASC,
+                      COALESCE(t.estimated_value_eur, -1) DESC,
+                      t.tender_id ASC
+             LIMIT 5`,
+          )
+          .bind(row.buyer_eik, row.tender_id)
+          .all<ActiveTenderDbRow>()
+      : Promise.resolve({ results: [] as ActiveTenderDbRow[] }),
+    getAuthoritySectorContext(
+      db,
+      base.hasAuthorityProfile ? row.authority_id : null,
+      row.cpv_division,
+    ),
+  ]);
+
+  const matchedPlans: RelatedPlanSummary[] = specialNumber
+    ? relatedPlansRes.results
+        .filter((p) => parseRelatedTenderNumbers(p.related_tender_numbers).includes(specialNumber))
+        .slice(0, 5)
+        .map((p) => ({
+          itemId: p.item_id,
+          planId: p.plan_id,
+          year: p.year,
+          name: p.name,
+          estimatedValueEur: p.estimated_value_eur,
+          estimatedProcurementDate: p.estimated_procurement_date,
+          buyerName: p.buyer_name,
+        }))
+    : [];
+
+  return {
+    ...base,
+    organizationId: row.organization_id,
+    offerCount: row.offer_count,
+    isFramework: row.is_framework === 1,
+    isJoint: row.is_joint === 1,
+    isInnovative: row.is_innovative === 1,
+    hasPreliminaryControl: row.has_preliminary_control === 1,
+    euProgramCodes: row.eu_program_codes,
+    euProgramText: row.eu_program_text,
+    dossierLinks: row.dossier_links,
+    parentTenderId: row.parent_tender_id,
+    parentTenderNumber: row.parent_tender_number,
+    syncedAt: row.synced_at,
+    awardedContracts: awardedRes.results.map((c) => ({
+      id: c.id,
+      slug: contractSlug(c.id),
+      title: c.title,
+      signedAt: c.signed_at,
+      publishedAt: c.published_at,
+      amountEur: c.amount_eur,
+      contractNumber: c.contract_number,
+      contractorName: formatBidderName(c.contractor_name, c.contractor_kind),
+      contractorEik: c.contractor_eik,
+      contractorSlug: companySlug(c.bidder_id),
+    })),
+    relatedPlans: matchedPlans,
+    siblingActiveTenders: siblingsRes.results.map(toActiveTenderItem),
+    sectorContext,
   };
 }
 
