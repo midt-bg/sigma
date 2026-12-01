@@ -462,7 +462,12 @@ describe('/authorities/:eik — the profile', () => {
     expect(sec.querySelector('.flag, .chip')).toBeNull();
     expect(sec.querySelectorAll('.plans-more-link')).toHaveLength(2);
     const links = [...sec.querySelectorAll('a')];
-    expect(links.some((a) => a.getAttribute('href') === 'https://app.eop.bg/today/501')).toBe(true);
+    expect(links.some((a) => a.getAttribute('href') === '/plans/tender/501')).toBe(true);
+    expect(links.some((a) => a.getAttribute('href') === 'https://app.eop.bg/today/501')).toBe(
+      false,
+    );
+    expect(links.some((a) => a.getAttribute('href') === '/plans/item/1')).toBe(true);
+    expect(links.some((a) => a.getAttribute('href') === '/plans/item/2')).toBe(true);
     expect(
       links.find(
         (a) => a.getAttribute('href') === '/plans?tab=active&status=all&buyerEik=000000000',

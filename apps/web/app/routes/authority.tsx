@@ -4,7 +4,6 @@ import { euRating, SMALL_SAMPLE_LABEL } from '../lib/eu-rating';
 import {
   count,
   date,
-  eopTenderUrl,
   formatContractType,
   formatTenderStatus,
   money,
@@ -37,7 +36,7 @@ import { TieGraph } from '../components/TieGraph';
 import { ContractMiniTable } from '../components/ContractMiniTable';
 import { EuBenchmarkStat } from '../components/EuBenchmarkStat';
 import { TotalsStrip } from '../components/TotalsStrip';
-import { Abbr, ShareBar, Chip, NewTabLink, Section, RegistryCta } from '../components/ui';
+import { Abbr, ShareBar, Chip, Section, RegistryCta } from '../components/ui';
 import { cached } from '../lib/cache';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
@@ -513,7 +512,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                       {plansAndActive.upcomingActive.map((item) => (
                         <tr className="contract-row" key={item.tenderId}>
                           <td className="subj cell-title" data-label="Процедура">
-                            <span className="title">{item.name}</span>
+                            <Link className="title card-link" to={`/plans/tender/${item.tenderId}`}>
+                              {item.name}
+                            </Link>
                             <span className="unp">
                               {item.specialNumber ? (
                                 <>
@@ -523,12 +524,6 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                                 `ID ${item.tenderId}`
                               )}
                             </span>
-                            <NewTabLink
-                              className="plans-eop-link"
-                              href={eopTenderUrl(item.tenderId)}
-                            >
-                              Отвори в ЦАИС ЕОП ↗
-                            </NewTabLink>
                           </td>
                           <td data-label="Статус">
                             <span className={tenderStatusPillClass(item.statusCode)}>
@@ -578,7 +573,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                       {plansAndActive.topPlans.map((item) => (
                         <tr className="contract-row" key={item.itemId}>
                           <td className="subj cell-title" data-label="Планирана поръчка">
-                            <span className="title">{item.name}</span>
+                            <Link className="title card-link" to={`/plans/item/${item.itemId}`}>
+                              {item.name}
+                            </Link>
                           </td>
                           <td data-label="Вид">
                             {item.contractType != null ? (

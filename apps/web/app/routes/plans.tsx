@@ -20,7 +20,6 @@ import {
   EOP_PROCEDURE_TYPES,
   count,
   date,
-  eopTenderUrl,
   formatContractType,
   formatDuration,
   formatFundingSource,
@@ -38,7 +37,7 @@ import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
 import { Pagination } from '../components/Pagination';
 import { TotalsStrip, type Total } from '../components/TotalsStrip';
-import { Abbr, Callout, NewTabLink } from '../components/ui';
+import { Abbr, Callout } from '../components/ui';
 import { cached } from '../lib/cache';
 import { seoMeta } from '../lib/meta';
 import {
@@ -134,7 +133,9 @@ function ActiveTenderRow({ item }: { item: ActiveTenderListItem }) {
   return (
     <tr className="contract-row">
       <td className="subj cell-title" data-label="Процедура">
-        <span className="title">{item.name}</span>
+        <Link className="title card-link" to={`/plans/tender/${item.tenderId}`}>
+          {item.name}
+        </Link>
         <div className="plans-badges">
           <span
             className={tenderStatusPillClass(item.statusCode)}
@@ -159,9 +160,9 @@ function ActiveTenderRow({ item }: { item: ActiveTenderListItem }) {
           {item.cpvCode ? ` · CPV ${item.cpvCode}` : ''}
           {cpvLabel ? ` (${cpvLabel})` : ''}
         </span>
-        <NewTabLink className="plans-eop-link" href={eopTenderUrl(item.tenderId)}>
-          Отвори в ЦАИС ЕОП ↗
-        </NewTabLink>
+        <Link className="plans-eop-link" to={`/plans/tender/${item.tenderId}`}>
+          Детайли →
+        </Link>
       </td>
       <td className="parties" data-label="Възложител">
         <span className="from">
@@ -214,7 +215,9 @@ function PlanItemRow({ item }: { item: ProcurementPlanListItem }) {
   return (
     <tr className="contract-row">
       <td className="subj cell-title" data-label="Планирана поръчка">
-        <span className="title">{item.name}</span>
+        <Link className="title card-link" to={`/plans/item/${item.itemId}`}>
+          {item.name}
+        </Link>
         <div className="plans-badges">
           {item.contractType != null && (
             <span className="plans-pill">{formatContractType(item.contractType)}</span>
@@ -228,6 +231,7 @@ function PlanItemRow({ item }: { item: ProcurementPlanListItem }) {
           {item.securedFunding === false && (
             <span className="plans-pill plans-pill--accent">Неосигурено</span>
           )}
+          {item.additionalInfo && <span className="plans-pill">Доп. инфо</span>}
         </div>
         <span className="unp">
           {item.cpvCode ? `CPV ${item.cpvCode}` : 'Без CPV код'}
@@ -263,8 +267,28 @@ function PlanItemRow({ item }: { item: ProcurementPlanListItem }) {
         </span>
       </td>
       <td className="meta" data-label="Планирани дати">
-        <span className="pr">{date(item.estimatedProcurementDate)}</span>
-        <span className="plans-sub">Договор: {date(item.estimatedContractDate)}</span>
+        {item.estimatedProcurementDate ? (
+          <>
+            <span className="pr">{date(item.estimatedProcurementDate)}</span>
+            {item.estimatedContractDate && (
+              <span className="plans-sub">Договор: {date(item.estimatedContractDate)}</span>
+            )}
+            {item.estimatedExecutionStartDate && (
+              <span className="plans-sub">Начало: {date(item.estimatedExecutionStartDate)}</span>
+            )}
+          </>
+        ) : item.estimatedExecutionStartDate ? (
+          <>
+            <span className="pr">Начало: {date(item.estimatedExecutionStartDate)}</span>
+            {item.estimatedContractDate && (
+              <span className="plans-sub">Договор: {date(item.estimatedContractDate)}</span>
+            )}
+          </>
+        ) : item.estimatedContractDate ? (
+          <span className="pr">Договор: {date(item.estimatedContractDate)}</span>
+        ) : (
+          <span className="pr">—</span>
+        )}
       </td>
       <td className="money" data-label="Прогноза без ДДС (€)">
         {item.estimatedValueEur != null ? (

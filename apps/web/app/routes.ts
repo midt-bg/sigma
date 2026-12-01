@@ -23,6 +23,8 @@ export default [
   route('contracts/:id', 'routes/contract.tsx'),
   route('plans', 'routes/plans.tsx'),
   route('plans.csv', 'routes/plans.csv.tsx'),
+  route('plans/tender/:tenderId', 'routes/plan.tender.tsx'),
+  route('plans/item/:itemId', 'routes/plan.item.tsx'),
   route('conflicts', 'routes/conflicts.tsx'),
   route('conflicts/methodology', 'routes/conflict.methodology.tsx'),
   route('conflicts/official/:id', 'routes/conflict.official.tsx'),

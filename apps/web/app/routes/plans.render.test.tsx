@@ -258,9 +258,11 @@ describe('/plans rendering', () => {
       'Община Тест',
     );
     expect(container.querySelector('a[href="/authorities/999000202"]')).toBeNull();
-    expect(
-      container.querySelector('a[href="https://app.eop.bg/today/501"]')?.textContent,
-    ).toContain('Отвори в ЦАИС ЕОП');
+    expect(container.querySelector('a[href="/plans/tender/501"]')?.textContent).toBe(
+      'Ремонт на тестово училище',
+    );
+    expect(container.querySelector('a[href="https://app.eop.bg/today/501"]')).toBeNull();
+    expect(container.textContent).toContain('Детайли →');
     expect(container.querySelector('a[href^="/plans.csv?tab=active"]')).not.toBeNull();
     expect(container.querySelector('a[rel="prev"]')).not.toBeNull();
     expect(container.querySelector('a[rel="next"]')).not.toBeNull();
@@ -338,7 +340,7 @@ describe('/plans rendering', () => {
             durationUnit: 2,
             confirmationDate: '2026-11-15',
             publishedDate: '2026-11-20',
-            additionalInfo: null,
+            additionalInfo: 'Уточнение за планирана позиция',
             relatedTenderNumbers: '00999-2026-0001, 00999-2026-0002',
           },
           {
@@ -363,7 +365,7 @@ describe('/plans rendering', () => {
             securedFunding: false,
             estimatedProcurementDate: null,
             estimatedContractDate: null,
-            estimatedExecutionStartDate: null,
+            estimatedExecutionStartDate: '2027-07-01',
             durationValue: null,
             durationUnit: null,
             confirmationDate: null,
@@ -392,7 +394,7 @@ describe('/plans rendering', () => {
             fundingSource: null,
             securedFunding: null,
             estimatedProcurementDate: null,
-            estimatedContractDate: null,
+            estimatedContractDate: '2027-08-15',
             estimatedExecutionStartDate: null,
             durationValue: null,
             durationUnit: null,
@@ -430,6 +432,15 @@ describe('/plans rendering', () => {
     expect(container.querySelector('a[href="/authorities/999000101"]')?.textContent).toBe(
       'Община Тест',
     );
+    expect(container.querySelector('a[href="/plans/item/1"]')?.textContent).toBe(
+      'Строителство на тестова детска градина',
+    );
+    expect(container.querySelector('a[href="/plans/item/2"]')?.textContent).toBe(
+      'Доставка на тестови компютри',
+    );
+    expect(container.textContent).toContain('Доп. инфо');
+    expect(container.textContent).toContain('Начало: 01.07.2027');
+    expect(container.textContent).toContain('Начало: 01.06.2027');
     const allLinks = [...container.querySelectorAll('a')];
     expect(
       allLinks.some(
