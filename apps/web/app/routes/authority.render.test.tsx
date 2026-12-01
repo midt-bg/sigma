@@ -456,6 +456,11 @@ describe('/authorities/:eik — the profile', () => {
     expect(sec.textContent).toContain('Текущи процедури и план-график 2027');
     expect(sec.textContent).toContain('Ремонт на тестова сграда');
     expect(sec.textContent).toContain('Доставка на тестови компютри');
+    expect(sec.querySelectorAll('dl.totals > .cell')).toHaveLength(4);
+    expect(sec.textContent).toContain('Текущи (1 отворена)');
+    expect(sec.querySelectorAll('.plans-pill').length).toBeGreaterThanOrEqual(3);
+    expect(sec.querySelector('.flag, .chip')).toBeNull();
+    expect(sec.querySelectorAll('.plans-more-link')).toHaveLength(2);
     const links = [...sec.querySelectorAll('a')];
     expect(links.some((a) => a.getAttribute('href') === 'https://app.eop.bg/today/501')).toBe(true);
     expect(
@@ -467,6 +472,26 @@ describe('/authorities/:eik — the profile', () => {
       links.find((a) => a.getAttribute('href') === '/plans?tab=plans&buyerEik=000000000')
         ?.textContent,
     ).toContain('Виж целия план-график 2027');
+
+    // When none of the active tenders are currently open, keep the plain KPI label.
+    await mount({
+      ...baseData,
+      plansAndActive: {
+        eik: '000000000',
+        year: 2027,
+        activeCount: 1,
+        activeOpenCount: 0,
+        activeValueEur: 100_000,
+        upcomingActive: [],
+        planCount: 0,
+        planValueEur: 0,
+        topPlans: [],
+      },
+    });
+    const closedSec = section('plans-and-active')!;
+    expect(closedSec.querySelectorAll('dl.totals > .cell')).toHaveLength(4);
+    expect(closedSec.textContent).toContain('Текущи процедури');
+    expect(closedSec.textContent).not.toContain('отворена');
   });
 });
 

@@ -38,7 +38,7 @@ import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
 import { Pagination } from '../components/Pagination';
 import { TotalsStrip, type Total } from '../components/TotalsStrip';
-import { Abbr, Callout, Chip, Flag, NewTabLink } from '../components/ui';
+import { Abbr, Callout, NewTabLink } from '../components/ui';
 import { cached } from '../lib/cache';
 import { seoMeta } from '../lib/meta';
 import {
@@ -51,6 +51,7 @@ import {
   parseActiveTendersFilters,
   parsePlansTab,
   parseProcurementPlansFilters,
+  tenderStatusPillClass,
   type ParsedActiveFilters,
   type ParsedPlanFilters,
 } from '../lib/plans-filters';
@@ -125,12 +126,6 @@ export async function loader({ request, context }: Route.LoaderArgs): Promise<Pl
   });
 }
 
-function statusTone(code: number): 'info' | 'soft' | 'neutral' {
-  if (code === 1) return 'info';
-  if (code === 5) return 'soft';
-  return 'neutral';
-}
-
 function ActiveTenderRow({ item }: { item: ActiveTenderListItem }) {
   const cpvLabel = cpvDivisionLabel(item.cpvDivision);
   const hasOriginalNonEur =
@@ -141,14 +136,17 @@ function ActiveTenderRow({ item }: { item: ActiveTenderListItem }) {
       <td className="subj cell-title" data-label="Процедура">
         <span className="title">{item.name}</span>
         <div className="plans-badges">
-          <span title={formatTenderStatusDescription(item.statusCode) ?? undefined}>
-            <Flag variant={statusTone(item.statusCode)}>{formatTenderStatus(item.statusCode)}</Flag>
+          <span
+            className={tenderStatusPillClass(item.statusCode)}
+            title={formatTenderStatusDescription(item.statusCode) ?? undefined}
+          >
+            {formatTenderStatus(item.statusCode)}
           </span>
-          {item.isEuFunded && <span className="eu">ЕС</span>}
-          {item.isComplained && <Flag>Обжалвана</Flag>}
-          {item.isEco && <Chip explain={false}>Еко</Chip>}
-          {item.isSocial && <Chip explain={false}>Социална</Chip>}
-          {item.lotCount > 1 && <Chip explain={false}>{count(item.lotCount)} позиции</Chip>}
+          {item.isEuFunded && <span className="plans-pill plans-pill--accent">ЕС</span>}
+          {item.isComplained && <span className="plans-pill plans-pill--accent">Обжалвана</span>}
+          {item.isEco && <span className="plans-pill">Еко</span>}
+          {item.isSocial && <span className="plans-pill">Социална</span>}
+          {item.lotCount > 1 && <span className="plans-pill">{count(item.lotCount)} позиции</span>}
         </div>
         <span className="unp">
           {item.specialNumber ? (
@@ -188,7 +186,7 @@ function ActiveTenderRow({ item }: { item: ActiveTenderListItem }) {
         <span className="pr">{formatTenderDeadline(item.offersDeadline)}</span>
         <span className="plans-sub">Публ. {date(item.publicationDate)}</span>
       </td>
-      <td className="money" data-label="Прогнозна стойност (€)">
+      <td className="money" data-label="Прогноза (€)">
         {item.estimatedValueEur != null ? (
           moneyBare(item.estimatedValueEur)
         ) : (
@@ -219,15 +217,17 @@ function PlanItemRow({ item }: { item: ProcurementPlanListItem }) {
         <span className="title">{item.name}</span>
         <div className="plans-badges">
           {item.contractType != null && (
-            <Chip explain={false}>{formatContractType(item.contractType)}</Chip>
+            <span className="plans-pill">{formatContractType(item.contractType)}</span>
           )}
           {item.fundingSource === 1 ? (
-            <span className="eu">ЕС</span>
+            <span className="plans-pill plans-pill--accent">ЕС</span>
           ) : item.fundingSource != null ? (
-            <Flag variant="neutral">{formatFundingSource(item.fundingSource)}</Flag>
+            <span className="plans-pill">{formatFundingSource(item.fundingSource)}</span>
           ) : null}
-          {item.securedFunding === true && <Flag variant="info">Осигурено</Flag>}
-          {item.securedFunding === false && <Flag variant="soft">Неосигурено</Flag>}
+          {item.securedFunding === true && <span className="plans-pill">Осигурено</span>}
+          {item.securedFunding === false && (
+            <span className="plans-pill plans-pill--accent">Неосигурено</span>
+          )}
         </div>
         <span className="unp">
           {item.cpvCode ? `CPV ${item.cpvCode}` : 'Без CPV код'}
@@ -372,7 +372,11 @@ function ActiveTendersPanel({
         </Callout>
       )}
 
-      <TotalsStrip totals={kpiTotals} label="Обобщени показатели за текущите процедури" />
+      <TotalsStrip
+        className="plans-totals"
+        totals={kpiTotals}
+        label="Обобщени показатели за текущите процедури"
+      />
       {overview.syncedAt && (
         <p className="plans-sync-note">
           Последно обновяване от <Abbr>ЦАИС ЕОП</Abbr>: {date(overview.syncedAt)}
@@ -397,14 +401,14 @@ function ActiveTendersPanel({
         <input type="hidden" name="status" value={String(filters.status)} />
         {filters.buyerEik && <input type="hidden" name="buyerEik" value={filters.buyerEik} />}
         <div className="plans-filter-grid">
-          <div className="plans-filter-field">
-            <label htmlFor="active-q">Търсене (предмет, възложител, УНП)</label>
+          <div className="plans-filter-field plans-filter-field--wide">
+            <label htmlFor="active-q">Търсене</label>
             <input
               id="active-q"
               type="search"
               name="q"
               defaultValue={filters.q ?? ''}
-              placeholder="напр. ремонт, 00999-2026-0001"
+              placeholder="Предмет, възложител или УНП…"
             />
           </div>
           <div className="plans-filter-field">
@@ -448,7 +452,7 @@ function ActiveTendersPanel({
               ))}
             </select>
           </div>
-          <div className="plans-filter-field">
+          <div className="plans-filter-field plans-filter-field--half">
             <label htmlFor="active-min">Мин. стойност (€)</label>
             <input
               id="active-min"
@@ -460,7 +464,7 @@ function ActiveTendersPanel({
               placeholder="0"
             />
           </div>
-          <div className="plans-filter-field">
+          <div className="plans-filter-field plans-filter-field--half">
             <label htmlFor="active-max">Макс. стойност (€)</label>
             <input
               id="active-max"
@@ -529,7 +533,7 @@ function ActiveTendersPanel({
           Няма намерени процедури за избраните филтри. <Link to={clearHref}>Изчисти филтрите</Link>
         </p>
       ) : (
-        <div className="table-wrap tbl-cards" aria-busy={busy || undefined}>
+        <div className="table-wrap tbl-cards plans-table" aria-busy={busy || undefined}>
           <table>
             <caption className="sr-only">Текущи публикувани процедури от ЦАИС ЕОП</caption>
             <thead>
@@ -578,7 +582,6 @@ function PlansSchedulePanel({
     { num: money(overview.totalValueEur), label: 'Обща прогноза без ДДС' },
     { num: count(overview.authorityCount), label: 'Възложители' },
     { num: pct(securedShare), label: 'Осигурено финансиране' },
-    { num: pct(euShare), label: 'Европейско финансиране' },
   ];
 
   const csvHref = buildPlansHref('/plans.csv', filters);
@@ -597,10 +600,25 @@ function PlansSchedulePanel({
 
   return (
     <>
-      <TotalsStrip totals={kpiTotals} label="Обобщени показатели за план-графика" />
-      {overview.syncedAt && (
+      <TotalsStrip
+        className="plans-totals"
+        totals={kpiTotals}
+        label="Обобщени показатели за план-графика"
+      />
+      {(euShare != null || overview.syncedAt) && (
         <p className="plans-sync-note">
-          Последно обновяване от <Abbr>ЦАИС ЕОП</Abbr>: {date(overview.syncedAt)}
+          {euShare != null && (
+            <>
+              Европейско финансиране: {pct(euShare)} ({count(overview.euCount)}{' '}
+              {plural(overview.euCount, 'позиция', 'позиции')})
+            </>
+          )}
+          {euShare != null && overview.syncedAt && ' · '}
+          {overview.syncedAt && (
+            <>
+              Последно обновяване от <Abbr>ЦАИС ЕОП</Abbr>: {date(overview.syncedAt)}
+            </>
+          )}
         </p>
       )}
 
@@ -649,15 +667,26 @@ function PlansSchedulePanel({
         <input type="hidden" name="year" value={String(filters.year)} />
         {filters.buyerEik && <input type="hidden" name="buyerEik" value={filters.buyerEik} />}
         <div className="plans-filter-grid">
-          <div className="plans-filter-field">
-            <label htmlFor="plans-q">Търсене (предмет, възложител)</label>
+          <div className="plans-filter-field plans-filter-field--wide">
+            <label htmlFor="plans-q">Търсене</label>
             <input
               id="plans-q"
               type="search"
               name="q"
               defaultValue={filters.q ?? ''}
-              placeholder="напр. строителство, оборудване"
+              placeholder="Предмет или възложител…"
             />
+          </div>
+          <div className="plans-filter-field plans-filter-field--wide">
+            <label htmlFor="plans-cpv">Сектор (CPV)</label>
+            <select id="plans-cpv" name="cpvDivision" defaultValue={filters.cpvDivision ?? ''}>
+              <option value="">Всички сектори</option>
+              {CPV_SECTORS.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.code} — {s.short ?? s.label}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="plans-filter-field">
             <label htmlFor="plans-contract-type">Вид поръчка</label>
@@ -670,17 +699,6 @@ function PlansSchedulePanel({
               {CONTRACT_TYPE_ENTRIES.map(([code, label]) => (
                 <option key={code} value={code}>
                   {label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="plans-filter-field">
-            <label htmlFor="plans-cpv">Сектор (CPV)</label>
-            <select id="plans-cpv" name="cpvDivision" defaultValue={filters.cpvDivision ?? ''}>
-              <option value="">Всички сектори</option>
-              {CPV_SECTORS.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.code} — {s.short ?? s.label}
                 </option>
               ))}
             </select>
@@ -701,7 +719,7 @@ function PlansSchedulePanel({
             </select>
           </div>
           <div className="plans-filter-field">
-            <label htmlFor="plans-funding">Източник на финансиране</label>
+            <label htmlFor="plans-funding">Финансиране</label>
             <select
               id="plans-funding"
               name="fundingSource"
@@ -716,7 +734,7 @@ function PlansSchedulePanel({
             </select>
           </div>
           <div className="plans-filter-field">
-            <label htmlFor="plans-secured">Осигурено финансиране</label>
+            <label htmlFor="plans-secured">Осигурено</label>
             <select
               id="plans-secured"
               name="securedFunding"
@@ -740,7 +758,7 @@ function PlansSchedulePanel({
               ))}
             </select>
           </div>
-          <div className="plans-filter-field">
+          <div className="plans-filter-field plans-filter-field--half">
             <label htmlFor="plans-min">Мин. прогноза (€)</label>
             <input
               id="plans-min"
@@ -752,7 +770,7 @@ function PlansSchedulePanel({
               placeholder="0"
             />
           </div>
-          <div className="plans-filter-field">
+          <div className="plans-filter-field plans-filter-field--half">
             <label htmlFor="plans-max">Макс. прогноза (€)</label>
             <input
               id="plans-max"
@@ -810,7 +828,7 @@ function PlansSchedulePanel({
           <Link to={clearHref}>Изчисти филтрите</Link>
         </p>
       ) : (
-        <div className="table-wrap tbl-cards" aria-busy={busy || undefined}>
+        <div className="table-wrap tbl-cards plans-table" aria-busy={busy || undefined}>
           <table>
             <caption className="sr-only">
               Индикативен годишен план-график за обществени поръчки ({filters.year}&nbsp;г.)

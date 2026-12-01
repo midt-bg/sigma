@@ -37,11 +37,11 @@ import { TieGraph } from '../components/TieGraph';
 import { ContractMiniTable } from '../components/ContractMiniTable';
 import { EuBenchmarkStat } from '../components/EuBenchmarkStat';
 import { TotalsStrip } from '../components/TotalsStrip';
-import { Abbr, ShareBar, Chip, Flag, NewTabLink, Section, RegistryCta } from '../components/ui';
+import { Abbr, ShareBar, Chip, NewTabLink, Section, RegistryCta } from '../components/ui';
 import { cached } from '../lib/cache';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
-import { formatTenderDeadline } from '../lib/plans-filters';
+import { formatTenderDeadline, tenderStatusPillClass } from '../lib/plans-filters';
 import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
 
@@ -473,11 +473,10 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
               totals={[
                 {
                   num: count(plansAndActive.activeCount),
-                  label: 'Текущи процедури',
-                },
-                {
-                  num: count(plansAndActive.activeOpenCount),
-                  label: 'Отворени за оферти',
+                  label:
+                    plansAndActive.activeOpenCount > 0
+                      ? `Текущи (${count(plansAndActive.activeOpenCount)} ${plural(plansAndActive.activeOpenCount, 'отворена', 'отворени')})`
+                      : 'Текущи процедури',
                 },
                 {
                   num: money(plansAndActive.activeValueEur),
@@ -497,7 +496,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             {plansAndActive.upcomingActive.length > 0 && (
               <>
                 <h3 className="subhead">Текущи процедури</h3>
-                <div className="table-wrap tbl-cards">
+                <div className="table-wrap tbl-cards plans-table">
                   <table>
                     <caption className="sr-only">Текущи процедури на {a.name}</caption>
                     <thead>
@@ -532,9 +531,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                             </NewTabLink>
                           </td>
                           <td data-label="Статус">
-                            <Flag variant={item.statusCode === 1 ? 'info' : 'neutral'}>
+                            <span className={tenderStatusPillClass(item.statusCode)}>
                               {formatTenderStatus(item.statusCode)}
-                            </Flag>
+                            </span>
                           </td>
                           <td className="meta" data-label="Краен срок">
                             {formatTenderDeadline(item.offersDeadline)}
@@ -549,7 +548,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                     </tbody>
                   </table>
                 </div>
-                <p className="small muted mt-8">
+                <p className="small muted plans-more-link">
                   <Link to={`/plans?tab=active&status=all&buyerEik=${plansAndActive.eik}`}>
                     Виж всички текущи →
                   </Link>
@@ -560,7 +559,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             {plansAndActive.topPlans.length > 0 && (
               <>
                 <h3 className="subhead">План-график {plansAndActive.year}</h3>
-                <div className="table-wrap tbl-cards">
+                <div className="table-wrap tbl-cards plans-table">
                   <table>
                     <caption className="sr-only">
                       План-график {plansAndActive.year} на {a.name}
@@ -583,7 +582,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                           </td>
                           <td data-label="Вид">
                             {item.contractType != null ? (
-                              <Chip explain={false}>{formatContractType(item.contractType)}</Chip>
+                              <span className="plans-pill">
+                                {formatContractType(item.contractType)}
+                              </span>
                             ) : (
                               '—'
                             )}
@@ -601,7 +602,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                     </tbody>
                   </table>
                 </div>
-                <p className="small muted mt-8">
+                <p className="small muted plans-more-link">
                   <Link to={`/plans?tab=plans&buyerEik=${plansAndActive.eik}`}>
                     Виж целия план-график {plansAndActive.year} →
                   </Link>

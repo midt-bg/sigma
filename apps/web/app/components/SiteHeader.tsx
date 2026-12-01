@@ -143,7 +143,7 @@ export function SiteHeader() {
 
   // Returning to the desktop layout clears an open mobile nav.
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 961px)');
+    const mq = window.matchMedia('(min-width: 1061px)');
     const onChange = (e: MediaQueryListEvent) => e.matches && setNavOpen(false);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);

@@ -5,9 +5,17 @@ export interface Total {
   label: string;
 }
 
-export function TotalsStrip({ totals, label }: { totals: Total[]; label?: string }) {
+export function TotalsStrip({
+  totals,
+  label,
+  className,
+}: {
+  totals: Total[];
+  label?: string;
+  className?: string;
+}) {
   return (
-    <dl className="totals" aria-label={label}>
+    <dl className={className ? `totals ${className}` : 'totals'} aria-label={label}>
       {totals.map((t) => (
         <div className="cell" key={t.label}>
           <dt className="label">{t.label}</dt>

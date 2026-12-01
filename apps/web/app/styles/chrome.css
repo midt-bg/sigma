@@ -98,12 +98,30 @@
   color: var(--ink);
   border-bottom-color: var(--ink);
 }
-/* Drawer chrome — only present once the nav collapses (≤960px). */
+/* Drawer chrome — only present once the nav collapses (≤1060px). */
 .site-nav-head {
   display: none;
 }
 .nav-backdrop {
   display: none;
+}
+
+/* Medium desktop widths — tighten the 8-item nav smoothly so the masthead stays one single row
+   all the way down to the drawer collapse breakpoint. */
+@media (max-width: 1280px) {
+  .site-header-inner {
+    gap: var(--s-3) var(--s-4);
+  }
+  .site-nav {
+    gap: var(--s-4);
+    letter-spacing: 0.1em;
+  }
+}
+@media (max-width: 1120px) {
+  .site-nav {
+    gap: 12px;
+    letter-spacing: 0.08em;
+  }
 }
 
 /* Search icon button — opens the search drawer below the masthead */
@@ -195,10 +213,10 @@
   transform: rotate(-45deg);
 }
 
-/* ≤960px — six mono nav items get tight, so the inline bar gives way to a menu button that opens a
+/* ≤1060px — eight mono nav items get tight, so the inline bar gives way to a menu button that opens a
    right-side drawer over a dimmed backdrop. The slide is a compositor-friendly transform (not the
    old layout-bound max-height), and `visibility` takes the panel out of the tab order when closed. */
-@media (max-width: 960px) {
+@media (max-width: 1060px) {
   .site-header-inner {
     padding: 18px var(--gutter) 16px;
   }
@@ -314,7 +332,7 @@
     display: none;
   }
 }
-@media (scripting: none) and (max-width: 960px) {
+@media (scripting: none) and (max-width: 1060px) {
   .nav-toggle,
   .site-nav-head {
     display: none;

@@ -237,3 +237,9 @@ export function formatTenderDeadline(iso: string | null | undefined): string {
   const datePart = `${m[3]}.${m[2]}.${m[1]}`;
   return m[4] && m[5] ? `${datePart} ${m[4]}:${m[5]}` : datePart;
 }
+
+export function tenderStatusPillClass(code: number): string {
+  if (code === 1) return 'plans-pill plans-pill--open';
+  if (code === 5) return 'plans-pill plans-pill--accent';
+  return 'plans-pill';
+}

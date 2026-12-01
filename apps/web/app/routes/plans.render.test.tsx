@@ -241,6 +241,19 @@ describe('/plans rendering', () => {
     expect(container.textContent).toContain('Социална');
     expect(container.textContent).toContain('3 позиции');
     expect(container.textContent).toContain('BGN');
+    expect(container.querySelectorAll('dl.totals.plans-totals > .cell')).toHaveLength(4);
+    expect(container.querySelectorAll('.plans-filter-field--wide')).toHaveLength(1);
+    expect(container.querySelectorAll('.plans-filter-field--half')).toHaveLength(2);
+    expect(container.querySelectorAll('.plans-badges .plans-pill').length).toBeGreaterThanOrEqual(
+      6,
+    );
+    expect(container.querySelector('.plans-badges .plans-pill--open')).not.toBeNull();
+    expect(container.querySelector('.plans-badges .plans-pill--accent')).not.toBeNull();
+    expect(
+      container.querySelector('.plans-badges .flag, .plans-badges .chip, .plans-badges .eu'),
+    ).toBeNull();
+    expect(container.querySelector('td.money')?.getAttribute('data-label')).toBe('Прогноза (€)');
+    expect(container.querySelector('.table-wrap.plans-table')).not.toBeNull();
     expect(container.querySelector('a[href="/authorities/999000101"]')?.textContent).toBe(
       'Община Тест',
     );
@@ -404,6 +417,16 @@ describe('/plans rendering', () => {
     expect(container.textContent).toContain('Осигурено');
     expect(container.textContent).toContain('Неосигурено');
     expect(container.textContent).toContain('Национално финансиране');
+    expect(container.querySelectorAll('dl.totals.plans-totals > .cell')).toHaveLength(4);
+    expect(container.querySelector('.plans-sync-note')?.textContent).toContain(
+      'Европейско финансиране: 30% (3 позиции)',
+    );
+    expect(container.querySelectorAll('.plans-filter-field--wide')).toHaveLength(2);
+    expect(container.querySelectorAll('.plans-filter-field--half')).toHaveLength(2);
+    expect(
+      container.querySelector('.plans-badges .flag, .plans-badges .chip, .plans-badges .eu'),
+    ).toBeNull();
+    expect(container.querySelector('.table-wrap.plans-table')).not.toBeNull();
     expect(container.querySelector('a[href="/authorities/999000101"]')?.textContent).toBe(
       'Община Тест',
     );
@@ -442,6 +465,7 @@ describe('/plans rendering', () => {
     );
     expect(container.textContent).toContain('ЕИК 999000888');
     expect(container.textContent).toContain('Няма намерени планирани поръчки за избраните филтри');
+    expect(container.querySelector('.plans-sync-note')).toBeNull();
   });
 
   it('emits SEO meta tags', () => {
