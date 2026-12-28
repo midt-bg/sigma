@@ -16,6 +16,7 @@ import {
 import { buildSystemPrompt } from './system-prompt';
 import { EMIT_REPORT_JSON_SCHEMA } from './emit-report-schema';
 import { ASSISTANT_TOOLS, finalizeReport, type ToolContext } from './tools';
+import { limitSetting } from './limit-setting';
 import { logAssistantError, withSafeBody } from './log-safety';
 import { quotaMessage, takeModelCall, type ModelQuotaEnv } from './model-quota';
 
@@ -30,18 +31,16 @@ const DEFAULT_MODEL = 'bggpt-gemma-3-27b-fp8';
 const DEFAULT_BASE_URL = 'https://api.bggpt.ai/v1';
 const DEFAULT_MAX_STEPS = 6;
 // Hard ceiling on the tool-loop length regardless of env, bounding worst-case BgGPT calls per turn.
-// `MAX_STEPS` is operator-supplied config — a misconfigured deploy could otherwise stall the loop
-// (0/negative) or uncap it (a huge value). (review #80)
+// `MAX_STEPS` is operator-supplied config — a huge value could otherwise uncap the loop. (review #80)
 const MAX_STEPS_CAP = 20;
 
 /**
- * Resolve the tool-loop step budget from the (untrusted) env string: fall back to the default on a
- * missing / non-numeric / < 1 value, and clamp to [1, MAX_STEPS_CAP].
+ * Resolve the tool-loop step budget from the (untrusted) env string: the default when it is not set, at most
+ * MAX_STEPS_CAP, and undefined when it is damaged — then no turn may start.
  */
-export function resolveMaxSteps(raw: string | undefined): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 1) return DEFAULT_MAX_STEPS;
-  return Math.min(Math.floor(n), MAX_STEPS_CAP);
+export function resolveMaxSteps(raw: string | undefined): number | undefined {
+  const steps = limitSetting(raw, DEFAULT_MAX_STEPS);
+  return steps && Math.min(steps, MAX_STEPS_CAP);
 }
 
 // `.chat()` forces the chat-completions endpoint BgGPT speaks (not the OpenAI Responses API).
@@ -117,6 +116,7 @@ function streamErrorLogger(requestId: string | undefined): (error: unknown) => v
  */
 export async function runAssistant(opts: RunAssistantOptions): Promise<Response> {
   const maxSteps = resolveMaxSteps(opts.env.MAX_STEPS);
+  if (!maxSteps) throw new Error('MAX_STEPS is invalid');
   const messages = await convertToModelMessages(opts.messages);
   const logStreamError = streamErrorLogger(opts.ctx.requestId);
   const result = streamText({

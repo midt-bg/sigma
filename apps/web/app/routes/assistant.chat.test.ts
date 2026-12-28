@@ -240,7 +240,7 @@ describe('a failing assistant turn keeps the conversation out of the log', () =>
   it('when the turn cannot start', async () => {
     const { status, text } = await post({
       // Read only by runAssistant, after the turn is prepared.
-      get MAX_STEPS() {
+      get AI_GATEWAY_BASE_URL() {
         throw new RangeError(EARLIER, { cause: rejected(400) });
       },
     });
@@ -501,6 +501,10 @@ describe('the shared budget of model calls (issue #135)', () => {
       { BGGPT_DAILY_CALLS: undefined },
       { BGGPT_RATE_LIMIT_RPM: '1 ' },
       { REPORTS: undefined },
+      { MAX_STEPS: '0' },
+      { MAX_STEPS: 'bad' },
+      { D1_ROWS_READ_BUDGET: '0' },
+      { D1_ROWS_READ_BUDGET: 'bad' },
     ]) {
       const { status, text: body } = await post({ ...wrong, AI, VECTORIZE: vectorize });
       expect(status).toBe(503);

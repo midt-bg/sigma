@@ -279,13 +279,18 @@ describe('finalizeReport', () => {
 });
 
 describe('resolveRowsReadBudget', () => {
-  it('defaults on missing/invalid input and clamps to the ceiling', () => {
+  it('defaults only when absent and clamps to the ceiling', () => {
     expect(resolveRowsReadBudget(undefined)).toBe(DEFAULT_ROWS_READ_BUDGET);
-    expect(resolveRowsReadBudget('0')).toBe(DEFAULT_ROWS_READ_BUDGET);
-    expect(resolveRowsReadBudget('not-a-number')).toBe(DEFAULT_ROWS_READ_BUDGET);
     expect(resolveRowsReadBudget('1000000')).toBe(1_000_000);
     expect(resolveRowsReadBudget('999999999')).toBe(50_000_000);
   });
+
+  it.each(['', '0', '-1', '5e6', '5 000 000', 'not-a-number'])(
+    'has no answer for a damaged setting (%j)',
+    (raw) => {
+      expect(resolveRowsReadBudget(raw)).toBeUndefined();
+    },
+  );
 });
 
 /**
