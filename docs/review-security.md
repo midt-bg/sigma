@@ -62,8 +62,7 @@
 > Vectorize. Дали ключът липсва, се проверява с `wrangler secret list --name <web worker>`.
 > Ключът е launch gate — не се задава в production, докато не са изпълнени условията в
 > [`lib/assistant/README.md`](../apps/web/app/lib/assistant/README.md) („Блокиращо преди прод ключ“):
-> `run_sql` срещу read-only D1, избран от собственика дневен таван и, при очакван наплив, брояч в
-> Durable Object. Правилата по-долу важат още сега:
+> `run_sql` срещу read-only D1, избран от собственика дневен таван и брояч в Durable Object. Правилата по-долу важат още сега:
 > маршрутът е публичен адрес и всяка промяна в него се преглежда по тях.
 
 - Rate-limit **преди** embeddings/agent-loop (`apps/web/workers/assistant-rate-limit.ts`, per-IP),

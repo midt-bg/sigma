@@ -6,8 +6,8 @@
 // others read again. It outlives deploys and restarts, and needs no new binding. The price is one read and
 // one write per model call, and a limit: R2 takes about one write a second to the same object, which is some
 // 60 calls a minute if they come evenly. It fails a write that comes sooner, and that call is refused, so even
-// two calls in the same second can cost one of them (README.md has the figures). A site that expects a rush
-// needs a Durable Object here.
+// two calls in the same second can cost one of them (README.md has the figures). It has to move to a
+// Durable Object before the assistant is opened to the public.
 //
 // The bucket also is for reports: a route that serves them must allow only their own prefix.
 //
