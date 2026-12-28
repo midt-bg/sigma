@@ -480,7 +480,6 @@ const MAX_SUPPLIERS = 9;
 const MAX_SHARED_PERSONS = 6;
 
 interface SupplierRow {
-  authority_name: string;
   bidder_id: string;
   bidder_name: string;
   bidder_kind: 'company' | 'consortium';
@@ -489,7 +488,7 @@ interface SupplierRow {
 }
 
 const SUPPLIERS_SQL = `
-  SELECT fp.authority_name, fp.bidder_id, fp.bidder_name, fp.bidder_kind, fp.won_eur,
+  SELECT fp.bidder_id, fp.bidder_name, fp.bidder_kind, fp.won_eur,
          ${surfacedConflicts('fp.bidder_id')} AS conflicts
   FROM flow_pairs fp WHERE fp.authority_id = ?1
   ORDER BY fp.won_eur DESC LIMIT ?2`;
@@ -581,16 +580,16 @@ export async function getAuthoritySupplierTies(
     db.prepare(AUTHORITY_SQL).bind(authorityId).first<{ name: string; spent_eur: number }>(),
     db.prepare(SUPPLIERS_SQL).bind(authorityId, limit).all<SupplierRow>(),
   ]);
-  const first = suppliers.results[0];
-  if (!first) return { center: null, nodes: [], edges: [], omitted: 0 };
+  if (!auth || suppliers.results.length === 0) {
+    return { center: null, nodes: [], edges: [], omitted: 0 };
+  }
 
   const center: CompanyTieNode = {
     id: authorityId,
     kind: 'authority',
-    // The two are written apart: an authority can have its flows and no total yet.
-    label: cleanName(auth?.name ?? first.authority_name),
+    label: cleanName(auth.name),
     slug: authoritySlug(authorityId),
-    valueEur: auth?.spent_eur ?? null,
+    valueEur: auth.spent_eur,
     hop: 0,
     conflictsHref: null,
   };

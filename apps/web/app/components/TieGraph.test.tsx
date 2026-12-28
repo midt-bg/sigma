@@ -178,24 +178,16 @@ describe('TieGraph', () => {
     expect(hrefs).toEqual(['/companies/1', '/companies/2', '/authorities/9']);
   });
 
-  it('names a company without a stored sum as such, and one whose sum the page knows with it', () => {
-    const unknown = { ...base, center: node({ valueEur: null }) };
-    unknown.nodes = [unknown.center, node({ id: 'eik:2', slug: '2', hop: 1, valueEur: null })];
+  it('says that a zero is a sum, and names the centre with the sum the page knows', () => {
+    const zero = { ...base, center: node({ valueEur: 0 }) };
+    zero.nodes = [zero.center, node({ id: 'eik:2', slug: '2', hop: 1, valueEur: 0 })];
     const box = (slug: string) => container.querySelector(`a[href="/companies/${slug}"]`)!;
-    render(unknown);
-    expect(box('1').getAttribute('aria-label')).toBe(
-      'АЛФА СТРОЙ АД — участник, няма данни за сумата',
-    );
-    expect(box('1').querySelector('title')!.textContent).toBe(
-      'АЛФА СТРОЙ АД: няма данни за сумата',
-    );
-    render(withCenterValue(unknown, 8007));
+    render(zero);
+    expect(box('1').getAttribute('aria-label')).toMatch(/— участник, сумирана стойност 0\s€$/);
+    expect(box('1').querySelector('title')!.textContent).toMatch(/: сумирана стойност 0\s€$/);
+    render(withCenterValue(zero, 8007));
     expect(box('1').getAttribute('aria-label')).toMatch(/участник, 8\sхил\.\s€$/);
-    expect(box('2').getAttribute('aria-label')).toContain('няма данни за сумата');
-    // A stored sum stays, and so does a network without a centre.
-    expect(withCenterValue(base, 8007)).toBe(base);
-    const none = { ...base, center: null };
-    expect(withCenterValue(none, 8007)).toBe(none);
+    expect(box('2').getAttribute('aria-label')).toMatch(/сумирана стойност 0\s€$/);
   });
 
   it('draws a person the register records as a rounded box that links to their page, never with a sum', () => {
@@ -283,12 +275,12 @@ describe('tieDescription', () => {
     );
   });
 
-  it('does not value a tie at zero when its contracts have no value', () => {
-    expect(tieDescription(e({ kind: 'consortium', weightEur: 0, occurrences: 1 }))).toBe(
-      'съвместно изпълнение — 1 състав изпълнители, няма данни за стойността на договорите',
+  it('says that the zero of a tie is a sum', () => {
+    expect(tieDescription(e({ kind: 'consortium', weightEur: 0, occurrences: 1 }))).toMatch(
+      /^съвместно изпълнение — 1 състав изпълнители, сумирана стойност 0\s€$/,
     );
-    expect(tieDescription(e({ kind: 'subcontract', weightEur: 0, occurrences: 1 }))).toBe(
-      'подизпълнител, няма данни за стойността',
+    expect(tieDescription(e({ kind: 'subcontract', weightEur: 0, occurrences: 1 }))).toMatch(
+      /^подизпълнител, сумирана стойност 0\s€$/,
     );
   });
 

@@ -12,7 +12,7 @@ export interface TieLayoutNode {
   /** The name as drawn in the box: whole when it fits the widest box, else cut with an ellipsis. */
   label: string;
   href: string;
-  valueEur: number | null;
+  valueEur: number;
   center: boolean;
   /** Box centre and size, in the layout's own units. */
   x: number;
@@ -36,17 +36,12 @@ export interface TieLayout {
   edges: TieLayoutEdge[];
 }
 
-/** The network with the profile's own total at its centre when the ties found none stored for it, so the drawing
- *  and the page around it name one sum. */
-export function withCenterValue(ties: CompanyTieNetwork, valueEur: number): CompanyTieNetwork {
-  if (!ties.center || ties.center.valueEur != null) return ties;
-  const center = { ...ties.center, valueEur };
-  return { ...ties, center, nodes: ties.nodes.map((n) => (n.id === center.id ? center : n)) };
-}
-
-/** Whether the network has the money layer: a contract with a value, so a page in the money network too. */
-export const hasMoneyTies = (ties: CompanyTieNetwork): boolean =>
-  ties.edges.some((e) => e.kind === 'money');
+/** The network with the profile's own total at its centre, so that the drawing and the page around it name one sum
+ *  while the rollup has no row for the company. */
+export const withCenterValue = (ties: CompanyTieNetwork, valueEur: number): CompanyTieNetwork => ({
+  ...ties,
+  nodes: ties.nodes.map((n) => (n.id === ties.center?.id ? { ...n, valueEur } : n)),
+});
 
 /** A graph node's page: `/authorities/:slug` | `/companies/:slug` | `/persons/:slug`. */
 export function nodeHref(n: { kind: CompanyTieNode['kind']; slug: string }): string {
