@@ -7,6 +7,7 @@ import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
 import { Abbr, Callout, Flag, NewTabLink } from '../components/ui';
 import { cached } from '../lib/cache';
+import { dataState, type Part } from '../lib/data-state';
 import { START_YEAR, coverageEndYear } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
 
@@ -29,8 +30,18 @@ export async function loader({ context }: Route.LoaderArgs) {
     getPartialStartYear(db),
   ]);
   // Without the totals of a refresh the page is whole but for them, and is kept at the edge only briefly.
-  if (stats.totalsMissing || stats.sectors === null) context.markDegraded?.('data');
-  return { ...stats, partialStartYear };
+  const { totals } = stats;
+  if (!totals.refreshedAt || stats.sectors === null) context.markDegraded?.('data');
+  // Each number stands for itself, as on the home page: one that is there is shown, whatever else is missing.
+  const empty: Part[] = [];
+  if (totals.refreshedAt) {
+    if (totals.contracts === 0) empty.push('contracts');
+    if (totals.valueEur === 0) empty.push('value');
+    if (totals.authorities === 0) empty.push('authorities');
+    if (totals.bidders === 0) empty.push('companies');
+  }
+  const { missing } = await dataState(db, context, { empty });
+  return { ...stats, partialStartYear, missing };
 }
 
 const TOC = [
@@ -53,6 +64,8 @@ type GapRow = [string, string, 'has' | 'gap', string, 'info' | 'soft' | 'none'];
 export default function Methodology({ loaderData }: Route.ComponentProps) {
   const t = loaderData.totals;
   const vv = loaderData.valueVerdicts;
+  const total = (part: Part, value: number, shown: (value: number) => string) =>
+    value === 0 && loaderData.missing.includes(part) ? '—' : shown(value);
   const endYear = coverageEndYear(t.asOf);
   const startYear =
     loaderData.firstDate && t.asOf ? loaderData.firstDate.slice(0, 4) : String(START_YEAR);
@@ -281,15 +294,19 @@ export default function Methodology({ loaderData }: Route.ComponentProps) {
                 <div className="row">
                   <dt>Брой записи</dt>
                   <dd>
-                    {t.refreshedAt && !loaderData.totalsMissing ? (
+                    {t.refreshedAt ? (
                       <>
-                        {count(t.contracts)} {plural(t.contracts, 'договор', 'договора')} и
-                        обособени позиции, {count(t.authorities)}{' '}
-                        {plural(t.authorities, 'институция', 'институции')}, {count(t.bidders)}{' '}
+                        {total('contracts', t.contracts, count)}{' '}
+                        {plural(t.contracts, 'договор', 'договора')} и обособени позиции,{' '}
+                        {total('authorities', t.authorities, count)}{' '}
+                        {plural(t.authorities, 'институция', 'институции')},{' '}
+                        {total('companies', t.bidders, count)}{' '}
                         {plural(t.bidders, 'компания', 'компании')}, общо{' '}
-                        <strong>{money(t.valueEur)}</strong>
+                        <strong>{total('value', t.valueEur, money)}</strong>
                         {t.asOf ? ` до ${date(t.asOf)}` : ''}. Данните са обновени на{' '}
                         {date(t.refreshedAt)}.
+                        {loaderData.missing.length > 0 &&
+                          ' Числата с „—“ липсват или се обновяват в момента.'}
                       </>
                     ) : (
                       'Обобщените числа липсват или се обновяват в момента.'

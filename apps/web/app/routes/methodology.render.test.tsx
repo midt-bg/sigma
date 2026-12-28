@@ -27,7 +27,7 @@ const loaderData = {
   lastDate: '2026-09-30',
   coverage: { bids: 0.8, eu: 0.3, duration: 0.5, lot: 0.4 },
   sectors: 45 as number | null,
-  totalsMissing: false,
+  missing: [] as string[],
   valueVerdicts: {
     ok: 1100,
     value_low: 10,
@@ -142,7 +142,6 @@ describe('/methodology', () => {
       ...loaderData,
       totals: { contracts: 0, valueEur: 0, authorities: 0, bidders: 0, suspect: 0, asOf: null },
       sectors: null,
-      totalsMissing: true,
     };
     const markDegraded = vi.fn();
     for (const [stats, times] of [

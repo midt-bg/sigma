@@ -105,15 +105,28 @@ describe('the methodology', () => {
     expect(markDegraded).toHaveBeenCalledWith('data');
   });
 
-  it.each([
-    ['have no row', 'DELETE FROM home_totals'],
-    ['count none of the contracts held', 'UPDATE home_totals SET contracts = 0, value_eur = 0'],
-  ])('says that the totals are missing when they %s', async (_, change) => {
+  it('says that the totals are missing when they have no row', async () => {
     const database = listDatabase();
-    database.exec(change);
+    database.exec('DELETE FROM home_totals');
     await render('/methodology', database);
     expect(page()).toContain(MISSING_TOTALS);
     expect(page()).toMatch(/налични са всичките [1-9]\d* раздела на CPV\./);
+    expect(markDegraded).toHaveBeenCalledWith('data');
+  });
+
+  it.each([
+    ['contracts', ['—', '7', '5', '2,9 млн. €']],
+    ['authorities', ['9', '—', '5', '2,9 млн. €']],
+    ['bidders', ['9', '7', '—', '2,9 млн. €']],
+    ['value_eur', ['9', '7', '5', '—']],
+  ])('marks only the number that is missing: %s', async (column, [held, bodies, won, value]) => {
+    const database = listDatabase();
+    database.exec(`UPDATE home_totals SET ${column} = 0`);
+    await render('/methodology', database);
+    expect(page()).toContain(
+      `${held} договора и обособени позиции, ${bodies} институции, ${won} компании, общо ${value}`,
+    );
+    expect(page()).toContain('Числата с „—“ липсват или се обновяват в момента.');
     expect(markDegraded).toHaveBeenCalledWith('data');
   });
 });
