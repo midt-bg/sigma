@@ -15,6 +15,12 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  assertAuthorityRegisters,
+  isRegisterCheck,
+  registerCheckSql,
+  registerProblems,
+} from './authority-registers.mjs';
 import { progress } from './cacbg/progress.mjs';
 import {
   assertD1TargetAuthorized,
@@ -619,6 +625,21 @@ export function fillSlot(
   }
 }
 
+/**
+ * The slot serves these categories and its refresh recomputes them (ADR-0053): a snapshot with other
+ * registers, for example one resumed from an older slot, goes no further.
+ */
+function refuseOtherRegisters(snapshot) {
+  const built = new DatabaseSync(snapshot, { readOnly: true });
+  try {
+    assertAuthorityRegisters((sql) => built.prepare(sql).all(), 'slot snapshot', {
+      categories: true,
+    });
+  } finally {
+    built.close();
+  }
+}
+
 /** A fresh local build with the migrations' schema and the slot's rows. */
 export async function rehydrate(db, name, work, deps = {}) {
   const read = deps.read ?? d1Json;
@@ -1103,6 +1124,20 @@ export async function verifySlot(
       throw new SlotVerdict(error.message);
     throw error;
   }
+  // Last before the stamp: the version says the categories came from these registers (ADR-0053), and equal
+  // counts do not show a changed date or row.
+  const answer = read(registerCheckSql(), isRegisterCheck);
+  const registers = registerProblems(answer);
+  if (registers.length)
+    throw new SlotVerdict(
+      `${name} holds other authority registers than this code expects: ${registers.join(', ')}. ` +
+        'It gets no version: build it again',
+    );
+  if (answer[0].stale)
+    throw new SlotVerdict(
+      `${name} holds authority categories from other registers than this code expects. ` +
+        'It gets no version: build it again',
+    );
   const at = (now ?? (() => new Date().toISOString()))();
   const rows = Object.values(counts).reduce((a, n) => a + n, 0);
   apply(
@@ -1274,6 +1309,8 @@ export function slotOps({
       // The schema comes from the migrations, the rows from the slot: D1 refuses to export a database
       // that holds a virtual table, and the search index is one. Named tables, data only.
       await rehydrate(db, target.name, work, { read, wrangler: cli, sqlite: shell });
+      // Before the hours of the later stages. Without a finished import the registers are still to come.
+      if (done.has('import')) refuseOtherRegisters(db);
       console.log(`resumed from the slot after: ${[...done.keys()].join(', ')}`);
     },
     prepare: () => {
@@ -1439,6 +1476,7 @@ export function slotOps({
     // — without building anything.
     ship: () => {
       stage('ship');
+      refuseOtherRegisters(snapshot);
       return finishBuild(target.name, snapshot, work, {
         apply,
         read,

@@ -24,6 +24,9 @@ const personMigrationPaths = [
   'packages/db/migrations/0015_person_observations.sql',
   'packages/db/migrations/0017_registry_identity_observations.sql',
   'packages/db/migrations/0018_person_entities.sql',
+  // The derives read the authority registers (ADR-0053) and refuse to run without them.
+  'packages/db/migrations/0037_authority_registers.sql',
+  'scripts/seed-authority-registers.sql',
 ].map((p) => resolve(root, p));
 // #305 Tier-2: served amendments gained value_restated/value_treatment (refresh-slice promotes them).
 const migration6Path = resolve(root, 'packages/db/migrations/0006_amendment_restated.sql');

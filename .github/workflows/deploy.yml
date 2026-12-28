@@ -237,6 +237,18 @@ jobs:
           node scripts/wrangler-render.mjs apps/web/wrangler.jsonc
           bash scripts/d1-file.sh "${SIGMA_D1_NAME:-sigma}" ../../scripts/seed-state-owned.sql
 
+      # The registers behind the authority categories (scripts/seed-authority-registers.sql, ADR-0053). A
+      # refresh accepts only the version its own code names, so they go in after the schema and BEFORE the
+      # workers: when this step fails, the deploy stops and the old workers go on with the categories they had.
+      # When a NEW list is in and a later step fails before the new ETL, the old ETL refuses the list and its
+      # refreshes stop until the deploy is run again.
+      - name: Load the authority registers
+        if: steps.guard.outputs.ok == 'true' && env.SIGMA_COMPONENT == 'site'
+        env: *cloudflare
+        run: |
+          node scripts/wrangler-render.mjs apps/web/wrangler.jsonc
+          bash scripts/d1-file.sh "${SIGMA_D1_NAME:-sigma}" ../../scripts/seed-authority-registers.sql
+
       # `run deploy`, not `deploy` — bare `pnpm deploy` is a pnpm built-in, not our package script.
       - name: Deploy explorer (sigma)
         id: web

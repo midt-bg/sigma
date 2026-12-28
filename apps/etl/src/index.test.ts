@@ -44,6 +44,7 @@ function freshServedDb(): DatabaseSync {
   for (const file of readdirSync(migrationsDir).sort()) {
     if (file.endsWith('.sql')) db.exec(readFileSync(resolve(migrationsDir, file), 'utf8'));
   }
+  db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
   return db;
 }
 
@@ -940,7 +941,11 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
   // Every step runs for real, except: `dieAt` throws before its body (the batch never starts, as when a
   // D1 error rolls the whole group back); `after[name]` runs once the step's body has committed.
   const runner = (
-    opts: { dieAt?: string; after?: Record<string, () => Promise<void> | void> } = {},
+    opts: {
+      dieAt?: string;
+      after?: Record<string, () => Promise<void> | void>;
+      steps?: string[];
+    } = {},
   ): WorkflowStep =>
     ({
       async sleep(_name: string, _duration: unknown) {},
@@ -949,6 +954,7 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
         configOrCallback: Record<string, unknown> | (() => Promise<T>),
         maybeCallback?: () => Promise<T>,
       ): Promise<T> {
+        opts.steps?.push(name);
         if (name === opts.dieAt) throw new Error('D1_ERROR: out of memory: SQLITE_NOMEM');
         const callback =
           typeof configOrCallback === 'function'
@@ -1043,6 +1049,201 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
     ).rejects.toThrow(/SQLITE_NOMEM/);
     expect(served(db)).toMatchObject({ asOf: CONTRACT_DATE, generation: STAMP, contracts: 2 });
     expectDateMatchesServedContracts(db);
+  });
+
+  it('a run that outruns the load of the authority registers changes nothing served, and the next one finishes it', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    // A stored category of another version, to see that it stays as it is until the registers are there.
+    db.exec(`UPDATE authorities SET type_group = 'агенция'; UPDATE authority_totals SET type_group = 'агенция';
+      DELETE FROM authority_register_eik; DELETE FROM authority_registers;`);
+    const categories = () =>
+      db
+        .prepare(
+          `SELECT DISTINCT a.type_group stored, t.type_group total
+           FROM authorities a JOIN authority_totals t ON t.authority_id = a.id`,
+        )
+        .all()
+        .map((r) => ({ ...r }));
+
+    await expect(makeWorkflow(db).run(eventFor(NEXT_TODAY), runner())).rejects.toThrow(
+      /authority registers of an unknown version, load scripts\/seed-authority-registers\.sql/,
+    );
+    expect(served(db)).toMatchObject({ asOf: CONTRACT_DATE, generation: STAMP, contracts: 2 });
+    expect(categories()).toEqual([{ stored: 'агенция', total: 'агенция' }]);
+    expect(pending(db)).toBe(1);
+
+    db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+    const next = await makeWorkflow(db).run(eventFor(NEXT_TODAY), runner());
+    expect(next.integrity).toBe('ok');
+    expect(served(db)).toMatchObject({ asOf: NEXT_CONTRACT_DATE, contracts: 3 });
+    expect(categories()).toEqual([{ stored: 'друго', total: 'друго' }]);
+  });
+
+  it('an empty window without the authority registers writes no active tenders and settles nothing', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    db.exec('DELETE FROM authority_register_eik; DELETE FROM authority_registers;');
+    const buckets = globalThis.fetch;
+    let published = false;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!String(url).startsWith('https://service.test'))
+        return published ? buckets(url, init) : new Response('no bucket', { status: 404 });
+      const status = Number(JSON.parse(String(init?.body)).Request.ProcurementStatus);
+      return Response.json({
+        ResultsCount: 1,
+        CurrentPageResults: [
+          {
+            TenderId: 1000 + status,
+            PublishedTenderId: 2000 + status,
+            TenderName: 'Тест',
+            OrganizationName: 'Община Тест',
+            TenderStatus: status,
+          },
+        ],
+      });
+    });
+    const workflow = () => {
+      const wf = makeWorkflow(db);
+      (wf as unknown as { env: Record<string, unknown> }).env.EOP_SERVICE_BASE_URL =
+        'https://service.test';
+      return wf;
+    };
+    const active = () => db.prepare('SELECT COUNT(*) n FROM active_tenders').get()!.n;
+
+    await expect(workflow().run(eventFor(NEXT_TODAY), runner())).rejects.toThrow(
+      /authority registers of an unknown version/,
+    );
+    expect(active()).toBe(0);
+    expect(pending(db)).toBe(1);
+
+    db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+    published = true;
+    const next = await workflow().run(eventFor(NEXT_TODAY, 'next'), runner());
+    expect(next).toMatchObject({ integrity: 'ok', activeTenders: { ok: true } });
+    expect(active()).toBe(4);
+    expect(pending(db)).toBe(0);
+  });
+
+  const categories = (db: DatabaseSync) =>
+    db
+      .prepare(
+        `SELECT DISTINCT a.type_group stored, t.type_group total
+         FROM authorities a JOIN authority_totals t ON t.authority_id = a.id`,
+      )
+      .all()
+      .map((r) => ({ ...r }));
+  const storeOtherCategory = (db: DatabaseSync) =>
+    db.exec(
+      "UPDATE authorities SET type_group = 'агенция'; UPDATE authority_totals SET type_group = 'агенция';",
+    );
+
+  const loadRegisters = (db: DatabaseSync) =>
+    db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+  const emptyRegisters = (db: DatabaseSync) =>
+    db.exec('DELETE FROM authority_register_eik; DELETE FROM authority_registers;');
+
+  it.each(['derive-slice:authority-registers', 'load-fx', 'derive-slice:setup'])(
+    'registers emptied after %s change nothing in the run that checked them, and stop the next one',
+    async (after) => {
+      const db = freshServedDb();
+      stubTwoBuckets();
+      await firstRun(db);
+      storeOtherCategory(db);
+
+      const result = await makeWorkflow(db).run(
+        eventFor(NEXT_TODAY),
+        runner({ after: { [after]: () => emptyRegisters(db) } }),
+      );
+      expect(result.integrity).toBe('ok');
+      expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+      expect(served(db)).toMatchObject({ asOf: NEXT_CONTRACT_DATE, contracts: 3 });
+      expect(pending(db)).toBe(0);
+
+      const state = () => [
+        served(db),
+        categories(db),
+        db
+          .prepare('SELECT * FROM parties ORDER BY party_key')
+          .all()
+          .map((r) => ({ ...r })),
+      ];
+      const before = state();
+      await expect(makeWorkflow(db).run(eventFor(NEXT_TODAY, 'next'), runner())).rejects.toThrow(
+        /authority registers of an unknown version/,
+      );
+      expect(state()).toEqual(before);
+      expect(pending(db)).toBe(1);
+    },
+  );
+
+  const noBuckets = () =>
+    vi.stubGlobal('fetch', async () => new Response('no bucket', { status: 404 }));
+
+  it('an empty window whose registers were emptied after the first check does not finish', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    noBuckets();
+    await expect(
+      makeWorkflow(db).run(
+        eventFor(NEXT_TODAY),
+        runner({ after: { 'pending-touched': () => emptyRegisters(db) } }),
+      ),
+    ).rejects.toThrow(/authority registers changed since the first check/);
+    expect(pending(db)).toBe(1);
+    expect(verdict(db)?.verdict).not.toBe('skipped');
+  });
+
+  it('an empty window renews categories that came from other registers, once', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    // As the version before left them.
+    storeOtherCategory(db);
+    db.exec("INSERT OR REPLACE INTO authority_category_basis VALUES (1, 'hospitals 2020-01-01 1')");
+    loadRegisters(db);
+    noBuckets();
+
+    const first = await makeWorkflow(db).run(eventFor(NEXT_TODAY), runner());
+    expect(first).toMatchObject({ staged: 0, integrity: 'ok' });
+    expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+    expect(served(db)).toMatchObject({ asOf: CONTRACT_DATE, contracts: 2 });
+    expect(pending(db)).toBe(0);
+
+    // The same version, loaded again as every deploy does: nothing to renew, no derive.
+    loadRegisters(db);
+    const steps: string[] = [];
+    const second = await makeWorkflow(db).run(eventFor(NEXT_TODAY, 'second'), runner({ steps }));
+    expect(second).toMatchObject({ staged: 0, derived: 0 });
+    expect(second.integrity).toBeUndefined();
+    expect(steps).toContain('settle-windows-empty');
+    expect(steps).not.toContain('derive-slice:setup');
+    expect(pending(db)).toBe(0);
+  });
+
+  it.each([
+    ['derive-slice:authorities-bidders', 'агенция'],
+    ['derive-slice:tenders', 'друго'],
+    ['derive-slice:authority-totals', 'друго'],
+  ])('a run that dies at %s leaves one category in both tables', async (step, category) => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    storeOtherCategory(db);
+
+    await expect(
+      makeWorkflow(db).run(eventFor(NEXT_TODAY), runner({ dieAt: step })),
+    ).rejects.toThrow(/SQLITE_NOMEM/);
+    expect(categories(db)).toEqual([{ stored: category, total: category }]);
+    expect(pending(db)).toBe(1);
+
+    const next = await makeWorkflow(db).run(eventFor(NEXT_TODAY, 'next'), runner());
+    expect(next.integrity).toBe('ok');
+    expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+    expect(pending(db)).toBe(0);
   });
 
   it('a run that dies right before `contracts` keeps the previous date, never NULL, and moves the generation', async () => {

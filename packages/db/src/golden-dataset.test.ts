@@ -36,6 +36,7 @@ const workStagingSchemaPath = resolve(root, 'scripts/work-staging-schema.sql');
 const deriveAmendmentsPath = resolve(root, 'scripts/derive-amendments.sql');
 const loadNutsPath = resolve(root, 'scripts/load-nuts.sql');
 const seedStateOwnedPath = resolve(root, 'scripts/seed-state-owned.sql');
+const seedAuthorityRegistersPath = resolve(root, 'scripts/seed-authority-registers.sql');
 const normalizePath = resolve(root, 'scripts/normalize-raw.sql');
 const promoteAmendmentsPath = resolve(root, 'scripts/promote-amendments.sql');
 const precomputePath = resolve(root, 'scripts/precompute.sql');
@@ -65,7 +66,8 @@ function readScript(dbPath: string, path: string): void {
 //   Authorities
 //     A1  eik 100000001  „Министерство на тестовата инфраструктура" → type_group 'министерство'
 //         (OCDS party row: locality София, NUTS BG411 → region „София (столица)" via load-nuts.sql)
-//     A2  eik 100000002  „Община Голдънво"                          → type_group 'община'
+//     A2  eik 100000002  „Община Голдънво"                          → type_group 'друго': the name alone does not
+//         make a municipality, and the invented ЕИК is in no register (ADR-0053)
 //   Bidders
 //     B1  eik:111111113        „Голдън Строй ЕООД"   (private; control digit 3 so the ЕИК/Булстат
 //         checksum in normalize-raw.sql accepts it — a syntactically fine but checksum-invalid code
@@ -476,7 +478,7 @@ const GOLDEN = {
     {
       authority_id: A2,
       name: 'Община Голдънво',
-      type_group: 'община',
+      type_group: 'друго',
       settlement: null,
       region: null,
       spent_eur: 91000,
@@ -585,6 +587,7 @@ describe('golden dataset (#99): hand-verified totals through the full derive pip
     readScript(db, deriveAmendmentsPath);
     readScript(db, loadNutsPath);
     readScript(db, seedStateOwnedPath);
+    readScript(db, seedAuthorityRegistersPath);
     readScript(db, normalizePath);
     readScript(db, promoteAmendmentsPath);
     readScript(db, precomputePath);

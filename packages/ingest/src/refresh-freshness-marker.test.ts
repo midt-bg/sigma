@@ -58,8 +58,18 @@ function homeTotalsInsertExpression(sql: string, column: string): string {
 }
 
 describe('the as-of date and the generation move with the served data', () => {
-  it('resolves annexes without changing served rows, then moves the generation first thing', () => {
-    const [resolution, first] = groups;
+  it('checks the registers and resolves annexes without changing served rows, then moves the generation first thing', () => {
+    const [registers, resolution, first] = groups;
+    expect(registers!.name).toBe('authority-registers');
+    // Its own scratch table and the copy the categories read, and nothing else.
+    expect(
+      registers!.statements.filter(
+        (s) =>
+          !/^(?:(?:DROP TABLE(?: IF EXISTS)?|CREATE TABLE|INSERT INTO) authority_registers_guard|(?:DELETE FROM|INSERT INTO) raw_checked_authority_registers)\b/.test(
+            s,
+          ),
+      ),
+    ).toEqual([]);
     expect(resolution!.name).toBe('resolve-annexes');
     expect(resolution!.statements.join('\n')).not.toMatch(
       /(?:UPDATE|DELETE FROM|INSERT INTO|REPLACE INTO)\s+(?:amendments|contracts|tenders|data_freshness|home_totals)\b/i,

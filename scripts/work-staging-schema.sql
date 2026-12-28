@@ -490,6 +490,85 @@ SELECT c.id, c.source, c.unp, c.buyer_appearance,
 FROM raw_contracts c
 LEFT JOIN raw_ocds_authority_keys k ON k.contract_row_id = c.id;
 
+-- ── What an authority is (ADR-0053). One definition for normalize-raw.sql and refresh-slice.sql. ──
+-- The registers this code was written against: the date, the number of ЕИК and a checksum of them. The lines
+-- come from scripts/authority-registers.mjs; a list with no line here, or another version of it, is refused.
+CREATE VIEW IF NOT EXISTS raw_authority_register_versions (register, type_group, as_of, eiks, checksum) AS
+VALUES
+  ('municipalities', 'община', '2026-12-28', 265, 76643819782193),
+  ('hospitals', 'болница', '2026-12-28', 369, 113405342894276),
+  ('public-enterprises', 'държавна компания', '2026-06-18', 260, 71975129964040);
+
+-- One row for each expected register, and one for each that is not expected. Every row says how many there are,
+-- so that a cut answer shows, and whether the stored categories came from other versions (`stale`).
+CREATE VIEW IF NOT EXISTS raw_authority_register_check AS
+WITH held AS (
+  SELECT register, COUNT(*) AS eiks, MIN(type_group) AS first_group, MAX(type_group) AS last_group,
+    SUM((CAST('1' || eik AS INTEGER) % 1000003) * (CAST('1' || eik AS INTEGER) % 999983)) AS checksum,
+    -- The conversion above stops at the first character that is not a digit, and LENGTH and GLOB at a NUL. A
+    -- BLOB passes all three and equals no text.
+    SUM(TYPEOF(eik) <> 'text' OR INSTR(eik, CHAR(0)) > 0 OR LENGTH(eik) NOT IN (9, 13) OR eik GLOB '*[^0-9]*') AS malformed
+  FROM authority_register_eik
+  GROUP BY register
+), answer AS (
+  SELECT e.register,
+    r.as_of IS NOT e.as_of AS unknown,
+    h.eiks IS NOT e.eiks OR r.expected_rows IS NOT e.eiks AS incomplete,
+    h.checksum IS NOT e.checksum OR h.malformed IS NOT 0 OR h.first_group IS NOT e.type_group OR h.last_group IS NOT e.type_group
+      AS altered
+  FROM raw_authority_register_versions e
+  LEFT JOIN authority_registers r ON r.register = e.register
+  LEFT JOIN held h ON h.register = e.register
+  UNION ALL
+  -- A primary key that is not an INTEGER may be NULL, and NULL is in no list.
+  SELECT register, 1, 0, 0 FROM authority_registers
+  WHERE register IS NULL OR register NOT IN (SELECT register FROM raw_authority_register_versions)
+  UNION ALL
+  SELECT register, 1, 0, 0 FROM held WHERE register NOT IN (SELECT register FROM raw_authority_register_versions)
+)
+SELECT register, unknown, incomplete, altered, COUNT(*) OVER () AS answers,
+  (SELECT versions FROM authority_category_basis WHERE id = 1)
+    IS NOT (SELECT GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions)
+    AS stale
+FROM answer;
+
+-- The registers as the first batch of a derive checked them, copied in that same batch. The categories read this
+-- copy, so a load that runs beside the derive changes nothing in it.
+CREATE TABLE IF NOT EXISTS raw_checked_authority_registers (
+  register TEXT NOT NULL,
+  eik      TEXT NOT NULL,
+  PRIMARY KEY (register, eik)
+) WITHOUT ROWID;
+
+CREATE VIEW IF NOT EXISTS raw_public_enterprise_notices AS
+SELECT authority_eik
+FROM (
+  SELECT source, authority_eik, authority_type FROM raw_serving_contract_authorities
+  UNION ALL
+  SELECT source, authority_eik, authority_type FROM raw_tenders
+)
+WHERE (source LIKE 'eop:%' OR source LIKE 'ocds:%')
+  AND authority_eik IS NOT NULL
+  AND (authority_type LIKE 'Публично предприятие%' OR authority_type LIKE 'Комунални услуги%');
+
+-- Only the municipalities' register makes a municipality: a name that begins with „Община“ is also carried by
+-- a district administration and by a municipal company. Elsewhere a register adds to the name, and an
+-- enterprise keeps the more precise category (hospital, education, agency). A register matches the whole ЕИК,
+-- never the first nine digits of a branch. LIKE folds case for ASCII only, hence both spellings.
+CREATE VIEW IF NOT EXISTS raw_authority_categories AS
+SELECT id AS authority_id, CASE
+  WHEN EXISTS (SELECT 1 FROM raw_checked_authority_registers r WHERE r.register = 'municipalities' AND r.eik = bulstat) THEN 'община'
+  WHEN name LIKE 'Министерство%' OR name LIKE 'МИНИСТЕРСТВО%' THEN 'министерство'
+  WHEN name LIKE '%болница%' OR name LIKE '%БОЛНИЦА%' OR name LIKE 'МБАЛ%' OR name LIKE '%МБАЛ%' OR name LIKE '%СБАЛ%' OR name LIKE '%ДКЦ%' OR name LIKE '%лечебно заведение%' THEN 'болница'
+  WHEN EXISTS (SELECT 1 FROM raw_checked_authority_registers r WHERE r.register = 'hospitals' AND r.eik = bulstat) THEN 'болница'
+  WHEN name LIKE '%университет%' OR name LIKE '%УНИВЕРСИТЕТ%' OR name LIKE '%училище%' OR name LIKE '%УЧИЛИЩЕ%' OR name LIKE '%гимназия%' OR name LIKE '%ГИМНАЗИЯ%' OR name LIKE '%детска градина%' OR name LIKE '%ДЕТСКА ГРАДИНА%' OR name LIKE '%академия%' THEN 'образование'
+  WHEN name LIKE '%агенция%' OR name LIKE '%Агенция%' OR name LIKE '%АГЕНЦИЯ%' THEN 'агенция'
+  WHEN source_public_enterprise = 1 THEN 'държавна компания'
+  WHEN EXISTS (SELECT 1 FROM raw_checked_authority_registers r WHERE r.register = 'public-enterprises' AND r.eik = bulstat) THEN 'държавна компания'
+  ELSE 'друго'
+END AS type_group, type_group AS stored_type_group
+FROM authorities;
+
 -- Use the contract admission and the eligible authority from the same publication.
 CREATE VIEW IF NOT EXISTS raw_contract_buyer_candidates AS
 SELECT p.contract_id, c.tender_id, a.source, a.authority_id, a.buyer_appearance AS appearance
