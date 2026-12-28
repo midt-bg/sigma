@@ -74,8 +74,8 @@ flowchart LR
 | процес | тръгва | чете | пише |
 |---|---|---|---|
 | `sigma-refresh` (`RefreshWorkflow`) | на всеки 6 часа | дневните кофи на `storage.eop.bg` за последните дни; курсовете от `api.frankfurter.dev`; текущите процедури от `service.eop.bg` | временните `raw_*`; доменните таблици (`authorities`, `bidders`, `tenders`, `lots`, `contracts`, `amendments`, `parties`); обобщенията (`company_totals`, `authority_totals`, `flow_pairs`, `home_totals`, `sector_totals`, `facet_counts`) и `search_index`; `fx_rates`; `active_tenders`; служебните `refresh_lease`, `refresh_pending_window`, `refresh_verdict` |
-| `sigma-registry` (`RegistryWorkflow`) | на същия тик, 5 минути по-късно | партидите и дневните промени в Търговския регистър | `registry_*` и `public_owned_eik` |
-| декларации (`DeclarationContainer`) | дневен тик: в неделя винаги, в друг ден след неуспешен или твърде стар ход или при нови поискани партиди | регистъра на декларациите; корпуса и контролните точки в R2; снимка на живата база | лицата, връзките и разписката `rp_generation` — цяло ново поколение, разменено наведнъж |
+| `sigma-registry` (`RegistryWorkflow`) | на същия тик, 5 минути по-късно | партидите и дневните промени в Търговския регистър | `registry_*` без `registry_requested_*`; `public_owned_eik` |
+| декларации (`DeclarationContainer`) | дневен тик: в неделя винаги, в друг ден след неуспешен или твърде стар ход или при нови поискани партиди | регистъра на декларациите; корпуса и контролните точки в R2; снимка на живата база | лицата, връзките, поисканите партиди и имена (`registry_requested_companies`, `registry_requested_names`) и разписката `rp_generation` — цяло ново поколение, разменено наведнъж |
 | `sigma-rebuild` (`RebuildWorkflow`) | само ръчно | поръчките, Търговския регистър и декларациите от начало; живия слот само за четене | **празния** слот: всички таблици, обобщенията от `scripts/precompute.sql`, `data_version` |
 
 Подробности, които диаграмата не показва:
@@ -204,9 +204,9 @@ flowchart TD
     LIM -->|"в лимита"| GATE["едно изобразяване на ключ,<br/>другите чакат него"]
     GATE --> ROUTE["маршрут и loader"]
     ROUTE -->|"страници и .data"| DB[("D1")]
-    ROUTE -->|"CSV без филтър"| R2[("R2: CSV_CACHE")]
+    ROUTE -->|"договори, фирми, институции:<br/>CSV без филтър"| R2[("R2: CSV_CACHE")]
     R2 -->|"няма файл: изчисли и запиши"| DB
-    ROUTE -->|"CSV с филтър"| DB
+    ROUTE -->|"CSV с филтър<br/>и /plans.csv"| DB
     DB --> RES{"какъв е<br/>отговорът?"}
     R2 --> RES
     RES -->|"200 с s-maxage"| PUT["запис в кеша на края"] --> OUT
@@ -227,8 +227,9 @@ flowchart TD
 7. За един ключ в рамките на един isolate се изобразява веднъж; едновременните заявки чакат резултата.
 8. Loader-ът на маршрута чете D1. Само `/map` и `/trends` може да четат от реплика; всичко останало чете
    основната база.
-9. CSV износът без филтър се чете от R2 под ключ с версията на данните; ако файлът липсва, се изчислява от
-   D1 и се записва. Износът с филтър, както и без известна версия на данните, се смята при заявката.
+9. `/contracts.csv`, `/companies.csv` и `/authorities.csv` без филтър се четат от R2 под ключ с версията на
+   данните; ако файлът липсва, се изчислява от D1 и се записва. С филтър или без известна версия на данните се
+   смятат при заявката. `/plans.csv` винаги се чете направо от D1, без R2.
 10. Само отговор 200 с `s-maxage` и без `Set-Cookie` се записва в кеша на края, за най-много 6 часа. Страница
     без част от данните си се пази най-много 30 секунди.
 11. **Оттегляне.** Ако новият отговор е 404, 410, пренасочване или изрично отказва кеширане, старото копие
@@ -251,6 +252,7 @@ flowchart TD
 [cache-fence.ts](../apps/web/workers/cache-fence.ts), [render-gate.ts](../apps/web/workers/render-gate.ts),
 [rate-limit.ts](../apps/web/workers/rate-limit.ts) и четирите `*-rate-limit.ts` до него,
 [health.ts](../apps/web/workers/health.ts), [csv-export.ts](../apps/web/app/lib/csv-export.ts),
+[plans.csv.tsx](../apps/web/app/routes/plans.csv.tsx),
 [read-session.ts](../packages/db/src/read-session.ts), [apps/web/wrangler.jsonc](../apps/web/wrangler.jsonc).
 
 ## Рендиране и сигурност (резюме)
