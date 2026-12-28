@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { type Answer, limitOf, newAddress, useSite } from './site';
+import { type Answer, elements, limitOf, newAddress, useSite } from './site';
 
 const { get } = useSite();
 
@@ -9,15 +9,28 @@ describe('rate limits', () => {
   /** An address no request asked for: an answer from the edge cache does not count against the limit. */
   const uncached = (path: string) => `${path}?q=${(queries += 1)}`;
 
-  /** Requests one after the other, all inside one minute of the limiter: it counts by the clock's minute. */
-  async function inOneMinute(paths: () => string[]) {
-    for (;;) {
-      const address = newAddress();
-      const minute = Math.floor(Date.now() / 60_000);
+  type Step = [path: string, status: number, from?: 'another address'];
+
+  /**
+   * Sends the requests one after the other and compares each answer at once. The limiter counts by the clock's
+   * minute, so a new minute in the middle may let through a request that had to be refused. Only that is tried
+   * again, from new addresses and at most twice; any other status fails there and then.
+   */
+  async function inOneMinute(steps: () => Step[]): Promise<Answer[]> {
+    const minute = () => Math.floor(Date.now() / 60_000);
+    attempts: for (let attempt = 1; attempt <= 3; attempt++) {
+      const [address, another] = [newAddress(), newAddress()];
+      const began = minute();
       const answers: Answer[] = [];
-      for (const path of paths()) answers.push(await get(path, { address }));
-      if (Math.floor(Date.now() / 60_000) === minute) return answers;
+      for (const [path, status, from] of steps()) {
+        const answer = await get(path, { address: from ? another : address });
+        if (status === 429 && answer.status === 200 && minute() !== began) continue attempts;
+        expect(answer.status, `request ${answers.length + 1}, ${path}`).toBe(status);
+        answers.push(answer);
+      }
+      return answers;
     }
+    throw new Error('A new minute began during each of three attempts.');
   }
 
   // React Router serves each page's data at a second address. Both must draw on one budget (#186).
@@ -26,39 +39,31 @@ describe('rate limits', () => {
     ['/companies', 'AGG_RATE_LIMITER'],
   ])('%s and its .data twin share one limit for each address', async (path, limiter) => {
     const limit = limitOf(limiter);
-    const alternating = (count: number) =>
-      Array.from({ length: count }, (_, i) => uncached(i % 2 ? `${path}.data` : path));
-
-    const answers = await inOneMinute(() => alternating(limit + 2));
-    expect(answers.map((answer) => answer.status)).toEqual([
-      ...Array<number>(limit).fill(200),
-      429,
-      429,
+    const answers = await inOneMinute(() => [
+      ...Array.from({ length: limit }, (_, i): Step => [
+        uncached(i % 2 ? `${path}.data` : path),
+        200,
+      ]),
+      // Before the refusals, which then prove that it was still the same minute.
+      [uncached(path), 200, 'another address'],
+      [uncached(`${path}.data`), 200, 'another address'],
+      [uncached(path), 429],
+      [uncached(`${path}.data`), 429],
     ]);
-    for (const refused of answers.slice(limit)) {
+    for (const refused of answers.slice(-2)) {
       expect(refused.headers.get('Retry-After')).toBe('60');
       expect(refused.headers.get('Cache-Control')).toBe('no-store');
     }
-
-    const other = newAddress();
-    for (const twin of alternating(2))
-      expect((await get(twin, { address: other })).status).toBe(200);
   });
 
   it('/contracts.csv has a limit of its own, and its .data twin does not exist', async () => {
-    const limit = limitOf('CSV_RATE_LIMITER');
-    const answers = await inOneMinute(() => [
-      ...Array<string>(limit + 1).fill('/contracts.csv'),
-      '/contracts.csv.data',
-      '/contracts',
+    await inOneMinute(() => [
+      ...Array.from({ length: limitOf('CSV_RATE_LIMITER') }, (): Step => ['/contracts.csv', 200]),
+      ['/contracts.csv', 200, 'another address'],
+      ['/contracts', 200],
+      ['/contracts.csv.data', 404],
+      ['/contracts.csv', 429],
     ]);
-    expect(answers.map((answer) => answer.status)).toEqual([
-      ...Array<number>(limit).fill(200),
-      429,
-      404,
-      200,
-    ]);
-    expect((await get('/contracts.csv')).status).toBe(200);
   });
 });
 
@@ -85,18 +90,34 @@ describe('edge cache', () => {
 describe('Content-Security-Policy', () => {
   /** The inline scripts a browser would run. JSON-LD is data and needs no permission. */
   const inlineScripts = (html: string) =>
-    [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
-      .map(([, attributes, code]) => ({ attributes: attributes!, code: code! }))
-      .filter(({ attributes }) => !/\bsrc=|application\/ld\+json/.test(attributes));
-  const scriptSources = (headers: Answer['headers']) =>
-    /script-src ([^;]*)/.exec(headers.get('Content-Security-Policy') ?? '')![1]!.split(' ');
+    elements(html, 'script').filter(
+      ({ attributes }) =>
+        !attributes.has('src') && attributes.get('type') !== 'application/ld+json',
+    );
+
+  /** What the browser holds a <script> to: the most specific directive present, and the first of its name. */
+  function scriptSources(headers: Answer['headers']): string[] {
+    const policy = headers.get('Content-Security-Policy') ?? '';
+    // A comma would begin a second policy, and the browser applies them all.
+    expect(policy).not.toContain(',');
+    const directives = new Map<string, string[]>();
+    for (const directive of policy.split(';')) {
+      const [name = '', ...sources] = directive.trim().split(/\s+/);
+      const key = name.toLowerCase();
+      if (!directives.has(key)) directives.set(key, sources);
+    }
+    const applied = ['script-src-elem', 'script-src', 'default-src'].find((name) =>
+      directives.has(name),
+    );
+    return applied ? directives.get(applied)! : [];
+  }
 
   it('a page kept at the edge allows its own inline scripts by hash', async () => {
     const page = await get('/companies?sort=count');
     const scripts = inlineScripts(page.body);
     expect(scripts.length).toBeGreaterThan(0);
     const hashes = scripts.map(
-      ({ code }) => `'sha256-${createHash('sha256').update(code).digest('base64')}'`,
+      ({ content }) => `'sha256-${createHash('sha256').update(content).digest('base64')}'`,
     );
     expect(scriptSources(page.headers).sort()).toEqual(["'self'", ...new Set(hashes)].sort());
   });
@@ -109,10 +130,10 @@ describe('Content-Security-Policy', () => {
       expect(page.headers.get('Cache-Control')).toBe('no-store');
       const [self, source, ...rest] = scriptSources(page.headers);
       expect([self, rest]).toEqual(["'self'", []]);
-      const nonce = /^'nonce-(\w+)'$/.exec(source!)![1]!;
+      const nonce = /^'nonce-(\w+)'$/.exec(source ?? '')?.[1] ?? 'none in the policy';
       const scripts = inlineScripts(page.body);
       expect(scripts.length).toBeGreaterThan(0);
-      for (const { attributes } of scripts) expect(attributes).toContain(`nonce="${nonce}"`);
+      for (const { attributes } of scripts) expect(attributes.get('nonce')).toBe(nonce);
       nonces.add(nonce);
     }
     expect(nonces.size).toBe(2);
