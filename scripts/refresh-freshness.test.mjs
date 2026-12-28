@@ -42,6 +42,19 @@ test('a time that cannot be read is unreadable, never on time', () => {
     assert.equal(judge(report(value)).state, 'unreadable', JSON.stringify(value));
 });
 
+test('a day that is not in the calendar is unreadable, not the day it rolls over to', () => {
+  // Date.parse reads both as 1 March 10:00, two hours before this clock.
+  const now = Date.parse('2026-03-01T12:00:00.000Z');
+  for (const value of ['2026-02-29T10:00:00.000Z', '2026-02-29T10:00:00Z'])
+    assert.deepEqual(
+      refreshFreshness(report(value), { now, maxAgeHours: 10 }),
+      { state: 'unreadable', ageHours: null },
+      value,
+    );
+  const leap = { now: Date.parse('2028-02-29T12:00:00.000Z'), maxAgeHours: 10 };
+  assert.equal(refreshFreshness(report('2028-02-29T10:00:00.000Z'), leap).state, 'on-time');
+});
+
 test('a time ahead of the clock is accepted only within the skew', () => {
   const ahead = (ms) => judge(report(new Date(NOW + ms).toISOString()));
   assert.deepEqual(ahead(CLOCK_SKEW_MS), { state: 'on-time', ageHours: 0 });

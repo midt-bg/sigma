@@ -19,6 +19,14 @@ export const CLOCK_SKEW_MS = 5 * 60_000;
 /** What `verifiedAt` is written as (`toISOString`): anything looser would let Date.parse guess a time zone. */
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
+/** The time in ms, or NaN. Date.parse rolls a day that does not exist (29 February 2026) into the next month,
+ *  so the parsed time has to spell the same date and time back. */
+function parseUtc(value) {
+  const at = typeof value === 'string' && ISO_UTC.test(value) ? Date.parse(value) : Number.NaN;
+  if (Number.isNaN(at)) return Number.NaN;
+  return new Date(at).toISOString().slice(0, 19) === value.slice(0, 19) ? at : Number.NaN;
+}
+
 /**
  * Judges `runs.refresh.verifiedAt` of a `/health` report at `now` (ms).
  *
@@ -37,10 +45,7 @@ export function refreshFreshness(report, { now, maxAgeHours }) {
     return { state: 'unknown', ageHours: null };
   const { verifiedAt } = refresh;
   if (verifiedAt === null) return { state: 'missing', ageHours: null };
-  const at =
-    typeof verifiedAt === 'string' && ISO_UTC.test(verifiedAt)
-      ? Date.parse(verifiedAt)
-      : Number.NaN;
+  const at = parseUtc(verifiedAt);
   if (Number.isNaN(at) || at - now > CLOCK_SKEW_MS) return { state: 'unreadable', ageHours: null };
   const age = Math.max(0, now - at);
   return { state: age > maxAgeHours * HOUR_MS ? 'late' : 'on-time', ageHours: age / HOUR_MS };
