@@ -36,6 +36,9 @@ jobs:
 
   check:
     runs-on: ubuntu-latest
+    # Instead of GitHub's 360 minutes, so a hung download or test does not hold a runner for six hours. A
+    # generous ceiling, not a target, set without a measured run on GitHub; lower it only from real times.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
