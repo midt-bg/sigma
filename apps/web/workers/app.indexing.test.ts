@@ -5,7 +5,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 const { getContract, csvLoader } = vi.hoisted(() => ({
   getContract: vi.fn(async (_db: D1Database, id: string) => ({
     id,
-    bidder: { displayName: 'ТЕСТ', legalForm: id === 'c:sole-trader' ? 'ET' : 'EOOD' },
+    authority: { slug: '000000101', totalContracts: 1, totalEur: 1 },
+    bidder: {
+      slug: '000000201',
+      displayName: 'ТЕСТ',
+      legalForm: id === 'c:sole-trader' ? 'ET' : 'EOOD',
+      totalContracts: 1,
+      totalEur: 1,
+    },
   })),
   csvLoader: vi.fn(),
 }));
