@@ -60,7 +60,8 @@ DROP TABLE IF EXISTS joint_tender_leads;
 DROP TABLE IF EXISTS unp_prefix_authorities;
 DROP TABLE IF EXISTS joint_authority_members;
 DROP TABLE IF EXISTS joint_tender_sources;
-DELETE FROM authority_category_basis; -- first: a build cut before its categories may not pass for a finished one
+-- First: a build cut before its categories may not pass for a finished one.
+DELETE FROM authority_category_basis;
 DELETE FROM search_index;
 DELETE FROM flow_pairs;
 DELETE FROM company_totals;

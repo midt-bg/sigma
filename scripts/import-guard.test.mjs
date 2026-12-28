@@ -207,6 +207,7 @@ test('a slice derive is never probed at all', () => {
 // review) dropped that table out of the probe with both suites still green. A list that shares the
 // implementation's assumptions cannot test them.
 const CLEARED = [
+  'authority_category_basis',
   'search_index',
   'flow_pairs',
   'company_totals',
