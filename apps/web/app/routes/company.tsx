@@ -38,6 +38,7 @@ import { Pagination } from '../components/Pagination';
 import { CompanyRolesTables, RegistrySource } from '../components/RegistryRoles';
 import { ShareBar, Chip, OwnershipChip, Section, RegistryCta } from '../components/ui';
 import { publicCache } from '../lib/cache';
+import { contractCountNote, listedContractsText } from '../lib/contract-counts';
 import { declarantsChip } from '../lib/conflicts';
 import { FRAMEWORK_HINT, REPLACED_BADGE, UNVERIFIED_HINT } from '../lib/contractValue';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
@@ -458,7 +459,11 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                   .filter(Boolean)
                   .join(' '),
               },
-            c.contracts > 0 && { term: 'Брой договори', value: count(c.contracts) },
+            c.contracts > 0 && {
+              term: 'Брой договори',
+              value: count(c.contracts),
+              sub: contractCountNote(c),
+            },
             c.contracts > 0 && { term: 'Период', value: periodRange(c.periodFirst, c.periodLast) },
             c.contracts > 0 && { term: 'Възложители', value: count(c.authorities) },
             c.sector && {
@@ -742,8 +747,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
             hint={
               <span>
                 {Math.min(Math.max(c.recentContracts.length, c.topContracts.length), 7)} от{' '}
-                {count(c.contracts)} {plural(c.contracts, 'договор', 'договора')} — превключи между
-                най-новите и най-големите по стойност.
+                {listedContractsText(c)} — превключи между най-новите и най-големите по стойност.
               </span>
             }
           >

@@ -32,6 +32,8 @@ const authority: AuthorityDetail = {
   periodFirst: '2021-01-01',
   periodLast: '2025-06-30',
   suspect: 0,
+  missingValue: 0,
+  listedContracts: 20,
   frameworkAgreements: 0,
   frameworkCeilingEur: 0,
   topContractors: [],
@@ -497,6 +499,41 @@ describe('/authorities/:eik — the profile', () => {
     expect(closedSec.querySelectorAll('dl.totals > .cell')).toHaveLength(4);
     expect(closedSec.textContent).toContain('Текущи процедури');
     expect(closedSec.textContent).not.toContain('отворена');
+  });
+});
+
+describe('/authorities/:eik — the contract counts', () => {
+  const fact = (term: string) =>
+    [...container.querySelectorAll('.facts .row')]
+      .find((row) => row.querySelector('dt')?.textContent === term)
+      ?.querySelector('dd')?.textContent;
+  const hint = () => section('all')!.querySelector('.section-hint')?.textContent;
+
+  it('gives the length of the list, and names the summed contracts apart', async () => {
+    await mount({
+      ...baseData,
+      authority: {
+        ...authority,
+        contracts: 4,
+        missingValue: 2,
+        frameworkAgreements: 1,
+        frameworkCeilingEur: 90_000,
+        listedContracts: 7,
+      },
+    });
+    expect(hint()).toContain(
+      '7 записа, от тях 4 договора със стойност, 2020–\u20602025 — превключи',
+    );
+    expect(fact('Брой договори')).toBe(
+      '4със стойност; в списъка са 7 — още 2 без стойност и 1 рамково споразумение',
+    );
+    expect(fact('Рамкови споразумения')).toMatch(/^1 · таван 90\sхил\.\s€/);
+  });
+
+  it('gives one number when every contract in the list has a value', async () => {
+    await mount(baseData);
+    expect(hint()).toContain('20 договора, 2020–\u20602025 — превключи');
+    expect(fact('Брой договори')).toBe('20');
   });
 });
 

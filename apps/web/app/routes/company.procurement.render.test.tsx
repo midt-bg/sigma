@@ -60,6 +60,8 @@ const richCompany: CompanyDetail = {
   periodFirst: '2021-01-01',
   periodLast: '2025-04-03',
   suspect: 2,
+  missingValue: 0,
+  listedContracts: 8,
   frameworkAgreements: 0,
   frameworkCeilingEur: 0,
   topAuthorities: [
@@ -327,6 +329,7 @@ describe('/companies/:eik — procurement profile', () => {
         kind: 'company',
         isConsortium: false,
         contracts: 0,
+        listedContracts: 0,
         wonEur: 0,
         participants: [],
       },
@@ -378,7 +381,7 @@ describe('/companies/:eik — procurement profile', () => {
   it('keeps the fact, the row and its links when the company is only a party to agreements', async () => {
     await mount({
       ...baseData,
-      company: { ...ownCompany, contracts: 0, wonEur: 0 },
+      company: { ...ownCompany, contracts: 0, listedContracts: 0, wonEur: 0 },
       jointContracts: jointList([agreement]),
     });
     expect(jointFact()!.querySelector('dt')?.textContent).toBe('Страна по рамково споразумение');
@@ -496,6 +499,8 @@ describe('/companies/:eik — procurement profile', () => {
       periodFirst: null,
       periodLast: null,
       suspect: 0,
+      missingValue: 0,
+      listedContracts: 0,
       topAuthorities: [],
       moreAuthorities: 0,
       procedureMix: [],
@@ -544,6 +549,8 @@ describe('/companies/:eik — procurement profile', () => {
       euSharePct: 0,
       avgBids: null,
       suspect: 0,
+      missingValue: 0,
+      listedContracts: 1,
       frameworkAgreements: 1,
       frameworkCeilingEur: 1_000_000,
       topAuthorities: [],
@@ -572,6 +579,48 @@ describe('/companies/:eik — procurement profile', () => {
     expect(container.textContent).toContain('не са обединение');
     expect(container.textContent).toContain('Рамкови споразумения');
     expect(container.textContent).toMatch(/1 · таван 1\sмлн/);
+  });
+
+  const fact = (term: string) =>
+    [...container.querySelectorAll('.facts .row')]
+      .find((row) => row.querySelector('dt')?.textContent === term)
+      ?.querySelector('dd');
+
+  it('gives the length of the list it shows, and names the summed contracts apart', async () => {
+    // 4 contracts with a value, 2 without one and a framework agreement: 7 rows, never „7 от 4“.
+    const seven = Array.from({ length: 7 }, (_, i) => ({
+      ...richCompany.topContracts[0]!,
+      id: `test-${i}`,
+    }));
+    await mount({
+      ...baseData,
+      company: {
+        ...ownCompany,
+        contracts: 4,
+        missingValue: 2,
+        frameworkAgreements: 1,
+        frameworkCeilingEur: 90_000,
+        listedContracts: 7,
+        recentContracts: seven,
+        topContracts: seven,
+      },
+    });
+    expect(section('latest')!.querySelector('.section-hint')?.textContent).toBe(
+      '7 от 7 записа, от тях 4 договора със стойност — превключи между най-новите и най-големите по стойност.',
+    );
+    expect(fact('Брой договори')!.textContent).toBe(
+      '4със стойност; в списъка са 7 — още 2 без стойност и 1 рамково споразумение',
+    );
+    // The ceiling stays a fact of its own.
+    expect(fact('Рамкови споразумения')!.textContent).toMatch(/^1 · таван 90\sхил\.\s€/);
+  });
+
+  it('gives one number when every contract in the list has a value', async () => {
+    await mount({ ...baseData, company: ownCompany });
+    expect(section('latest')!.querySelector('.section-hint')?.textContent).toContain(
+      '1 от 8 договора — превключи',
+    );
+    expect(fact('Брой договори')!.textContent).toBe('8');
   });
 
   it('quotes a consortium membership note when the source has no structured member list', async () => {

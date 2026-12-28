@@ -630,6 +630,7 @@ describe('getCompany', () => {
     expect(d.avgBids).toBe(2.3); // 2.34 rounded to 1dp
     // the list's badge for the company: 4 value_low rows (summed) + 3 with no usable value
     expect(d.suspect).toBe(7);
+    expect(d.missingValue).toBe(3);
     // A framework agreement is disclosed apart, with its ceiling — not as an unconfirmed value.
     expect(d.frameworkAgreements).toBe(1);
     expect(d.frameworkCeilingEur).toBe(500_000);

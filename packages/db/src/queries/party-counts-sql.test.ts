@@ -3,7 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { d1FromSqlite } from '@sigma/test-support';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getPartyTotals } from './details';
+import { listContracts } from './contracts';
+import { getAuthority, getCompany, getPartyTotals } from './details';
+import { authoritySlug, companySlug } from './identity';
 
 // The numbers of a profile and of the links to it, over the real migrations and precompute. Every name is
 // invented. „ТЕСТ ГРУП“ has 4 contracts with a value, 2 without one and a framework agreement: 7 in its list.
@@ -89,5 +91,20 @@ describe('getPartyTotals', () => {
       { id: MIXED.authorityId, contracts: 4 },
       { id: ZERO_SUM.authorityId, contracts: 2 },
     ]);
+  });
+});
+
+describe('the size of the list of a profile', () => {
+  it('is the number of rows the list itself holds, beside the summed contracts', async () => {
+    const mixed = { contracts: 4, missingValue: 2, frameworkAgreements: 1, listedContracts: 7 };
+    expect(await getCompany(db, MIXED.bidderId)).toMatchObject({ ...mixed, wonEur: 8007 });
+    expect(await getAuthority(db, MIXED.authorityId)).toMatchObject({ ...mixed, spentEur: 8007 });
+    for (const filter of [
+      { bidder: companySlug(MIXED.bidderId) },
+      { authority: authoritySlug(MIXED.authorityId) },
+    ]) {
+      const list = await listContracts(db, { ...filter, sort: 'value-desc', pageSize: 50 });
+      expect(list.items).toHaveLength(7);
+    }
   });
 });

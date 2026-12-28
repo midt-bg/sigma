@@ -38,6 +38,7 @@ import { EuBenchmarkStat } from '../components/EuBenchmarkStat';
 import { TotalsStrip } from '../components/TotalsStrip';
 import { Abbr, ShareBar, Chip, Section, RegistryCta } from '../components/ui';
 import { cached } from '../lib/cache';
+import { contractCountNote, listedContractsText } from '../lib/contract-counts';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
 import { formatTenderDeadline, tenderStatusPillClass } from '../lib/plans-filters';
@@ -164,7 +165,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
           label="Ключови показатели"
           rows={[
             { term: 'Обща стойност', value: money(a.spentEur) },
-            { term: 'Брой договори', value: count(a.contracts) },
+            { term: 'Брой договори', value: count(a.contracts), sub: contractCountNote(a) },
             { term: 'Период', value: periodRange(a.periodFirst, a.periodLast) },
             { term: 'Изпълнители', value: count(a.suppliers) },
             conflicts.companies > 0 && {
@@ -410,8 +411,8 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
           title="Договори"
           hint={
             <span>
-              {count(a.contracts)} {plural(a.contracts, 'договор', 'договора')}, {range} — превключи
-              между най-новите и най-големите по стойност.
+              {listedContractsText(a)}, {range} — превключи между най-новите и най-големите по
+              стойност.
             </span>
           }
         >

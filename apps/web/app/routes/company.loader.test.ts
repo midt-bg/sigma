@@ -70,6 +70,8 @@ const company = {
   periodFirst: null,
   periodLast: null,
   suspect: 0,
+  missingValue: 0,
+  listedContracts: 0,
   topAuthorities: [],
   moreAuthorities: 0,
   procedureMix: [],

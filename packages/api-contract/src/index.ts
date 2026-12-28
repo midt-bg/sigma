@@ -138,6 +138,10 @@ export interface CompanyDetail {
   /** Own contracts whose value is probably wrong at the source (value_low, summed as published) or missing
    *  (not summed) — the contracts list's badge for this company. Framework agreements are never in it. */
   suspect: number;
+  /** Own contracts with no value at all (framework agreements aside): in the list, not in `contracts`. */
+  missingValue: number;
+  /** The size of the company's contracts list (/contracts?bidder=): every own row, summed or not. */
+  listedContracts: number;
   /** Framework agreements this contractor is a party to, and their combined ceiling — the most the
    *  buyers may order under them. Never in the sums above: the orders are separate contracts. */
   frameworkAgreements: number;
@@ -208,6 +212,10 @@ export interface AuthorityDetail {
   periodLast: string | null;
   /** As CompanyDetail.suspect: the contracts list's „вероятно грешна или липсваща стойност" count. */
   suspect: number;
+  /** As CompanyDetail.missingValue: in the list, not in `contracts`. */
+  missingValue: number;
+  /** The size of the authority's contracts list (/contracts?authority=): every row, summed or not. */
+  listedContracts: number;
   /** Framework agreements this authority concluded, and their combined ceiling. Never in the spend
    *  above: what the buyers ordered under them are separate contracts. */
   frameworkAgreements: number;
