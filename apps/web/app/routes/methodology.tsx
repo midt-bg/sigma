@@ -28,6 +28,8 @@ export async function loader({ context }: Route.LoaderArgs) {
     getMethodologyStats(db),
     getPartialStartYear(db),
   ]);
+  // Without the totals of a refresh the page is whole but for them, and is kept at the edge only briefly.
+  if (!stats.totals.refreshedAt || !stats.sectors) context.markDegraded?.('data');
   return { ...stats, partialStartYear };
 }
 
@@ -268,20 +270,28 @@ export default function Methodology({ loaderData }: Route.ComponentProps) {
                   <dt>Покрити сектори</dt>
                   <dd>
                     <strong>Всички сектори.</strong> Секторът се определя еднозначно от{' '}
-                    <Abbr>CPV</Abbr> кода (раздел = първите две цифри); налични са всичките{' '}
-                    {loaderData.sectors} раздела на CPV.
+                    <Abbr>CPV</Abbr> кода (раздел = първите две цифри)
+                    {loaderData.sectors
+                      ? `; налични са всичките ${loaderData.sectors} раздела на CPV.`
+                      : '. Броят на разделите липсва или се обновява в момента.'}
                   </dd>
                 </div>
                 <div className="row">
                   <dt>Брой записи</dt>
                   <dd>
-                    {count(t.contracts)} {plural(t.contracts, 'договор', 'договора')} и обособени
-                    позиции, {count(t.authorities)}{' '}
-                    {plural(t.authorities, 'институция', 'институции')}, {count(t.bidders)}{' '}
-                    {plural(t.bidders, 'компания', 'компании')}, общо{' '}
-                    <strong>{money(t.valueEur)}</strong>
-                    {t.asOf ? ` до ${date(t.asOf)}` : ''}.
-                    {t.refreshedAt ? ` Данните са обновени на ${date(t.refreshedAt)}.` : ''}
+                    {t.refreshedAt ? (
+                      <>
+                        {count(t.contracts)} {plural(t.contracts, 'договор', 'договора')} и
+                        обособени позиции, {count(t.authorities)}{' '}
+                        {plural(t.authorities, 'институция', 'институции')}, {count(t.bidders)}{' '}
+                        {plural(t.bidders, 'компания', 'компании')}, общо{' '}
+                        <strong>{money(t.valueEur)}</strong>
+                        {t.asOf ? ` до ${date(t.asOf)}` : ''}. Данните са обновени на{' '}
+                        {date(t.refreshedAt)}.
+                      </>
+                    ) : (
+                      'Обобщените числа липсват или се обновяват в момента.'
+                    )}
                   </dd>
                 </div>
                 <div className="row">

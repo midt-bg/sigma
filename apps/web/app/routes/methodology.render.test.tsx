@@ -135,4 +135,27 @@ describe('/methodology', () => {
     expect(t).not.toMatch(/Издание 2|последен договор|данни обновени|обновени на/);
     expect(t).toMatch(/2020\sг\. — 2026\sг\. \(2026\sг\. частично\)/);
   });
+
+  it('says that the totals are missing instead of writing zeros, and is not kept for long', async () => {
+    const missing = {
+      ...loaderData,
+      totals: { contracts: 0, valueEur: 0, authorities: 0, bidders: 0, suspect: 0, asOf: null },
+      sectors: 0,
+    };
+    const markDegraded = vi.fn();
+    for (const [stats, times] of [
+      [loaderData, 0],
+      [missing, 1],
+    ] as const) {
+      db.getMethodologyStats.mockResolvedValueOnce(stats);
+      await loader({ context: { cloudflare: { env: { DB: {} } }, markDegraded } } as never);
+      expect(markDegraded).toHaveBeenCalledTimes(times);
+    }
+    const t = text(missing as never);
+    expect(t).toContain('Обобщените числа липсват или се обновяват в момента.');
+    expect(t).toContain('Броят на разделите липсва или се обновява в момента.');
+    expect(t).not.toMatch(/ 0 (договора|институции|компании|раздела)/);
+    expect(text()).toMatch(/1.?200 договора/);
+    expect(text()).toContain('налични са всичките 45 раздела на CPV.');
+  });
 });
