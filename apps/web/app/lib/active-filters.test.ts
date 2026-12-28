@@ -51,7 +51,7 @@ describe('an applied filter the rail has no option for', () => {
   it('is named, ticked in the rail and taken off alone', () => {
     const state = contracts('q=мост&year=2025&year=1999&sector=45&sort=date-asc&cursor=x&page=3');
     expect(state.ignored).toEqual([]);
-    expect(state.applied).toMatchObject([{ key: 'year', value: '1999', label: '1999' }]);
+    expect(state.applied).toMatchObject([{ key: 'year', values: ['1999'], label: '1999' }]);
     expect(params(state.applied[0]!.removeHref)).toEqual([
       'q=мост',
       'sector=45',
@@ -66,7 +66,7 @@ describe('an applied filter the rail has no option for', () => {
 
   it('gets a category of its own among the sectors', () => {
     const state = contracts('sector=45,03');
-    expect(state.applied.map((f) => f.value)).toEqual(['03']);
+    expect(state.applied.flatMap((f) => f.values)).toEqual(['03']);
     expect(state.applied[0]!.label).toMatch(/[а-я]/);
     expect(state.groups[0]!.categories!.at(-1)).toMatchObject({
       label: 'Избрани извън списъка',
@@ -84,9 +84,28 @@ describe('an applied filter the rail has no option for', () => {
   it('has no name when it is unknown, and the raw value stays out of the text', () => {
     const state = kinds('kind=<b>');
     expect(state.applied).toEqual([
-      { key: 'kind', group: 'Вид субект', value: '<b>', label: null, removeHref: '' },
+      { key: 'kind', group: 'Вид субект', values: ['<b>'], label: null, removeHref: '' },
     ]);
     expect(state.groups[0]!.options!.at(-1)!.label).toBe('непозната стойност');
+  });
+
+  it('is one line and one ticked option for all the values without a name', () => {
+    const typed = Array.from({ length: 50 }, (_, i) => `k${i}`);
+    const state = kinds(`kind=${typed.join(',')}&sort=name`);
+    expect(state.applied).toHaveLength(1);
+    expect(state.applied[0]).toMatchObject({ label: null, values: typed });
+    expect(params(state.applied[0]!.removeHref)).toEqual(['sort=name']);
+    // None of them is said to be left out as well: together they are why the list is empty.
+    expect(state.ignored).toEqual([]);
+
+    const { options, selected } = state.groups[0]!;
+    expect(options).toHaveLength(2);
+    expect(options!.at(-1)!.label).toBe('50 непознати стойности');
+    // The form sends the option back as it is: the same filter, one value.
+    expect(selected).toEqual([options!.at(-1)!.value]);
+    expect(companyListFilters(new URLSearchParams({ kind: selected[0]! })).kinds).toEqual(
+      companyListFilters(new URLSearchParams({ kind: typed.join(',') })).kinds,
+    );
   });
 
   it('knows every kind of institution by name', () => {

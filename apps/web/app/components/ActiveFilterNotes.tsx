@@ -1,5 +1,5 @@
 import { Link } from 'react-router';
-import type { AppliedFilter, IgnoredFilter } from '../lib/active-filters';
+import { unnamed, type AppliedFilter, type IgnoredFilter } from '../lib/active-filters';
 
 // Above the results, beside the „Филтрирано по институция“ line. A value the site has no name for is never
 // repeated: it is whatever was typed into the address.
@@ -12,16 +12,17 @@ export function ActiveFilterNotes({
 }) {
   return (
     <>
-      {applied.map(({ key, group, value, label, removeHref }) => (
-        <p className="active-filters" key={`${key}-${value}`}>
+      {applied.map(({ key, group, values, label, removeHref }) => (
+        <p className="active-filters" key={`${key}-${label}`}>
           <span>
-            Избран филтър извън списъка — {group}: <strong>{label ?? 'непозната стойност'}</strong>
-            {label === null && ', за която няма записи'} ·{' '}
+            Избран филтър извън списъка — {group}:{' '}
+            <strong>{label ?? unnamed(values.length)}</strong>
+            {label === null && `, за ${values.length === 1 ? 'която' : 'които'} няма записи`} ·{' '}
             <Link to={removeHref}>
               премахни
               <span className="sr-only">
                 {' '}
-                „{label ?? 'непозната стойност'}“ от {group}
+                „{label ?? unnamed(values.length)}“ от {group}
               </span>
             </Link>
           </span>

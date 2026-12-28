@@ -11,9 +11,10 @@ import { rawMulti, withParams } from './filters';
 export interface AppliedFilter {
   key: string;
   group: string;
-  value: string;
-  /** Null for a value the site has no name for. The list applies it and it matches nothing. */
+  /** Null for what the site has no name for. The list applies it and it matches nothing. */
   label: string | null;
+  /** The values it stands for: one with a name, or all of those without. */
+  values: string[];
   removeHref: string;
 }
 
@@ -52,6 +53,10 @@ function nameOf(key: string, value: string): string | null {
   return NAMES[key]?.get(value) ?? null;
 }
 
+/** What to call `count` values the site has no name for. Never the values: they are whatever was typed. */
+export const unnamed = (count: number) =>
+  count === 1 ? 'непозната стойност' : `${count} непознати стойности`;
+
 const optionsOf = (group: FilterGroup): FilterOption[] =>
   group.categories ? group.categories.flatMap((c) => c.options) : (group.options ?? []);
 
@@ -78,28 +83,36 @@ export function activeFilters(
   };
 
   const shown = groups.map((group) => {
+    const { key, label, selected } = group;
     const listed = new Set(optionsOf(group).map((o) => o.value));
-    const named = group.selected.filter((v) => listed.has(v) || nameOf(group.key, v) !== null);
-    // Beside a value that is known, one that is not neither adds nor takes away a row.
-    const selected = named.length > 0 ? named : group.selected;
-    const asked = group.type === 'radio' ? sp.getAll(group.key) : rawMulti(sp, group.key);
-    leftOut(group.key, group.label, asked, selected);
-
-    const extra = selected.filter((v) => !listed.has(v));
-    for (const value of extra)
+    const asked = group.type === 'radio' ? sp.getAll(key) : rawMulti(sp, key);
+    const apply = (name: string | null, values: string[]) =>
       applied.push({
-        key: group.key,
-        group: group.label,
-        value,
-        label: nameOf(group.key, value),
+        key,
+        group: label,
+        label: name,
+        values,
         removeHref: hrefWith(
-          group.key,
-          selected.filter((v) => v !== value),
+          key,
+          selected.filter((v) => !values.includes(v)),
         ),
       });
+    // Values without a name are applied only when none has one (getMulti): together they match nothing. One line
+    // and one ticked option stand for all of them, however many the address holds.
+    if (selected.some((v) => !listed.has(v) && nameOf(key, v) === null)) {
+      apply(null, asked);
+      const value = asked.join(',');
+      return withOptions({ ...group, selected: [value] }, [
+        { value, label: unnamed(asked.length) },
+      ]);
+    }
+
+    leftOut(key, label, asked, selected);
+    const extra = selected.filter((v) => !listed.has(v));
+    for (const value of extra) apply(nameOf(key, value), [value]);
     return withOptions(
-      { ...group, selected },
-      extra.map((value) => ({ value, label: nameOf(group.key, value) ?? 'непозната стойност' })),
+      group,
+      extra.map((value) => ({ value, label: nameOf(key, value)! })),
     );
   });
 

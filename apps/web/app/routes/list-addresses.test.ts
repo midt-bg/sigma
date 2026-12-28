@@ -51,11 +51,15 @@ const lists: Record<string, { page: Loader; csv: Loader }> = {
   authorities: { page: authorities as Loader, csv: authoritiesCsv as Loader },
 };
 
-async function rowsOf(list: string, query: string): Promise<{ html: number; csv: number }> {
+async function rowsOf(
+  list: string,
+  query: string,
+  env = { DB, CSV_CACHE: bucket() },
+): Promise<{ html: number; csv: number }> {
   const args = (path: string) =>
     ({
       request: new Request(`https://example.test/${path}${query}`),
-      context: { cloudflare: { env: { DB, CSV_CACHE: bucket() } } },
+      context: { cloudflare: { env } },
     }) as never;
   const data = (await lists[list]!.page(args(list))) as {
     page?: { total: number };
@@ -83,7 +87,6 @@ const SAME: [list: string, query: string, rows: number][] = [
   ['companies', '?count=bogus', 5],
   ['companies', '?count=1&count=2-5', 3],
   ['companies', '?year=1999', 0],
-  ['companies', '?year=2024,unknown', 3],
   ['companies', '?year=abcd', 5],
   ['companies', '?sector=03', 0],
   ['companies', '?sector=45,99', 3],
@@ -116,6 +119,10 @@ const SAME: [list: string, query: string, rows: number][] = [
 ];
 
 const CHANGED: [list: string, query: string, before: number, rows: number, why: string][] = [
+  ['companies', '?year=unknown', 0, 1, 'the contract without a date was not found'],
+  ['companies', '?year=1999,unknown', 0, 1, 'the contract without a date was not found'],
+  ['authorities', '?year=unknown', 0, 1, 'the contract without a date was not found'],
+  ['authorities', '?year=2024,unknown', 3, 4, 'the contract without a date was not found'],
   ['companies', '?kind=company,bogus', 5, 4, 'two values were taken for both kinds'],
   ['companies', '?kind=company,framework_parties', 5, 4, 'two values were taken for both kinds'],
   ['companies', '?kind=bogus,other', 5, 0, 'two values were taken for both kinds'],
@@ -154,6 +161,22 @@ describe('an address of a list', () => {
     );
     expect(found.reduce((sum, { html }) => sum + html, 0)).toBe(rows);
   });
+});
+
+// Between two refreshes there is no date to store a file under. One stored then used to be served as the whole export
+// the next time the date was missing.
+it.each([
+  ['contracts', '?value=bogus', 9, 9],
+  ['companies', '?count=bogus', 0, 5],
+  ['authorities', '?eu=bogus', 0, 7],
+] as const)('the whole export of %s across a refresh', async (list, query, during, after) => {
+  const CSV_CACHE = bucket();
+  const before = { DB: d1FromSqlite(listDatabase({ refreshed: false })), CSV_CACHE };
+  const missing = listDatabase();
+  missing.exec('DELETE FROM home_totals');
+  expect((await rowsOf(list, '', before)).csv).toBe(during);
+  expect((await rowsOf(list, query, { DB: d1FromSqlite(missing), CSV_CACHE })).csv).toBe(after);
+  expect(await rowsOf(list, query, { DB, CSV_CACHE })).toEqual({ html: after, csv: after });
 });
 
 describe('the links that take a filter off', () => {

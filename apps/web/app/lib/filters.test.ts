@@ -77,12 +77,16 @@ describe('companyListFilters', () => {
 describe('getMulti', () => {
   it('caps repeated and CSV multi-value params', () => {
     const params = new URLSearchParams();
-    params.set('kind', Array.from({ length: 100 }, (_, i) => `k${i}`).join(','));
+    const flood = Array.from({ length: 100 }, (_, i) => `k${i}`).join(',');
+    params.set('signal', flood);
+    params.set('kind', flood);
 
-    const values = getMulti(params, 'kind');
+    const values = getMulti(params, 'signal');
 
     expect(values).toHaveLength(MAX_MULTI_VALUES);
     expect(values.length).toBeLessThanOrEqual(50);
+    // There are three kinds; more values than that would only take binds.
+    expect(getMulti(params, 'kind')).toHaveLength(3);
   });
 
   it('keeps outlier years and the unknown bucket, drops non-years and caps floods', () => {

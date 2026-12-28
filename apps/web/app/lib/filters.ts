@@ -10,7 +10,12 @@ import {
   categoryForDivision,
 } from '@sigma/config';
 import type { EntityKind } from '@sigma/api-contract';
-import { normalizeAuthoritySort, normalizeCompanySort, normalizeContractSort } from '@sigma/db';
+import {
+  normalizeAuthoritySort,
+  normalizeCompanySort,
+  normalizeContractSort,
+  normalizeEu,
+} from '@sigma/db';
 import type { CpvCategory } from '@sigma/config';
 import type { FilterCategory, FilterGroup, FilterOption } from '../components/FilterRail';
 import { CANONICAL_QUERY_PARAMS } from './query-params';
@@ -20,8 +25,8 @@ export const MAX_MULTI_VALUES = 50;
 
 // Each value is a bound parameter and D1 takes at most 100 per query. The lists' sector (≤ 45 known),
 // procedure (≤ 7 groups, 21 types) and these caps keep the widest list query under it. Sixteen years is
-// far more than the coverage window offers; there are seven authority types.
-const MAX_VALUES: Record<string, number> = { year: 16, type: 7 };
+// far more than the coverage window offers; there are three kinds of company and seven of authority.
+const MAX_VALUES: Record<string, number> = { year: 16, kind: 3, type: 7 };
 
 const KNOWN_SECTORS = new Set(CPV_SECTORS.map((s) => s.code));
 const KNOWN_PROCEDURES = new Set<string>(PROCEDURE_GROUPS.map((g) => g.key));
@@ -33,18 +38,18 @@ function allowedMulti(key: string, value: string): boolean {
   return true;
 }
 
-// The kinds a list can be narrowed to. A value outside them is kept, after the known ones: alone it matches
-// nothing, as it always did, and dropping it would turn an old address with no rows into the whole list. Known
-// first, so that a flood of unknown values never pushes a real one past the cap.
+// The kinds a list can be narrowed to. A value outside them matches nothing: beside a known one it changes nothing
+// and is left out, alone it is kept, or an old address with no rows would turn into the whole list.
 const KNOWN_KINDS: Record<string, ReadonlySet<string>> = {
   kind: new Set<EntityKind>(['company', 'consortium', 'framework_parties']),
   type: new Set(Object.keys(AUTHORITY_TYPES)),
 };
 
-function knownFirst(key: string, values: string[]): string[] {
-  const known = KNOWN_KINDS[key];
-  if (!known) return values;
-  return [...values.filter((v) => known.has(v)), ...values.filter((v) => !known.has(v))];
+function applicable(key: string, values: string[]): string[] {
+  const kinds = KNOWN_KINDS[key];
+  if (!kinds) return values.filter((v) => allowedMulti(key, v));
+  const known = values.filter((v) => kinds.has(v));
+  return known.length ? known : values;
 }
 
 /** Every value the address gives a multi-value param, once each, before any of them is checked. */
@@ -59,9 +64,7 @@ export function rawMulti(params: URLSearchParams, key: string): string[] {
 
 /** Parse a repeated/CSV multi-value param (`?year=2025&year=2024` or `?year=2025,2024`) to a string[]. */
 export function getMulti(params: URLSearchParams, key: string): string[] {
-  return knownFirst(key, rawMulti(params, key))
-    .filter((v) => allowedMulti(key, v))
-    .slice(0, MAX_VALUES[key] ?? MAX_MULTI_VALUES);
+  return applicable(key, rawMulti(params, key)).slice(0, MAX_VALUES[key] ?? MAX_MULTI_VALUES);
 }
 
 /**
@@ -99,11 +102,6 @@ function oneOf(value: string | null, choices: readonly Choice[]): string | null 
   return choices.some((choice) => choice.value === value) ? value : null;
 }
 
-function euFilter(sp: URLSearchParams): 'eu' | 'national' | null {
-  const value = sp.get('eu');
-  return value === 'eu' || value === 'national' ? value : null;
-}
-
 /**
  * The contracts list filter set read from the URL — the SINGLE source of truth shared by the HTML
  * list loader (/contracts) and the CSV export loader (/contracts.csv). They previously parsed the URL
@@ -120,7 +118,7 @@ export function contractListFilters(params: URLSearchParams) {
     sectors: getMulti(sp, 'sector'),
     procedureGroups: getMulti(sp, 'procedure'),
     valueBucket: oneOf(sp.get('value'), CONTRACT_VALUE_BUCKETS),
-    eu: euFilter(sp),
+    eu: normalizeEu(sp.get('eu')),
     authority: sp.get('authority'),
     bidder: sp.get('bidder'),
     q: sp.get('q'),
@@ -140,7 +138,7 @@ export function authorityListFilters(params: URLSearchParams) {
     types: getMulti(sp, 'type'),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
-    eu: euFilter(sp),
+    eu: normalizeEu(sp.get('eu')),
     q: sp.get('q'),
   };
 }
@@ -158,7 +156,7 @@ export function companyListFilters(params: URLSearchParams) {
     countBucket: oneOf(sp.get('count'), COMPANY_COUNT_BUCKETS),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
-    eu: euFilter(sp),
+    eu: normalizeEu(sp.get('eu')),
     q: sp.get('q'),
   };
 }
