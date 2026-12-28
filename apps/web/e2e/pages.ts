@@ -35,7 +35,7 @@ export const PAGES: SitePage[] = [
     axe: {
       375: [
         { rule: 'target-size', element: 'button.chip', names: ['дял на свързано лице'] },
-        { rule: 'target-size', element: 'a', names: ['/companies/999000120'] },
+        { rule: 'target-size', element: '.entity-list > li > a', names: ['/companies/999000120'] },
       ],
     },
   },
