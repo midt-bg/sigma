@@ -15,6 +15,7 @@ import { fetchEopDay, validateEopDate, type FetchImpl } from './eop-fetch';
 import { sourceLinks } from './source-link';
 import { validateEmitShape } from './emit-report-schema';
 import { bindReport, type BindResult, type QueryResult } from './report-schema';
+import { logAssistantError } from './log-safety';
 
 // Per-turn D1 rows-read budget — Denial-of-Wallet guard (issue #122). D1 bills on rows READ, not
 // returned, and `LIMIT` bounds only what is RETURNED — so a full scan of a large table costs the same
@@ -50,6 +51,8 @@ export interface ToolContext {
   // The actual latest user message text, set by the chat route. bindReport uses it as the
   // server-authoritative report question instead of the model's echo — see BindOptions (review #80).
   userQuestion?: string;
+  // Names the request in the turn's error log lines.
+  requestId?: string;
 }
 
 export interface AssistantTool {
@@ -113,9 +116,9 @@ const runSqlTool: AssistantTool = {
       ctx.results.push(qr);
       return forModel(qr);
     } catch (e) {
-      // Don't echo the raw D1 error to the model/report — it can leak schema/internal detail. Log it
-      // server-side and hand the model a generic, retry-able message (review #80).
-      console.error('[assistant] run_sql failed', e);
+      // Don't echo the raw D1 error to the model/report — it can leak schema/internal detail. Log what
+      // kind of failure it was and hand the model a generic, retry-able message (review #80).
+      logAssistantError({ step: 'run_sql', requestId: ctx.requestId }, e);
       return 'Грешка при изпълнение на заявката.';
     }
   },
@@ -142,7 +145,7 @@ const semanticSearchTool: AssistantTool = {
       // embed() throws on an AI-provider error or a vector-count mismatch; degrade to a friendly,
       // retry-able message instead of surfacing the raw error to the model (consistent with run_sql
       // and the route's retrieveSchemaContext fallback — review #80).
-      console.error('[assistant] semantic_search failed', e);
+      logAssistantError({ step: 'semantic_search', requestId: ctx.requestId }, e);
       return 'Семантичното търсене не е налично в момента.';
     }
   },
