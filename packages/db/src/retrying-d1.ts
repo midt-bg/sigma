@@ -32,7 +32,16 @@ export function d1OverloadedResponse(): Response {
   return new Response('D1 is overloaded', { status: 503, statusText: 'Service Unavailable' });
 }
 
-async function withRetry<T>(run: () => Promise<T>): Promise<T> {
+/** Told about each failed attempt that is about to be repeated; `attempt` counts from 1. */
+export type RetryLogger = (error: unknown, attempt: number) => void;
+
+const logRetry: RetryLogger = (error, attempt) =>
+  console.warn(
+    `[retryingD1] read failed (attempt ${attempt}/${BACKOFF_MS.length + 1}), retrying:`,
+    error instanceof Error ? error.message : error,
+  );
+
+async function withRetry<T>(run: () => Promise<T>, onRetry: RetryLogger): Promise<T> {
   for (const [i, backoff] of BACKOFF_MS.entries()) {
     try {
       return await run();
@@ -41,10 +50,7 @@ async function withRetry<T>(run: () => Promise<T>): Promise<T> {
       // D1 throws one, but re-throwing keeps that true if a future caller passes one through.
       if (error instanceof Response) throw error;
       if (isD1Overloaded(error)) throw d1OverloadedResponse();
-      console.warn(
-        `[retryingD1] read failed (attempt ${i + 1}/${BACKOFF_MS.length + 1}), retrying:`,
-        error instanceof Error ? error.message : error,
-      );
+      onRetry(error, i + 1);
       await delay(backoff);
     }
   }
@@ -60,28 +66,33 @@ async function withRetry<T>(run: () => Promise<T>): Promise<T> {
 /** A prepared SELECT whose result methods survive a transient fault. `bind()` keeps the wrapper, so it
  *  makes no difference whether a caller binds before reading. */
 class RetryingStatement implements D1PreparedStatement {
-  constructor(private readonly stmt: D1PreparedStatement) {}
+  constructor(
+    private readonly stmt: D1PreparedStatement,
+    private readonly onRetry: RetryLogger,
+  ) {}
 
   bind(...values: unknown[]): D1PreparedStatement {
-    return new RetryingStatement(this.stmt.bind(...values));
+    return new RetryingStatement(this.stmt.bind(...values), this.onRetry);
   }
 
   first<T = unknown>(colName: string): Promise<T | null>;
   first<T = Record<string, unknown>>(): Promise<T | null>;
   first<T>(colName?: string): Promise<T | null> {
-    return withRetry(() =>
-      colName === undefined
-        ? (this.stmt.first<T>() as Promise<T | null>)
-        : (this.stmt.first<T>(colName) as Promise<T | null>),
+    return withRetry(
+      () =>
+        colName === undefined
+          ? (this.stmt.first<T>() as Promise<T | null>)
+          : (this.stmt.first<T>(colName) as Promise<T | null>),
+      this.onRetry,
     );
   }
 
   run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
-    return withRetry(() => this.stmt.run<T>());
+    return withRetry(() => this.stmt.run<T>(), this.onRetry);
   }
 
   all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
-    return withRetry(() => this.stmt.all<T>());
+    return withRetry(() => this.stmt.all<T>(), this.onRetry);
   }
 
   // Nothing in web reads through .raw() today; it is here because the interface has it, and it retries
@@ -90,13 +101,16 @@ class RetryingStatement implements D1PreparedStatement {
   raw<T = unknown[]>(options: { columnNames: true }): Promise<[string[], ...T[]]>;
   raw<T = unknown[]>(options?: { columnNames?: false }): Promise<T[]>;
   raw<T>(options?: { columnNames?: boolean }) {
-    return withRetry(() => this.stmt.raw<T>(options as { columnNames: true })) as Promise<
-      [string[], ...T[]]
-    > &
-      Promise<T[]>;
+    return withRetry(
+      () => this.stmt.raw<T>(options as { columnNames: true }),
+      this.onRetry,
+    ) as Promise<[string[], ...T[]]> & Promise<T[]>;
   }
 }
 
-export function retryingStatement(stmt: D1PreparedStatement): D1PreparedStatement {
-  return new RetryingStatement(stmt);
+export function retryingStatement(
+  stmt: D1PreparedStatement,
+  onRetry: RetryLogger = logRetry,
+): D1PreparedStatement {
+  return new RetryingStatement(stmt, onRetry);
 }

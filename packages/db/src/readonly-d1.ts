@@ -1,5 +1,5 @@
 import { assertReadOnly, assertReadOnlyExec } from './readonly-sql';
-import { retryingStatement } from './retrying-d1';
+import { retryingStatement, type RetryLogger } from './retrying-d1';
 
 // A read-only view over a D1Database for the web runtime (issue #199). Cloudflare has no read-only D1
 // binding, so env.DB is read+write; this gates the two SQL entry points (.prepare, .exec) on the
@@ -12,14 +12,17 @@ import { retryingStatement } from './retrying-d1';
 // can forget to (retrying-d1.ts). That costs one small wrapper object per .prepare() — nothing beside a
 // D1 round trip, and the reason the statement is no longer handed back untouched.
 class ReadonlyD1 implements D1Database {
-  constructor(private readonly db: D1Database) {}
+  constructor(
+    private readonly db: D1Database,
+    private readonly onRetry?: RetryLogger,
+  ) {}
 
   prepare(query: string): D1PreparedStatement {
     assertReadOnly(query);
     // Every statement past the guard is a SELECT, which is what makes a blind retry provably safe here
     // — see retrying-d1.ts. A new route therefore cannot forget it the way loader-level retries were
     // forgotten on most pages.
-    return retryingStatement(this.db.prepare(query));
+    return retryingStatement(this.db.prepare(query), this.onRetry);
   }
 
   exec(query: string): Promise<D1ExecResult> {
@@ -47,15 +50,16 @@ class ReadonlyD1 implements D1Database {
  * `.batch()`/`.withSession()`/`.dump()` throw. Defense-in-depth least-privilege for #199 — the assistant
  * `run_sql` AST guard is no longer the only barrier between the model and a D1 write.
  */
-export function readonlyD1(db: D1Database): D1Database {
-  return new ReadonlyD1(db);
+export function readonlyD1(db: D1Database, onRetry?: RetryLogger): D1Database {
+  return new ReadonlyD1(db, onRetry);
 }
 
 /**
  * The web worker's single read-only D1 chokepoint (#199): wrap the write-capable `env.DB` so web reads
  * D1 only through here, never the raw binding. The ETL worker keeps the raw binding. Pure (no cache) to
- * keep @sigma/db stateless — wrapping is one cheap allocation.
+ * keep @sigma/db stateless — wrapping is one cheap allocation. `onRetry` replaces the default warning for
+ * a caller whose SQL must not reach the log.
  */
-export function getDb(env: { DB: D1Database }): D1Database {
-  return readonlyD1(env.DB);
+export function getDb(env: { DB: D1Database }, onRetry?: RetryLogger): D1Database {
+  return readonlyD1(env.DB, onRetry);
 }
