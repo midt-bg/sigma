@@ -95,8 +95,7 @@ export const COMPANY_COUNT_BUCKETS: readonly Choice[] = [
 ];
 
 /** The param's value when it is one of the choices. The first one counts; anything else is no filter. */
-function oneOf(sp: URLSearchParams, key: string, choices: readonly Choice[]): string | null {
-  const value = sp.get(key);
+function oneOf(value: string | null, choices: readonly Choice[]): string | null {
   return choices.some((choice) => choice.value === value) ? value : null;
 }
 
@@ -120,7 +119,7 @@ export function contractListFilters(params: URLSearchParams) {
     years: getMulti(sp, 'year'),
     sectors: getMulti(sp, 'sector'),
     procedureGroups: getMulti(sp, 'procedure'),
-    valueBucket: oneOf(sp, 'value', CONTRACT_VALUE_BUCKETS),
+    valueBucket: oneOf(sp.get('value'), CONTRACT_VALUE_BUCKETS),
     eu: euFilter(sp),
     authority: sp.get('authority'),
     bidder: sp.get('bidder'),
@@ -156,7 +155,7 @@ export function companyListFilters(params: URLSearchParams) {
   return {
     sort: normalizeCompanySort(sp.get('sort')),
     kinds: getMulti(sp, 'kind') as EntityKind[],
-    countBucket: oneOf(sp, 'count', COMPANY_COUNT_BUCKETS),
+    countBucket: oneOf(sp.get('count'), COMPANY_COUNT_BUCKETS),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
     eu: euFilter(sp),
