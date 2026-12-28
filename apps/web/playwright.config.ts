@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
 // The browser checks (#95) run against the production build served by the local workerd: the strict CSP, the
@@ -29,7 +30,12 @@ export default defineConfig({
     locale: 'bg-BG',
     // For wrangler's certificate. The `ignoreHTTPSErrors` option is not enough: with it Chromium still opens
     // every connection once in vain, and the server logs each as an error.
-    launchOptions: { executablePath, args: ['--ignore-certificate-errors'] },
+    launchOptions: {
+      executablePath,
+      args: ['--ignore-certificate-errors'],
+      // The same font on every Linux machine. Only the browser gets it, not the server.
+      env: { ...process.env, FONTCONFIG_FILE: resolve(import.meta.dirname, 'e2e/fonts.conf') },
+    },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

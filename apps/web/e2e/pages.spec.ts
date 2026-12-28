@@ -9,6 +9,29 @@ const AXE_WIDTHS = [1280, 375];
 // Colours halfway through a transition are not the colours a visitor reads.
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
 
+// The known defects in pages.ts are the ones these fonts show, so with another font the checks below would fail
+// for no visible reason, or miss one.
+test('the pages are drawn in the fonts of e2e/fonts.conf', async ({ page }) => {
+  await open(page, '/methodology');
+  const browser = await page.context().newCDPSession(page);
+  await browser.send('DOM.enable');
+  await browser.send('CSS.enable');
+  const { root } = await browser.send('DOM.getDocument');
+  for (const [selector, font] of [
+    ['main p:not([class])', 'Liberation Sans'],
+    ['main h1', 'Liberation Serif'],
+    ['main td .flag', 'Liberation Mono'],
+  ] as const) {
+    const { nodeId } = await browser.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    const { fonts } = await browser.send('CSS.getPlatformFontsForNode', { nodeId });
+    expect(
+      // The bold and the italic of a font are listed apart.
+      [...new Set(fonts.map(({ familyName }) => familyName))],
+      `font of ${selector}; on Linux install the Liberation fonts`,
+    ).toEqual([font]);
+  }
+});
+
 for (const { path, axe = {}, wide = {} } of PAGES) {
   test(`${path} has no serious accessibility defects`, async ({ page }) => {
     await open(page, path);
