@@ -26,19 +26,7 @@ export const PAGES: SitePage[] = [
   { path: '/companies' },
   { path: '/companies/999000113' },
   { path: '/search?q=доставка' },
-  {
-    path: '/conflicts?include=outside',
-    // WCAG 2.2, 2.5.8: the button that explains a label is 23.2 px high instead of 24, and on a phone another
-    // link or button is too close to it. The height comes from `.chip` in app/styles/components.css.
-    // The link to the company in a card is 23 px high in Liberation Sans, the font of these checks, and as close to
-    // its neighbours. In some other fonts, Noto Sans for one, it passes.
-    axe: {
-      375: [
-        { rule: 'target-size', element: 'button.chip', names: ['дял на свързано лице'] },
-        { rule: 'target-size', element: '.entity-list > li > a', names: ['/companies/999000120'] },
-      ],
-    },
-  },
+  { path: '/conflicts?include=outside' },
   { path: '/conflicts/methodology' },
   { path: '/conflicts/company/999000113' },
   {

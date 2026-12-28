@@ -518,7 +518,12 @@ td .chip {
 .entity-list li + li {
   margin-top: 10px;
 }
+.conflicts-people-table .entity-list > li > a {
+  display: inline-block;
+  min-height: 24px;
+}
 .chip-trigger {
+  min-height: 24px;
   cursor: pointer;
   text-align: left;
   white-space: normal;

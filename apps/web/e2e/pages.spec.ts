@@ -32,6 +32,36 @@ test('the pages are drawn in the fonts of e2e/fonts.conf', async ({ page }) => {
   }
 });
 
+// axe lets a smaller target pass when nothing is near it, so with other records these could fail again.
+for (const [path, target] of [
+  ['/conflicts?include=outside', '.conflicts-people-table :is(button.chip, .entity-list > li > a)'],
+] as const)
+  test(`${target} is at least 24 px and apart from the next one`, async ({ page }) => {
+    await open(page, path);
+    for (const width of [320, 375, 760, 1280])
+      await test.step(`${width} px`, async () => {
+        await page.setViewportSize({ width, height: 800 });
+        const boxes = await page.locator(target).evaluateAll((all) =>
+          all.map((element) => {
+            const { x, y, right, bottom } = element.getBoundingClientRect();
+            return { x, y, right, bottom };
+          }),
+        );
+        expect(boxes.length).toBeGreaterThan(1);
+        for (const [i, a] of boxes.entries()) {
+          // Layout rounds to 1/64 px.
+          expect(a.right - a.x, `width of number ${i + 1}`).toBeGreaterThan(23.98);
+          expect(a.bottom - a.y, `height of number ${i + 1}`).toBeGreaterThan(23.98);
+          for (const b of boxes.slice(i + 1))
+            expect(
+              Math.min(a.right, b.right) - Math.max(a.x, b.x) > 0.02 &&
+                Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y) > 0.02,
+              `number ${i + 1} overlaps another`,
+            ).toBe(false);
+        }
+      });
+  });
+
 for (const { path, axe = {}, wide = {} } of PAGES) {
   test(`${path} has no serious accessibility defects`, async ({ page }) => {
     await open(page, path);
