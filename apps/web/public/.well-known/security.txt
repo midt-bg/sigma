@@ -1,3 +1,7 @@
-Contact: mailto:contact@midt.government.bg
+# Vulnerabilities and security incidents only. Everything else: https://sigma.midt.bg/impressum
+Contact: mailto:cert@govcert.bg
+Contact: https://www.govcert.bg/contact-us/
 Expires: 2027-10-01T00:00:00.000Z
 Preferred-Languages: bg, en
+Canonical: https://sigma.midt.bg/.well-known/security.txt
+Policy: https://github.com/midt-bg/sigma/security/policy

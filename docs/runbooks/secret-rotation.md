@@ -49,3 +49,13 @@ openssl rand -hex 32 | pnpm --filter @sigma/web exec wrangler secret put LOG_IP_
 Последица: записите преди и след смяната не могат да се съпоставят по клиент. Нищо друго не зависи от
 ключа. Проверка: `wrangler secret list --name <web worker>` показва `LOG_IP_KEY`; новите редове в
 дневника на заявките носят `ipHash`, различен от този преди смяната.
+
+## Срокът на security.txt
+
+Не е секрет, но също изтича. `apps/web/public/.well-known/security.txt` носи `Expires` (RFC 9116), а
+изтекъл файл казва, че контактът е остарял. Тестът `apps/web/app/lib/security-txt.test.ts` предупреждава в
+последните 60 дни и пада в последните 14, докато публикуваният файл още важи.
+
+1. Проверете, че двата контакта на GOVCERT още са верни и че [SECURITY.md](../../SECURITY.md) казва същото.
+2. Сменете `Expires` с дата най-много година напред и пуснете промяната до production.
+3. Проверка: `curl -si https://sigma.midt.bg/.well-known/security.txt` връща 200, `text/plain` и новата дата.

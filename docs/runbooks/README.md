@@ -11,7 +11,7 @@ production, с неговия token.
 | [refresh-failure.md](refresh-failure.md) | обновяването на поръчките пада или сумите се разминават |
 | [registry-stale.md](registry-stale.md) | `registry_feed_stale` — регистърът не напредва |
 | [d1-overload.md](d1-overload.md) | сайтът връща 503, D1 е претоварена |
-| [secret-rotation.md](secret-rotation.md) | смяна на deploy token, солта за отпечатъците или ключа на дневника |
+| [secret-rotation.md](secret-rotation.md) | смяна на deploy token, солта за отпечатъците или ключа на дневника; подновяване на security.txt |
 | [related-persons-suppression.md](related-persons-suppression.md) | сваляне или корекция на връзка след сигнал |
 
 Как е устроен деплоят — [deploy.md](../deploy.md); обновяването и регистърът — [etl.md](../etl.md).
