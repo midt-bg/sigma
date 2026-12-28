@@ -56,7 +56,7 @@ test('a filter narrows the list and goes into the address', async ({ page }) => 
   await expect(page.locator('#results')).toContainText('Намерени 3 договора');
 });
 
-/** Opens the list of 2022 and returns the filters its search form repeats as hidden fields, as the server sent them. */
+/** Opens the list of 2022 and returns the HTML the server sent for it. */
 async function openFiltered(page: Page, address: string) {
   const html = await (await open(page, address)).text();
   await expect(
@@ -64,12 +64,17 @@ async function openFiltered(page: Page, address: string) {
   ).toBeChecked();
   await expect(titles(page)).toHaveText(CONTRACTS_2022);
   await expect(page.locator('#results')).toContainText('Намерени 3 договора');
-  return page.evaluate((source) => {
-    const sent = new DOMParser().parseFromString(source, 'text/html');
-    const fields = sent.querySelectorAll<HTMLInputElement>('.table-search input[type="hidden"]');
+  return html;
+}
+
+/** The filters the search form of the list repeats as hidden fields: in the page as it is now, or in `html`. */
+const hiddenFields = (page: Page, html?: string) =>
+  page.evaluate((source) => {
+    const root =
+      source === undefined ? document : new DOMParser().parseFromString(source, 'text/html');
+    const fields = root.querySelectorAll<HTMLInputElement>('.table-search input[type="hidden"]');
     return [...fields].map(({ name, value }) => `${name}=${value}`).join('&');
   }, html);
-}
 
 test.describe('the address of a filtered list', () => {
   // The Worker renders the page for the address with its parameters in alphabetical order (workers/cache-key.ts),
@@ -83,8 +88,11 @@ test.describe('the address of a filtered list', () => {
   });
 
   test('opens the same list with the filter ticked', async ({ page }) => {
-    // The cause of the known error: the order differs from the address.
-    expect(await openFiltered(page, `/contracts?${FILTERED}`)).toBe(FILTERED_SORTED);
+    const html = await openFiltered(page, `/contracts?${FILTERED}`);
+    // The cause of the known error: one order from the server, another from React. Without this difference the
+    // error has another cause, although its text is the same.
+    expect(await hiddenFields(page, html), 'fields from the server').toBe(FILTERED_SORTED);
+    await expect.poll(() => hiddenFields(page), 'fields from React').toBe(FILTERED);
   });
 });
 
@@ -93,7 +101,9 @@ test.describe('the address of a filtered list', () => {
 test('the address of a filtered list in alphabetical order opens it without an error', async ({
   page,
 }) => {
-  expect(await openFiltered(page, `/contracts?${FILTERED_SORTED}`)).toBe(FILTERED_SORTED);
+  const html = await openFiltered(page, `/contracts?${FILTERED_SORTED}`);
+  expect(await hiddenFields(page, html), 'fields from the server').toBe(FILTERED_SORTED);
+  await expect.poll(() => hiddenFields(page), 'fields from React').toBe(FILTERED_SORTED);
 });
 
 test('the CSV holds the contracts of the filtered list', async ({ page }) => {
