@@ -226,7 +226,9 @@ const PROSE_NUMBER_PATTERNS: RegExp[] = [
   /(?:€|eur)\s*\d[\d.,\s]{0,40}/giu, // €1234, EUR 1 234 (currency-first)
   /\d[\d.,\s]{0,40}(?:€|лв\.?|eur|евро|лева)/giu, // 1 234 лв, 1234 евро
   /\d[\d.,\s]{0,40}(?:млн|млрд|хил)\.?/giu, // 12 млрд, 1,2 млн
-  /\d{1,3}(?:[.,\s'’٫٬]\d{3})+/gu, // grouped: 1 234, 1,234,567, 12'000'000, 2٬500٬000 (Arabic sep)
+  // Grouped: 1 234, 1,234,567, 12'000'000, 2٬500٬000 (Arabic sep). Every group has exactly three digits, so
+  // the year of a date („01.2026", „01.02.2026 г.") is not one (issue #137).
+  /\d{1,3}(?:[.,\s'’٫٬]\d{3})+(?!\d)/gu,
   /\d(?:[.,]\d+)?[eE][+-]?\d+/gu, // scientific notation: 1.2e10, 12E9
   /\d{5,}/gu, // 10000+ (years are ≤4 digits)
   // Spelled-out magnitudes / percentages / ratios bypassed the digit-only patterns above — a model could
@@ -235,7 +237,9 @@ const PROSE_NUMBER_PATTERNS: RegExp[] = [
   // NB: no `\b` adjacent to Cyrillic — JS `\b` is ASCII-`\w`-only, so `\bмилиард` never matches after a
   // space. Match the distinctive stem (covers all inflections: милиард/милиарда/милиарди, …).
   /милиард|милион|хиляд/giu, // spelled magnitudes (incl. word-only "два милиарда", "триста хиляди")
-  /%|процент|(?<!\p{L})на\s+сто/giu, // percentages (%, процент-stem, or the phrase "на сто")
+  // Percentages: %, процент-stem, or the phrase "на сто" as whole words, which „на стойност" and „на
+  // стоките" are not (issue #137).
+  /%|процент|(?<!\p{L})на\s+сто(?!\p{L})/giu,
   /\d[\d.,]*\s*пъти/giu, // numeric ratios (3,5 пъти)
   // Non-€/лв currency units the suffix pattern above omits — a sub-5-digit dollar amount ("5000 долара",
   // "9999 USD", "$1 000") otherwise slips every digit pattern (review #80, follow-up).
