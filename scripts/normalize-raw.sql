@@ -57,6 +57,7 @@ INSERT INTO raw_checked_authority_registers (register, eik) SELECT register, eik
 -- scripts/import.mjs reads the list from here to decide whether refusing is warranted; keep new
 -- DELETEs inside the block so the guard picks them up on its own.
 DROP TABLE IF EXISTS joint_tender_leads;
+DROP TABLE IF EXISTS refresh_joint_tender_leads; -- of a refresh cut before its end; its foreign key holds authorities
 DROP TABLE IF EXISTS unp_prefix_authorities;
 DROP TABLE IF EXISTS joint_authority_members;
 DROP TABLE IF EXISTS joint_tender_sources;

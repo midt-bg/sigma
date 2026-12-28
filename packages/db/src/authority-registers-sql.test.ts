@@ -363,6 +363,15 @@ describe('a refresh cut between its batches', () => {
     },
   );
 
+  it.each(names)('before %s does not stop the next full build', (until) => {
+    const joint = [`${CENTRE};${DISPENSARY}`, 'Център Тест ООД;Диспансер Тест ЕООД', PUBLIC_BODY];
+    const db = database(version(), [...AUTHORITIES, joint]);
+    run(db, { until });
+    staged(db, version().schema, [...AUTHORITIES, joint]);
+    derive(db, 'normalize-raw');
+    expect(categories(db)).toEqual(old);
+  });
+
   it.each([
     ['emptied', 'DELETE FROM authority_register_eik; DELETE FROM authority_registers;'],
     ['replaced', version(HELD, '2026-03-01').seed],
