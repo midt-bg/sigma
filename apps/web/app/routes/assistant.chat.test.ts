@@ -20,6 +20,7 @@ vi.mock('@ai-sdk/openai', async (importActual) => {
 });
 
 import * as route from './assistant.chat';
+import { EMBED_DIM } from '../lib/assistant/rag';
 import { memoryBucket } from '../lib/assistant/fixtures/memory-bucket';
 
 type DoStream = NonNullable<ConstructorParameters<typeof MockLanguageModelV3>[0]>['doStream'];
@@ -435,11 +436,14 @@ describe('a stream that breaks off keeps the conversation from whoever reads it'
 });
 
 describe('a failing AI or Vectorize binding (issue #316)', () => {
-  const vectors = { run: async () => ({ data: [[0.1]] }) };
+  const answer = (data: unknown) => ({ run: async () => ({ data }) });
+  const vectors = answer([Array.from({ length: EMBED_DIM }, () => 0.1)]);
   const broken = { ...vectorize, query: vi.fn().mockRejectedValue(new Error(`bad: ${LATEST}`)) };
 
   it.each([
     ['answers in text', { run: async () => LATEST }, vectorize, 'embedding_unexpected_response'],
+    ['answers with no vector', answer([null]), vectorize, 'embedding_unexpected_response'],
+    ['answers with a short vector', answer([[0.1]]), vectorize, 'embedding_unexpected_response'],
     [
       'answers with nothing',
       { run: async () => ({ data: [] }) },

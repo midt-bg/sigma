@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { embeddingRunnerFor } from './bindings';
 import { describeError } from './log-safety';
-import { EMBED_MODEL } from './rag';
+import { EMBED_DIM, EMBED_MODEL } from './rag';
+
+const vector = (first: unknown = 0.1, length = EMBED_DIM) => [
+  first,
+  ...Array.from({ length: length - 1 }, () => 0.2),
+];
 
 function fakeBinding(out: unknown) {
   const run = vi.fn(async () => out);
@@ -10,9 +15,10 @@ function fakeBinding(out: unknown) {
 
 describe('embeddingRunnerFor (issue #316)', () => {
   it('passes the model and the texts to the binding and returns its vectors', async () => {
-    const { ai, run } = fakeBinding({ data: [[0.1], [0.2]], shape: [2, 1] });
+    const data = [vector(), vector(-0.3)];
+    const { ai, run } = fakeBinding({ data, shape: [2, EMBED_DIM] });
     const out = await embeddingRunnerFor(ai).run(EMBED_MODEL, { text: ['а', 'б'] });
-    expect(out).toEqual({ data: [[0.1], [0.2]] });
+    expect(out).toEqual({ data });
     expect(run).toHaveBeenCalledWith(EMBED_MODEL, { text: ['а', 'б'] });
   });
 
@@ -27,6 +33,17 @@ describe('embeddingRunnerFor (issue #316)', () => {
       {},
       { response: [echo] },
       { data: echo },
+      { data: [null] },
+      { data: [echo] },
+      { data: [{ 0: 0.1 }] },
+      { data: [[]] },
+      { data: [vector(0.1, EMBED_DIM - 1)] },
+      { data: [vector(0.1, EMBED_DIM + 1)] },
+      { data: [vector(null)] },
+      { data: [vector('0.1')] },
+      { data: [vector(NaN)] },
+      { data: [vector(Infinity)] },
+      { data: [vector(), null] }, // one bad vector among good ones
     ]) {
       const { ai } = fakeBinding(answer);
       const error: unknown = await embeddingRunnerFor(ai)
