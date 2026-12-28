@@ -77,6 +77,48 @@ describe('parties whose contracts have no value', () => {
     expect((await get('/authorities/999000999')).status).toBe(404);
   });
 
+  it('do not claim 0 € for a ceiling nobody published, nor a share of nothing', async () => {
+    const ceiling = (value: string) =>
+      run(`UPDATE contracts SET bids_received = 1 WHERE tender_id = 't-unpriced';
+        UPDATE contracts SET signing_value_eur = ${value} WHERE id = 'c:unpriced-3'`);
+    await ceiling('NULL');
+    for (const path of [`/authorities/${AUTHORITY}`, `/companies/${COMPANY}`]) {
+      const page = textOf((await get(`${OTHER_HOST}${path}`)).body);
+      expect(page, path).toContain('1 · таванът не е известен');
+      expect(page, path).not.toMatch(/таван 0 €|0 € от 0 €|\(0%\)/);
+    }
+    await ceiling('70000');
+  });
+
+  it('show no part above its whole while their totals are older than their contracts', async () => {
+    // A pair whose totals still count 4 contracts, 5000 €: one record without a value is left in its list.
+    const [authority, company] = ['999000402', '999000411'];
+    await run(`INSERT INTO authorities (id, name, bulstat) VALUES ('auth:${authority}', 'Община Стара', '${authority}');
+      INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+        ('eik:${company}', 'ТЕСТ СТАРА ООД', '${company}', '${company}', 1, 'company');
+      INSERT INTO tenders (id, source_id, title, authority_id, procedure_type) VALUES
+        ('t-older', 'TEST-2024-0402', 'Тестова поръчка', 'auth:${authority}', 'Открита процедура');
+      INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, amount_eur, value_flag) VALUES
+        ('c:older-1', 't-older', 'eik:${company}', 1, 'EUR', '2024-03-01', NULL, 'value_suspect');
+      INSERT INTO authority_totals (authority_id, name, spent_eur, contracts, suppliers, avg_eur)
+        VALUES ('auth:${authority}', 'Община Стара', 5000, 4, 1, 1250);
+      INSERT INTO company_totals (bidder_id, name, kind, eik, eik_valid, won_eur, contracts, authorities)
+        VALUES ('eik:${company}', 'ТЕСТ СТАРА ООД', 'company', '${company}', 1, 5000, 4, 1)`);
+    for (const path of [`/authorities/${authority}`, `/companies/${company}`]) {
+      const page = await get(path);
+      expect(page.status, path).toBe(200);
+      const text = textOf(page.body);
+      expect(text, path).toContain(
+        'със стойност по обобщение, което се обновява; сега в списъка е 1',
+      );
+      expect(text, path).toContain(
+        '1 запис (по обобщение, което се обновява: 4 договора със стойност)',
+      );
+      expect(text, path).not.toMatch(/от тях \d/);
+      expect(links(page.body).map(({ href }) => href)).toContain('/contracts/older-1');
+    }
+  });
+
   // Last in the file: the rollups are empty after it.
   it('and all others keep their numbers while the rollups are empty', async () => {
     const contract = `/contracts/${SAMPLE.id}`;
