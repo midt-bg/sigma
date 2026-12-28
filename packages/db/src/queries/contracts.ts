@@ -709,6 +709,8 @@ export async function getContractFacets(db: D1Database): Promise<ContractFacets>
 
 // ── CSV export — streamed (never buffered): keyset-walks the filtered set in 1k-row chunks ─────────
 
+// The unfiltered file is stored: a change of the columns or of how a cell is written needs a new number in
+// FORMATS (apps/web/app/lib/csv-export.ts), or the old file is served until the next refresh.
 const CSV_COLUMNS = [
   'id',
   'unp',
