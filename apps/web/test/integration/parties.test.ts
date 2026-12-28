@@ -64,15 +64,16 @@ describe('parties whose contracts have no value', () => {
       expect(hrefs, profile).toContain(list);
       for (const n of [1, 2, 3]) expect(hrefs, profile).toContain(`/contracts/unpriced-${n}`);
     }
-    // The profile of the authority leads to no page that is not there.
-    const authority = (await get(`/authorities/${AUTHORITY}`)).body;
-    const paths = new Set(
-      links(/<main[^]*<\/main>/.exec(authority)![0])
-        .map(({ href }) => href?.split('#')[0])
-        .filter((href) => href?.startsWith('/')),
-    );
-    expect(paths.size).toBeGreaterThan(4);
-    for (const path of paths) expect((await get(path!)).status, path).toBe(200);
+    // Neither profile leads to a page that is not there.
+    for (const profile of [`/authorities/${AUTHORITY}`, `/companies/${COMPANY}`]) {
+      const paths = new Set(
+        links(/<main[^]*<\/main>/.exec((await get(profile)).body)![0])
+          .map(({ href }) => href?.split('#')[0])
+          .filter((href) => href?.startsWith('/')),
+      );
+      expect(paths.size, profile).toBeGreaterThan(4);
+      for (const path of paths) expect((await get(path!)).status, `${profile} ${path}`).toBe(200);
+    }
     expect((await get('/authorities/999000999')).status).toBe(404);
   });
 

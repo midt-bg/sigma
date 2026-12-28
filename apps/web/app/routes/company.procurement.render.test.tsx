@@ -294,6 +294,7 @@ describe('/companies/:eik — procurement profile', () => {
     expect(section('from')?.textContent).toContain('още 2 институции');
     expect(section('people')?.textContent).toContain('Иван Петров Тестов');
     expect(section('network')?.textContent).toContain('още 2 са извън схемата');
+    expect(section('network')!.querySelector('a[href^="/network?center=c:"]')).not.toBeNull();
     expect(section('latest')?.querySelectorAll('tbody tr')).toHaveLength(2);
   });
 
@@ -527,6 +528,8 @@ describe('/companies/:eik — procurement profile', () => {
     expect(section('trend')).toBeNull();
     expect(section('people')).toBeNull();
     expect(section('network')?.textContent).toContain('Не намираме връзки');
+    // The network is of contracts with a value: this link would open a 404.
+    expect(section('network')!.querySelector('a[href^="/network"]')).toBeNull();
     expect(section('latest')).toBeNull();
     expect(container.querySelector('.facts')?.textContent).not.toContain('Брой договори');
   });

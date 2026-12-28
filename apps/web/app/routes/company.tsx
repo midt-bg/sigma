@@ -711,7 +711,10 @@ export default function Company({ loaderData }: Route.ComponentProps) {
               възлагане на подизпълнител, деклариран интерес на едно и също длъжностно лице, или
               роля по Търговския регистър — управители, съдружници, членове на органите — и другите
               дружества, в които те имат роля. Показани са и институциите, от които идват парите.{' '}
-              <Link to={`/network?center=c:${c.slug}`}>Виж паричната мрежа →</Link>
+              {/* The flows are of contracts with a value: without one the network has no such centre (404). */}
+              {c.contracts > 0 && (
+                <Link to={`/network?center=c:${c.slug}`}>Виж паричната мрежа →</Link>
+              )}
             </span>
           }
         >
