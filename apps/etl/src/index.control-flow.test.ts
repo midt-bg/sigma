@@ -45,6 +45,7 @@ const { ingest, eop, eopCatalog, integrity } = vi.hoisted(() => ({
     refreshDerivedContractCount: vi.fn(async () => 42),
     pendingTouchedRows: vi.fn(async () => ({ contracts: 0, bidders: 0, authorities: 0, total: 0 })),
     refreshSliceStatementGroups: vi.fn(() => [
+      { name: 'authority-registers', statements: ['r'] },
       { name: 'resolve-annexes', statements: ['a'] },
       { name: 'g1', statements: ['b'] },
     ]),
@@ -168,10 +169,13 @@ describe('RefreshWorkflow.run — control flow', () => {
     expect(result).toMatchObject({ from: '2026-05-29', days: 1, staged: 28, derived: 42 });
     expect(ingest.createTransientStaging).toHaveBeenCalledWith(DB, 'WORK_STAGING_SCHEMA_SQL');
     expect(ingest.loadFxRates).toHaveBeenCalledOnce(); // FX loaded before derive (#158)
-    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(2);
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(3);
     expect(ingest.refreshDerivedContractCount).toHaveBeenCalledOnce();
     expect(integrity.runServedIntegrityGate).toHaveBeenCalledOnce();
     expect(names).toContain('load-fx');
+    expect(names.indexOf('derive-slice:authority-registers')).toBeLessThan(
+      names.indexOf('ingest-storage-eop-bucket:2026-06-07'),
+    );
     expect(names.indexOf('derive-slice:resolve-annexes')).toBeLessThan(names.indexOf('load-fx'));
     expect(names.indexOf('load-fx')).toBeLessThan(names.indexOf('derive-slice:g1'));
     expect(names).toContain('integrity-gate');
@@ -265,7 +269,7 @@ describe('RefreshWorkflow.run — control flow', () => {
 
     expect(result).toMatchObject({ days: 1, staged: 0, derived: 0, pendingTouched: 0 });
     expect(ingest.loadFxRates).not.toHaveBeenCalled(); // no FX/derive on empty ingest
-    expect(ingest.runRefreshSliceStatementGroup).not.toHaveBeenCalled();
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledOnce(); // the registers only
     expect(warn.mock.calls.some((c) => String(c[0]).includes('etl_zero_ingest'))).toBe(true);
     expect(names).toContain('pending-touched'); // the short-circuit asks first
     expect(names).toContain('drop-transient-staging'); // finally still runs
@@ -290,7 +294,7 @@ describe('RefreshWorkflow.run — control flow', () => {
 
     expect(result).toMatchObject({ days: 1, staged: 0, derived: 42, pendingTouched: 6 });
     expect(ingest.loadFxRates).toHaveBeenCalledTimes(1);
-    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(2); // g1 ran
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(3); // g1 ran
     expect(integrity.runServedIntegrityGate).toHaveBeenCalledTimes(1);
     const warned = warn.mock.calls.map((c) => String(c[0]));
     expect(warned.some((l) => l.includes('etl_zero_ingest_pending_touched'))).toBe(true);
@@ -388,11 +392,11 @@ describe('RefreshWorkflow.run — control flow', () => {
   it('ends the run on a lease lost before the check, instead of calling it unverified', async () => {
     eop.computeWorkerCatchupPlan.mockResolvedValue(PLAN);
     eop.ingestBucketDay.mockResolvedValue(dayResult({ baseContracts: 1 }));
-    // drop-stale, record-window, create, ingest, resolve-annexes, load-fx, derive g1 and count renew. The gate's
+    // drop-stale, record-window, create, registers, ingest, resolve-annexes, load-fx, derive g1 and count renew. The gate's
     // fence and the finally's check find the new holder.
     const ours = { acquired: true, holder: 'wf-60', expiresAt: '2026-06-07T00:30:00.000Z' };
     const theirs = { acquired: false, holder: 'wf-61', expiresAt: '2026-06-07T00:45:00.000Z' };
-    for (let i = 0; i < 8; i++) ingest.renewRefreshLease.mockResolvedValueOnce(ours);
+    for (let i = 0; i < 9; i++) ingest.renewRefreshLease.mockResolvedValueOnce(ours);
     ingest.renewRefreshLease.mockResolvedValueOnce(theirs).mockResolvedValueOnce(theirs);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -451,7 +455,7 @@ describe('RefreshWorkflow.run — code that changes mid-run', () => {
       ),
     ).rejects.toThrow(/refresh code changed before derive-slice:g1: "old0000" → "new0000"/);
 
-    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledOnce(); // resolve-annexes only
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(2); // the registers and resolve-annexes
     expect(ingest.recordPendingWindow).toHaveBeenCalledOnce();
     expect(ingest.settlePendingWindows).not.toHaveBeenCalled();
     expect(names.at(-1)).toBe('release-refresh-lease');
@@ -527,9 +531,9 @@ describe('RefreshWorkflow.run — one step per bucket day', () => {
     ]);
     expect(names.indexOf('create-transient-staging')).toBeLessThan(names.indexOf(ingestSteps[0]!));
     expect(names.indexOf(ingestSteps[2]!)).toBeLessThan(names.indexOf('pending-touched'));
-    // drop-stale, record-window, create, 3 days, resolve-annexes, load-fx, g1, count, gate, settle
+    // drop-stale, record-window, create, registers, 3 days, resolve-annexes, load-fx, g1, count, gate, settle
     // + the finally's check: each day is fenced like every other write.
-    expect(ingest.renewRefreshLease).toHaveBeenCalledTimes(13);
+    expect(ingest.renewRefreshLease).toHaveBeenCalledTimes(14);
     expect(result).toMatchObject({ days: 3, staged: 5 });
   });
 
@@ -567,6 +571,7 @@ describe('RefreshWorkflow.run — pacing the heavy derive batches', () => {
       'cleanup',
     ];
     ingest.refreshSliceStatementGroups.mockReturnValueOnce([
+      { name: 'authority-registers', statements: ['r'] },
       { name: 'resolve-annexes', statements: ['a'] },
       ...tail.map((name) => ({ name, statements: ['b'] })),
     ]);
@@ -585,6 +590,7 @@ describe('RefreshWorkflow.run — pacing the heavy derive batches', () => {
 
     const derive = timeline.filter((n) => n.startsWith('derive-slice:') || n.startsWith('[sleep]'));
     expect(derive).toEqual([
+      'derive-slice:authority-registers',
       'derive-slice:resolve-annexes',
       'derive-slice:authority-totals',
       '[sleep] pace:flow-pairs',
@@ -605,7 +611,7 @@ describe('RefreshWorkflow.run — pacing the heavy derive batches', () => {
       'derive-slice:count',
     ]);
     expect(step.sleep.mock.calls.every(([, ms]) => ms === 5_000)).toBe(true);
-    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(tail.length + 1);
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(tail.length + 2);
   });
 });
 
@@ -689,9 +695,9 @@ describe('RefreshWorkflow.run — lease fence', () => {
 
     await wf.run({ payload: {}, instanceId: 'wf-50' } as never, fakeStep(names) as never);
 
-    // drop-stale, record-window, create, ingest, resolve-annexes, load-fx, derive g1, count, gate, clear-window = 10
+    // drop-stale, record-window, create, registers, ingest, resolve-annexes, load-fx, derive g1, count, gate, clear-window = 11
     // fenced steps, + the finally's own check before dropping staging
-    expect(ingest.renewRefreshLease).toHaveBeenCalledTimes(11);
+    expect(ingest.renewRefreshLease).toHaveBeenCalledTimes(12);
     expect(ingest.renewRefreshLease).toHaveBeenCalledWith(DB, 'wf-50', expect.any(Date));
     // plan-catchup and pending-touched only read: not fenced
     expect(names).toEqual(
@@ -708,12 +714,13 @@ describe('RefreshWorkflow.run — lease fence', () => {
     eop.computeWorkerCatchupPlan.mockResolvedValue(PLAN);
     eop.ingestBucketDay.mockResolvedValue(dayResult({ baseContracts: 1 }));
     // drop-stale, create, ingest renew fine; the renew before load-fx finds a new holder; so does the finally's.
-    // One-shot answers, so nothing leaks into the next test: the five renewals before load-fx
-    // (drop-stale, record-window, create, ingest, resolve-annexes) succeed; load-fx's fence and the finally's check
+    // One-shot answers, so nothing leaks into the next test: the six renewals before load-fx
+    // (drop-stale, record-window, create, registers, ingest, resolve-annexes) succeed; load-fx's fence and the finally's check
     // find the new holder.
     const ours = { acquired: true, holder: 'wf-51', expiresAt: '2026-06-07T00:30:00.000Z' };
     const theirs = { acquired: false, holder: 'wf-52', expiresAt: '2026-06-07T00:45:00.000Z' };
     ingest.renewRefreshLease
+      .mockResolvedValueOnce(ours)
       .mockResolvedValueOnce(ours)
       .mockResolvedValueOnce(ours)
       .mockResolvedValueOnce(ours)
@@ -730,7 +737,7 @@ describe('RefreshWorkflow.run — lease fence', () => {
     ).rejects.toThrow(/refresh lease lost before load-fx: now held by wf-52/);
 
     expect(ingest.loadFxRates).not.toHaveBeenCalled(); // the fence fired before the body
-    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledOnce(); // resolution only
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(2); // the registers and resolution
     // the staging tables belong to wf-52 now: only the drop-stale call at the start, none in finally
     expect(ingest.dropTransientStaging).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls.map((c) => String(c[0]))).toEqual(
@@ -915,7 +922,7 @@ describe('RefreshWorkflow.run — inherited windows are never certified by an em
 
     expect(result.staged).toBe(0);
     expect(names).not.toContain('settle-windows-empty'); // no short-circuit
-    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(2); // the derive ran
+    expect(ingest.runRefreshSliceStatementGroup).toHaveBeenCalledTimes(3); // the derive ran
     expect(integrity.runServedIntegrityGate).toHaveBeenCalledTimes(1); // and was verified
     expect(names.indexOf('settle-windows')).toBeGreaterThan(names.indexOf('integrity-gate'));
   });

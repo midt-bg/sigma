@@ -175,21 +175,23 @@ describe('touched sets — SQL shape', () => {
       }
     }
     // Two writers in authorities-bidders that the window-ЕИК recorder cannot see: the global
-    // type_group recompute (touches out-of-window rows — recorded by its own predicate BEFORE it runs, when
-    // the predicate still identifies them) and the split joint-procurement members (their ЕИК lives
+    // type_group recompute (touches out-of-window rows — written from the scratch table of changed categories,
+    // and recorded from that same table before it is dropped) and the split joint-procurement members (their ЕИК lives
     // inside a composite raw value — recorded from the members table itself).
     const ab = group('authorities-bidders').statements;
     const fill = ab.findIndex((s) => /^\s*UPDATE\s+authorities\s+SET\s+type_group\b/im.test(s));
     expect(fill, 'the type_group recompute is still in authorities-bidders').toBeGreaterThan(-1);
+    expect(ab[fill]).toMatch(/FROM\s+changed_authority_categories\b/i);
+    const recorded = ab.findIndex(
+      (s) => touchesAuthorities(s) && /FROM\s+changed_authority_categories\s*$/i.test(s),
+    );
     expect(
-      ab
-        .slice(0, fill)
-        .some(
-          (s) =>
-            touchesAuthorities(s) && /WHERE\s+a\.type_group\s+IS\s+NOT\s+c\.type_group/i.test(s),
-        ),
-      'the rows the global type_group recompute is about to change are recorded before it',
-    ).toBe(true);
+      recorded,
+      'exactly the rows the global type_group recompute changes are recorded, all of them',
+    ).toBeGreaterThan(-1);
+    expect(
+      ab.findIndex((s) => /^DROP TABLE changed_authority_categories\b/i.test(s)),
+    ).toBeGreaterThan(recorded);
     expect(
       ab.some((s) => touchesAuthorities(s) && /FROM\s+refresh_joint_authority_members\b/i.test(s)),
       'split joint-procurement members are recorded in authorities-bidders',

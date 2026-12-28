@@ -388,8 +388,8 @@ async function runSliceDerive() {
 function runRefreshSliceBatches(afterResolution) {
   const refreshSlicePath = resolve(root, 'scripts/refresh-slice.sql');
   const groups = refreshSliceStatementGroups(readFileSync(refreshSlicePath, 'utf8'));
-  if (groups[0]?.name !== 'resolve-annexes') {
-    throw new Error('refresh must resolve annexes before loading FX');
+  if (groups[0]?.name !== 'authority-registers' || groups[1]?.name !== 'resolve-annexes') {
+    throw new Error('refresh must check the registers, then resolve annexes, before loading FX');
   }
   const batchDirParent = resolve(root, 'data/work');
   mkdirSync(batchDirParent, { recursive: true });

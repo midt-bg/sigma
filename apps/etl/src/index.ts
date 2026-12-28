@@ -379,6 +379,33 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
       await fenced('create-transient-staging', async () =>
         createTransientStaging(this.env.DB, workStagingSchemaSql),
       );
+
+      const [registers, resolution, ...groups] = refreshSliceStatementGroups(refreshSliceSql);
+      if (registers?.name !== 'authority-registers' || resolution?.name !== 'resolve-annexes') {
+        throw new Error(
+          'refresh must check the registers, then resolve annexes, before loading FX',
+        );
+      }
+      const runGroup = async (group: (typeof groups)[number]) => {
+        if (PACED_BATCHES.has(group.name)) await step.sleep(`pace:${group.name}`, PACE_MS);
+        await fenced(`derive-slice:${group.name}`, async () => {
+          const startedAt = Date.now();
+          await runRefreshSliceStatementGroup(this.env.DB, group);
+          console.log(
+            JSON.stringify({
+              level: 'info',
+              event: 'etl_derive_slice_batch',
+              batch: group.name,
+              statements: group.statements.length,
+              elapsedMs: Date.now() - startedAt,
+            }),
+          );
+        });
+      };
+      // Before anything else, an empty window included: with registers other than the ones this code expects
+      // (ADR-0053) the run writes nothing served and settles no window.
+      await runGroup(registers);
+
       // One step per bucket day, oldest first: a failure late in the window repeats that day, not
       // the window. Each day replaces only its own staged sources. The days share nothing but
       // `fetchedAt`, which lands only in the transient staging rows and in no served one, so a day
@@ -456,26 +483,6 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
         );
       }
 
-      const [resolution, ...groups] = refreshSliceStatementGroups(refreshSliceSql);
-      if (resolution?.name !== 'resolve-annexes') {
-        throw new Error('refresh must resolve annexes before loading FX');
-      }
-      const runGroup = async (group: (typeof groups)[number]) => {
-        if (PACED_BATCHES.has(group.name)) await step.sleep(`pace:${group.name}`, PACE_MS);
-        await fenced(`derive-slice:${group.name}`, async () => {
-          const startedAt = Date.now();
-          await runRefreshSliceStatementGroup(this.env.DB, group);
-          console.log(
-            JSON.stringify({
-              level: 'info',
-              event: 'etl_derive_slice_batch',
-              batch: group.name,
-              statements: group.statements.length,
-              elapsedMs: Date.now() - startedAt,
-            }),
-          );
-        });
-      };
       await runGroup(resolution);
 
       // Query the resolved keys and affected history before moving the data generation or

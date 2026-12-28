@@ -8,7 +8,7 @@
 -- same window yields the same domain rows. Mirrors normalize-raw.sql steps 1/2b/4/5 plus
 -- precompute.sql, scoped.
 
--- @refresh-batch resolve-annexes
+-- @refresh-batch authority-registers
 -- @authority-registers start
 -- The registers behind the categories (ADR-0053) must be the ones this code expects, before anything served
 -- changes: the first statement that fails stops the run and names the reason. Same block in normalize-raw.sql.
@@ -26,6 +26,8 @@ INSERT INTO authority_registers_guard (unknown, incomplete, altered)
 SELECT unknown, incomplete, altered FROM raw_authority_register_check;
 DROP TABLE authority_registers_guard;
 -- @authority-registers end
+
+-- @refresh-batch resolve-annexes
 -- Resolve the staged keys and collect affected value history before the FX loader runs.
 -- Served annexes and freshness are changed only after FX succeeds.
 CREATE INDEX IF NOT EXISTS idx_contracts_tender_id ON contracts(tender_id);
@@ -535,7 +537,7 @@ SELECT authority_id FROM raw_ocds_scoped_names;
 -- @ocds-authority-names start
 INSERT INTO authorities (id, name, bulstat)
 SELECT authority_id, name, NULL FROM raw_ocds_scoped_names WHERE 1 = 1
-ON CONFLICT(id) DO UPDATE SET name = excluded.name, type_group = NULL;
+ON CONFLICT(id) DO UPDATE SET name = excluded.name;
 -- @ocds-authority-names end
 
 INSERT OR IGNORE INTO refresh_touched_authorities (authority_id)
@@ -857,19 +859,43 @@ INSERT INTO refresh_joint_tender_leads (unp, authority_id)
 SELECT unp, authority_id FROM ranked WHERE rn = 1;
 
 -- The category of EVERY authority, by the rule normalize-raw.sql applies (raw_authority_categories,
--- ADR-0053), so a new version of the registers or a changed name reaches rows stored long ago and no two
--- versions are served together. Only rows whose category changes are written. Some lie outside this window:
--- they are recorded in this batch, BEFORE the write (afterwards nothing tells them apart), and
--- authority-totals rebuilds them.
+-- ADR-0053), so a new version of the registers or a changed name reaches rows stored long ago. The registers
+-- are checked again here: a load that changed them since the first batch fails this one, and this batch is
+-- atomic, so categories are written only from registers it has checked. Both tables that carry a category
+-- change in it too: a run that dies later leaves them equal.
+-- @authority-registers start
+DROP TABLE IF EXISTS authority_registers_guard;
+CREATE TABLE authority_registers_guard (
+  absent INTEGER CONSTRAINT "authority registers are missing, apply migration 0037" CHECK (absent = 0),
+  unknown INTEGER CONSTRAINT "authority registers of an unknown version, load scripts/seed-authority-registers.sql" CHECK (unknown = 0),
+  incomplete INTEGER CONSTRAINT "authority registers are incomplete, load scripts/seed-authority-registers.sql" CHECK (incomplete = 0),
+  altered INTEGER CONSTRAINT "authority registers are altered, load scripts/seed-authority-registers.sql" CHECK (altered = 0)
+);
+INSERT INTO authority_registers_guard (absent)
+SELECT COUNT(*) <> 2 FROM sqlite_master
+WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik');
+INSERT INTO authority_registers_guard (unknown, incomplete, altered)
+SELECT unknown, incomplete, altered FROM raw_authority_register_check;
+DROP TABLE authority_registers_guard;
+-- @authority-registers end
+-- @authority-categories start
+-- Worked out once, then written to both tables that carry it.
 UPDATE authorities SET source_public_enterprise = 1
 WHERE source_public_enterprise = 0
   AND bulstat IN (SELECT authority_eik FROM raw_public_enterprise_notices);
-INSERT OR IGNORE INTO refresh_touched_authorities (authority_id)
-SELECT a.id FROM authorities a JOIN raw_authority_categories c ON c.authority_id = a.id
-WHERE a.type_group IS NOT c.type_group;
+DROP TABLE IF EXISTS changed_authority_categories;
+CREATE TABLE changed_authority_categories (authority_id TEXT PRIMARY KEY, type_group TEXT NOT NULL);
+INSERT INTO changed_authority_categories (authority_id, type_group)
+SELECT authority_id, type_group FROM raw_authority_categories WHERE type_group IS NOT stored_type_group;
 UPDATE authorities SET type_group = c.type_group
-FROM raw_authority_categories c
-WHERE c.authority_id = authorities.id AND authorities.type_group IS NOT c.type_group;
+FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
+UPDATE authority_totals SET type_group = c.type_group
+FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
+-- @authority-categories end
+-- Some of these lie outside the window; authority-totals rebuilds them like any other touched authority.
+INSERT OR IGNORE INTO refresh_touched_authorities (authority_id)
+SELECT authority_id FROM changed_authority_categories;
+DROP TABLE changed_authority_categories;
 
 -- ── 2) Winning-contractor identity — derive the checksum and three-rung key once for this slice. ──
 DROP TABLE IF EXISTS contractor_identity;

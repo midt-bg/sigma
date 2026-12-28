@@ -129,7 +129,7 @@ WHERE f.appearance IS NOT NULL OR (
 -- @ocds-authority-names start
 INSERT INTO authorities (id, name, bulstat)
 SELECT authority_id, name, NULL FROM raw_ocds_scoped_names WHERE 1 = 1
-ON CONFLICT(id) DO UPDATE SET name = excluded.name, type_group = NULL;
+ON CONFLICT(id) DO UPDATE SET name = excluded.name;
 -- @ocds-authority-names end
 
 -- 1) Authorities — dedupe on ЕИК across both contracts and tenders staging, keep a
@@ -400,12 +400,21 @@ SELECT unp, authority_id FROM ranked WHERE rn = 1;
 
 -- 1b) Authority categories: the official registers, then the name, then the ЗОП type (ADR-0053). The rule is
 --     raw_authority_categories in work-staging-schema.sql, the same one refresh-slice.sql applies.
+-- @authority-categories start
+-- Worked out once, then written to both tables that carry it.
 UPDATE authorities SET source_public_enterprise = 1
 WHERE source_public_enterprise = 0
   AND bulstat IN (SELECT authority_eik FROM raw_public_enterprise_notices);
+DROP TABLE IF EXISTS changed_authority_categories;
+CREATE TABLE changed_authority_categories (authority_id TEXT PRIMARY KEY, type_group TEXT NOT NULL);
+INSERT INTO changed_authority_categories (authority_id, type_group)
+SELECT authority_id, type_group FROM raw_authority_categories WHERE type_group IS NOT stored_type_group;
 UPDATE authorities SET type_group = c.type_group
-FROM raw_authority_categories c
-WHERE c.authority_id = authorities.id AND authorities.type_group IS NOT c.type_group;
+FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
+UPDATE authority_totals SET type_group = c.type_group
+FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
+-- @authority-categories end
+DROP TABLE changed_authority_categories;
 
 -- 2a) Tenders — the header row of each procurement (lot_id IS NULL): one per УНП, carrying
 --     procedure type, CPV, the procurement-level estimated value, lot count and authority.

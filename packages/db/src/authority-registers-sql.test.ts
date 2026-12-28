@@ -11,7 +11,10 @@ import {
   registerCheckSql,
   seedSql,
 } from '../../../scripts/authority-registers.mjs';
-import { dropTransientStagingStatements } from '../../ingest/src/refresh';
+import {
+  dropTransientStagingStatements,
+  refreshSliceStatementGroups,
+} from '../../ingest/src/refresh';
 
 // The category of an authority (ADR-0053) through the REAL derive scripts, on both paths. Every name and ЕИК
 // is invented: the control digits hold, and none is in the real registers.
@@ -156,15 +159,26 @@ describe.each(PATHS)('the category of an authority on %s', (path) => {
 
 it('applies one rule and one guard on both paths', () => {
   const [full, slice] = PATHS.map((path) => read(`scripts/${path}.sql`)) as [string, string];
-  const guard = (sql: string) =>
-    /-- @authority-registers start\n[\s\S]+?(DROP TABLE[\s\S]+?)-- @authority-registers end/.exec(
-      sql,
-    )![1];
-  expect(guard(slice)).toBe(guard(full));
-  const writes = (sql: string) =>
-    sql.match(/^UPDATE authorities SET (?:type_group|source_public_enterprise)[\s\S]+?;$/gm);
-  expect(writes(full)).toHaveLength(2);
-  expect(writes(slice)).toEqual(writes(full));
+  const blocks = (sql: string, name: string) =>
+    [
+      ...sql.matchAll(
+        new RegExp(`-- @${name} start\\n(?:--.*\\n)*([\\s\\S]+?)-- @${name} end`, 'g'),
+      ),
+    ].map((m) => m[1]!);
+  // The refresh checks twice: before anything served changes, and in the batch that writes the categories.
+  const [guard] = blocks(full, 'authority-registers');
+  expect(guard).toContain('raw_authority_register_check');
+  expect(blocks(full, 'authority-registers')).toEqual([guard]);
+  expect(blocks(slice, 'authority-registers')).toEqual([guard, guard]);
+  const [write] = blocks(full, 'authority-categories');
+  expect(write).toContain('raw_authority_categories');
+  expect(blocks(full, 'authority-categories')).toEqual([write]);
+  expect(blocks(slice, 'authority-categories')).toEqual([write]);
+  for (const sql of [full, slice]) {
+    // No category is written outside that block, a reset to NULL included.
+    expect(sql.match(/^UPDATE authorit(?:ies|y_totals) SET type_group/gm)).toHaveLength(2);
+    expect(sql).not.toMatch(/type_group = NULL/);
+  }
   for (const sql of [full, slice]) {
     // Nothing served is touched before the guard, and no second copy of the rule can drift from the view.
     expect(sql.indexOf('@authority-registers start')).toBeLessThan(
@@ -226,6 +240,84 @@ describe('a new version of the registers', () => {
     staged(db, version().schema, []);
     derive(db, 'refresh-slice');
     expect(db.prepare('SELECT COUNT(*) n FROM writes').get()).toMatchObject({ n: 0 });
+  });
+});
+
+describe('a refresh cut between its batches', () => {
+  const GROUPS = refreshSliceStatementGroups(read('scripts/refresh-slice.sql'));
+  const names = GROUPS.map((g) => g.name);
+  /** One batch as D1 runs it: whole or not at all. */
+  const batch = (db: DatabaseSync, statements: string[]) => {
+    db.exec('BEGIN');
+    try {
+      for (const sql of statements) db.exec(sql);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
+  const run = (
+    db: DatabaseSync,
+    { until, before }: { until?: string; before?: () => void } = {},
+  ) => {
+    for (const { name, statements } of GROUPS) {
+      if (name === until && !before) return;
+      if (name === until) before!();
+      batch(db, statements);
+    }
+  };
+  // A new version of the registers and a renamed authority, over rows stored by the version before.
+  const next = version(
+    [
+      HELD[0]!,
+      [...HELD[1]!.filter((r) => r.eik !== DISPENSARY), ...rows(CENTRE)],
+      HELD[2]!.filter((r) => r.eik !== LISTED_COMPANY),
+    ],
+    '2026-02-01',
+  );
+  const stored = () => {
+    const db = database();
+    run(db);
+    db.exec(next.seed);
+    staged(db, next.schema, [[PARKS, 'Агенция Тест', PUBLIC_BODY]], '2026-06-02');
+    return db;
+  };
+  const old = Object.fromEntries(AUTHORITIES.map(([e, , , category]) => [e, category]));
+  const renewed = { ...old, [CENTRE]: 'болница', [DISPENSARY]: 'друго', [LISTED_COMPANY]: 'друго' };
+
+  it.each(names)(
+    'before %s serves one version in both tables, and the next run finishes it',
+    (until) => {
+      const db = stored();
+      run(db, { until });
+      const cut = categories(db);
+      // A name that ties is settled by the letters, so the renamed one is compared only between the tables.
+      const { [PARKS]: _, ...others } = cut;
+      const { [PARKS]: __, ...before } = old;
+      const { [PARKS]: ___, ...after } = renewed;
+      expect(others).toEqual(
+        names.indexOf(until) <= names.indexOf('authorities-bidders') ? before : after,
+      );
+      expect(categories(db, 'authority_totals')).toEqual(cut);
+
+      staged(db, next.schema, [[PARKS, 'Агенция Тест', PUBLIC_BODY]], '2026-06-02');
+      run(db);
+      expect(categories(db)).toMatchObject(after);
+      expect(categories(db, 'authority_totals')).toEqual(categories(db));
+    },
+  );
+
+  it.each([
+    ['emptied', 'DELETE FROM authority_register_eik; DELETE FROM authority_registers;'],
+    ['replaced', version(HELD, '2026-03-01').seed],
+  ])('writes no category from registers %s after the first check', (_, sql) => {
+    const db = stored();
+    expect(() => run(db, { until: 'authorities-bidders', before: () => db.exec(sql) })).toThrow(
+      /authority registers of an unknown version/,
+    );
+    expect(categories(db)).toEqual(old);
+    expect(categories(db, 'authority_totals')).toEqual(old);
   });
 });
 

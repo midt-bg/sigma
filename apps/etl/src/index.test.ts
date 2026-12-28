@@ -1076,6 +1076,121 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
     expect(categories()).toEqual([{ stored: 'друго', total: 'друго' }]);
   });
 
+  it('an empty window without the authority registers writes no active tenders and settles nothing', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    db.exec('DELETE FROM authority_register_eik; DELETE FROM authority_registers;');
+    const buckets = globalThis.fetch;
+    let published = false;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!String(url).startsWith('https://service.test'))
+        return published ? buckets(url, init) : new Response('no bucket', { status: 404 });
+      const status = Number(JSON.parse(String(init?.body)).Request.ProcurementStatus);
+      return Response.json({
+        ResultsCount: 1,
+        CurrentPageResults: [
+          {
+            TenderId: 1000 + status,
+            PublishedTenderId: 2000 + status,
+            TenderName: 'Тест',
+            OrganizationName: 'Община Тест',
+            TenderStatus: status,
+          },
+        ],
+      });
+    });
+    const workflow = () => {
+      const wf = makeWorkflow(db);
+      (wf as unknown as { env: Record<string, unknown> }).env.EOP_SERVICE_BASE_URL =
+        'https://service.test';
+      return wf;
+    };
+    const active = () => db.prepare('SELECT COUNT(*) n FROM active_tenders').get()!.n;
+
+    await expect(workflow().run(eventFor(NEXT_TODAY), runner())).rejects.toThrow(
+      /authority registers of an unknown version/,
+    );
+    expect(active()).toBe(0);
+    expect(pending(db)).toBe(1);
+
+    db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+    published = true;
+    const next = await workflow().run(eventFor(NEXT_TODAY, 'next'), runner());
+    expect(next).toMatchObject({ integrity: 'ok', activeTenders: { ok: true } });
+    expect(active()).toBe(4);
+    expect(pending(db)).toBe(0);
+  });
+
+  const categories = (db: DatabaseSync) =>
+    db
+      .prepare(
+        `SELECT DISTINCT a.type_group stored, t.type_group total
+         FROM authorities a JOIN authority_totals t ON t.authority_id = a.id`,
+      )
+      .all()
+      .map((r) => ({ ...r }));
+  const storeOtherCategory = (db: DatabaseSync) =>
+    db.exec(
+      "UPDATE authorities SET type_group = 'агенция'; UPDATE authority_totals SET type_group = 'агенция';",
+    );
+
+  it('registers that change after the first check stop the run before it writes a category', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    storeOtherCategory(db);
+    const load = () =>
+      db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+
+    for (const [instance, after] of [
+      ['a', 'derive-slice:authority-registers'],
+      ['b', 'load-fx'],
+    ] as const) {
+      await expect(
+        makeWorkflow(db).run(
+          eventFor(NEXT_TODAY, instance),
+          runner({
+            after: {
+              [after]: () =>
+                db.exec("DELETE FROM authority_register_eik WHERE register = 'hospitals'"),
+            },
+          }),
+        ),
+      ).rejects.toThrow(/authority registers are incomplete/);
+      expect(categories(db)).toEqual([{ stored: 'агенция', total: 'агенция' }]);
+      expect(pending(db)).toBeGreaterThan(0);
+      load();
+    }
+
+    const next = await makeWorkflow(db).run(eventFor(NEXT_TODAY, 'c'), runner());
+    expect(next.integrity).toBe('ok');
+    expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+    expect(pending(db)).toBe(0);
+  });
+
+  it.each([
+    ['derive-slice:authorities-bidders', 'агенция'],
+    ['derive-slice:tenders', 'друго'],
+    ['derive-slice:authority-totals', 'друго'],
+  ])('a run that dies at %s leaves one category in both tables', async (step, category) => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    storeOtherCategory(db);
+
+    await expect(
+      makeWorkflow(db).run(eventFor(NEXT_TODAY), runner({ dieAt: step })),
+    ).rejects.toThrow(/SQLITE_NOMEM/);
+    expect(categories(db)).toEqual([{ stored: category, total: category }]);
+    expect(pending(db)).toBe(1);
+
+    const next = await makeWorkflow(db).run(eventFor(NEXT_TODAY, 'next'), runner());
+    expect(next.integrity).toBe('ok');
+    expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+    expect(pending(db)).toBe(0);
+  });
+
   it('a run that dies right before `contracts` keeps the previous date, never NULL, and moves the generation', async () => {
     const db = freshServedDb();
     stubTwoBuckets();

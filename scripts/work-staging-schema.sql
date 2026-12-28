@@ -546,7 +546,7 @@ SELECT id AS authority_id, CASE
   WHEN source_public_enterprise = 1 THEN 'държавна компания'
   WHEN EXISTS (SELECT 1 FROM authority_register_eik r WHERE r.register = 'public-enterprises' AND r.eik = bulstat) THEN 'държавна компания'
   ELSE 'друго'
-END AS type_group
+END AS type_group, type_group AS stored_type_group
 FROM authorities;
 
 -- Use the contract admission and the eligible authority from the same publication.

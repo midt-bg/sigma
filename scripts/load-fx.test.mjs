@@ -11,7 +11,7 @@ const root = resolve(import.meta.dirname, '..');
 const read = (file) => readFileSync(resolve(root, file), 'utf8');
 const pathToMigrations = 'packages/db/migrations';
 const stagingSql = read('scripts/work-staging-schema.sql');
-const [resolution, ...derive] = refreshSliceStatementGroups(read('scripts/refresh-slice.sql'));
+const [, resolution, ...derive] = refreshSliceStatementGroups(read('scripts/refresh-slice.sql'));
 const base = `
   INSERT INTO raw_tenders (source, fetched_at, unp, authority_eik, authority_name, estimated_value, currency)
   VALUES ('eop:tenders:2026-06-01', '2026-06-01', 'TEST', 'TEST-ORG', 'Test Authority', 100000, 'CAD');
