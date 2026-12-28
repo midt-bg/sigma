@@ -12,8 +12,9 @@ const CONTRACTS_2022 = [
   'Консултантски услуги по проект',
   'Доставка на офис оборудване',
 ];
-// The address the year filter leads to.
-const FILTERED = '/contracts?year=2022&sort=value-desc';
+// The query the year filter leads to, and the same one in alphabetical order.
+const FILTERED = 'year=2022&sort=value-desc';
+const FILTERED_SORTED = 'sort=value-desc&year=2022';
 
 const titles = (page: Page) => page.locator('.contract-row .title');
 
@@ -49,27 +50,50 @@ test('a filter narrows the list and goes into the address', async ({ page }) => 
   const year = page.getByRole('group', { name: 'Година' }).getByRole('checkbox', { name: '2022' });
   // click, not check: the box follows the address, so it is ticked only once the filtered list has arrived.
   await year.click();
-  await expect(page).toHaveURL(FILTERED);
+  await expect(page).toHaveURL(`/contracts?${FILTERED}`);
   await expect(year).toBeChecked();
   await expect(titles(page)).toHaveText(CONTRACTS_2022);
   await expect(page.locator('#results')).toContainText('Намерени 3 договора');
 });
+
+/** Opens the list of 2022 and returns the filters its search form repeats as hidden fields, as the server sent them. */
+async function openFiltered(page: Page, address: string) {
+  const html = await (await open(page, address)).text();
+  await expect(
+    page.getByRole('group', { name: 'Година' }).getByRole('checkbox', { name: '2022' }),
+  ).toBeChecked();
+  await expect(titles(page)).toHaveText(CONTRACTS_2022);
+  await expect(page.locator('#results')).toContainText('Намерени 3 договора');
+  return page.evaluate((source) => {
+    const sent = new DOMParser().parseFromString(source, 'text/html');
+    const fields = sent.querySelectorAll<HTMLInputElement>('.table-search input[type="hidden"]');
+    return [...fields].map(({ name, value }) => `${name}=${value}`).join('&');
+  }, html);
+}
 
 test.describe('the address of a filtered list', () => {
   // The Worker renders the page for the address with its parameters in alphabetical order (workers/cache-key.ts),
   // here `sort` before `year`. The search form of the list repeats them as hidden fields in the order of the
   // address (ListControls.tsx), so the browser expects another order than it received, and React drops the
   // finished HTML and builds the page again (error 418). What the visitor ends up with is right.
-  test.use({ knownError: 'Minified React error #418' });
+  test.use({
+    knownErrors: [
+      'Error: Minified React error #418; visit https://react.dev/errors/418?args[]=HTML&args[]= for the full message or use the non-minified dev environment for full errors and additional helpful warnings.',
+    ],
+  });
 
   test('opens the same list with the filter ticked', async ({ page }) => {
-    await open(page, FILTERED);
-    await expect(
-      page.getByRole('group', { name: 'Година' }).getByRole('checkbox', { name: '2022' }),
-    ).toBeChecked();
-    await expect(titles(page)).toHaveText(CONTRACTS_2022);
-    await expect(page.locator('#results')).toContainText('Намерени 3 договора');
+    // The cause of the known error: the order differs from the address.
+    expect(await openFiltered(page, `/contracts?${FILTERED}`)).toBe(FILTERED_SORTED);
   });
+});
+
+// The same list without the cause, so without any error: a difference between the server and the browser that has
+// another cause fails here.
+test('the address of a filtered list in alphabetical order opens it without an error', async ({
+  page,
+}) => {
+  expect(await openFiltered(page, `/contracts?${FILTERED_SORTED}`)).toBe(FILTERED_SORTED);
 });
 
 test('the CSV holds the contracts of the filtered list', async ({ page }) => {

@@ -27,19 +27,27 @@ for (const { path, axe = {}, wide = {} } of PAGES) {
       await test.step(`${width} px`, async () => {
         await page.setViewportSize({ width, height: 800 });
         const cause = wide[width];
+        let measured = await pageWidth();
         if (cause) {
           expect(
-            await pageWidth(),
+            measured,
             'known defect that is gone: delete it from e2e/pages.ts',
           ).toBeGreaterThan(width);
-          // Without its known cause the page has to fit, so the entry hides nothing else.
-          await page.locator(cause).evaluateAll((elements) => {
-            for (const element of elements) (element as HTMLElement).style.whiteSpace = 'normal';
-          });
+          // With this one element wrapped, and nothing else changed, the page has to fit. The style is taken back
+          // at once, so it cannot hide anything at the next width.
+          measured = await page
+            .locator(cause.element)
+            .and(page.getByText(cause.text, { exact: true }))
+            .evaluate((element) => {
+              const { style } = element as HTMLElement;
+              const before = style.whiteSpace;
+              style.whiteSpace = 'normal';
+              const fitted = document.documentElement.scrollWidth;
+              style.whiteSpace = before;
+              return fitted;
+            });
         }
-        expect(await pageWidth(), `width of the page on a ${width} px screen`).toBeLessThanOrEqual(
-          width,
-        );
+        expect(measured, `width of the page on a ${width} px screen`).toBeLessThanOrEqual(width);
       });
   });
 }
