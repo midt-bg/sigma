@@ -140,6 +140,11 @@ p.small.muted {
   white-space: nowrap;
   overflow-wrap: normal;
 }
+/* Over the numbers of a group, at their edge: what they count. */
+.split aside .filter-count-scope {
+  margin: 0;
+  text-align: right;
+}
 .split aside .filter-hint {
   margin: var(--s-2) 0 0;
   line-height: 1.4;

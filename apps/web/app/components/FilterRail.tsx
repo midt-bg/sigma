@@ -1,4 +1,4 @@
-import type { ChangeEvent, FormEvent } from 'react';
+import { useId, type ChangeEvent, type FormEvent } from 'react';
 import { Form, Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { count as fmtCount } from '@sigma/shared';
 import { withParams } from '../lib/filters';
@@ -41,12 +41,16 @@ export function FilterRail({
   sort,
   clearHref,
   csvHref,
+  countScope,
 }: {
   groups: FilterGroup[];
   sort: string;
   clearHref: string;
   csvHref?: string;
+  /** What the numbers beside the options count, when it is not the list as filtered. Shown over them. */
+  countScope?: string;
 }) {
+  const id = useId();
   const [sp] = useSearchParams();
   const navigate = useNavigate();
   // A GET form replaces the query, so the action leaves it out: the server knows it in another order.
@@ -115,6 +119,10 @@ export function FilterRail({
           <input type="hidden" name={key} value={value} key={`${key}-${value}`} />
         ))}
         {groups.map((g) => {
+          const counted = [...(g.options ?? []), ...(g.categories ?? [])].some(
+            (o) => o.count != null,
+          );
+          const scopeId = countScope && counted ? `${id}-${g.key}` : undefined;
           return (
             <details className="filter-group" key={g.key} open role="group" aria-label={g.label}>
               <summary>
@@ -123,6 +131,11 @@ export function FilterRail({
                   <span className="filter-count">{fmtCount(g.selected.length)}</span>
                 )}
               </summary>
+              {scopeId && (
+                <p className="small muted filter-count-scope" id={scopeId}>
+                  {countScope}
+                </p>
+              )}
               {g.type === 'radio' && (
                 <label className="check">
                   <input
@@ -166,7 +179,7 @@ export function FilterRail({
                           onChange={(e) => onCategoryChange(e, g.key)}
                         />
                         <details className="filter-subgroup" open={someSelected}>
-                          <summary>
+                          <summary aria-describedby={category.count != null ? scopeId : undefined}>
                             <span className="filter-subgroup-label">{category.label}</span>
                             {category.count != null && (
                               <span className="muted small">{fmtCount(category.count)}</span>
@@ -180,6 +193,7 @@ export function FilterRail({
                                 value={o.value}
                                 checked={g.selected.includes(o.value)}
                                 onChange={() => {}}
+                                aria-describedby={o.count != null ? scopeId : undefined}
                               />{' '}
                               {o.label}
                               {o.count != null && (
@@ -199,6 +213,7 @@ export function FilterRail({
                         value={o.value}
                         checked={g.selected.includes(o.value)}
                         onChange={() => {}}
+                        aria-describedby={o.count != null ? scopeId : undefined}
                       />{' '}
                       {o.label}
                       {o.count != null && <span className="muted small">{fmtCount(o.count)}</span>}

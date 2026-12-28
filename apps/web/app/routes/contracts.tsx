@@ -142,7 +142,13 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
         />
 
         <div className="split">
-          <FilterRail groups={groups} sort={sort} clearHref="/contracts" csvHref={csvHref} />
+          <FilterRail
+            groups={groups}
+            sort={sort}
+            clearHref="/contracts"
+            csvHref={csvHref}
+            countScope="Общо в базата"
+          />
           <section id="results" tabIndex={-1}>
             <ListControls
               base={sp}

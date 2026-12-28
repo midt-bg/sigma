@@ -152,7 +152,13 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
           lede="Всяка институция, възложила поне един договор. Подреди ги по обща стойност на договорите, по брой договори или по средна стойност. Филтрите остават в адреса."
         />
         <div className="split">
-          <FilterRail groups={groups} sort={sort} clearHref="/authorities" csvHref={csvHref} />
+          <FilterRail
+            groups={groups}
+            sort={sort}
+            clearHref="/authorities"
+            csvHref={csvHref}
+            countScope="Общо в базата"
+          />
           <section id="results" tabIndex={-1}>
             <ListControls
               base={sp}
@@ -168,7 +174,7 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
                 <>
                   Показани са <strong>{page.items.length}</strong> от{' '}
                   <strong>{count(page.total)}</strong>{' '}
-                  {plural(page.total, 'институция', 'институции')}
+                  {plural(page.total, 'намерена институция', 'намерени институции')}
                 </>
               }
             />
