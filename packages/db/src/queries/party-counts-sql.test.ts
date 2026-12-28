@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { d1FromSqlite } from '@sigma/test-support';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAuthoritySupplierTies, getCompanyTies } from './company-ties';
 import { listContracts } from './contracts';
 import { getAuthority, getCompany, getPartyTotals } from './details';
 import { authoritySlug, companySlug } from './identity';
@@ -107,6 +108,16 @@ describe('the size of the list of a profile', () => {
       expect(list.items).toHaveLength(7);
     }
   });
+
+  it('is not the number of rows the profile shows of it', async () => {
+    sqlite.exec(`INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, amount_eur)
+      VALUES ('c:m8', 't:1', 'eik:000000201', 9, 'EUR', '2024-08-10', NULL),
+             ('c:m9', 't:1', 'eik:000000201', 9, 'EUR', '2024-09-10', NULL)`);
+    const company = (await getCompany(db, MIXED.bidderId))!;
+    expect([company.listedContracts, company.recentContracts.length]).toEqual([9, 7]);
+    const authority = (await getAuthority(db, MIXED.authorityId))!;
+    expect([authority.listedContracts, authority.recentContracts.length]).toEqual([9, 6]);
+  });
 });
 
 describe('a profile without a row in the rollups', () => {
@@ -144,6 +155,28 @@ describe('a profile without a row in the rollups', () => {
     expect(authority!.procedureMix.map((s) => s.contracts)).toEqual([3]);
   });
 
+  it('takes the main sector from the contracts with a value alone', async () => {
+    const live = async (party: typeof MIXED) => {
+      const company = (await getCompany(db, party.bidderId))!;
+      const { primary_sector } = sqlite
+        .prepare(`SELECT * FROM (${await liveSql(party.authorityId)})`)
+        .get(party.authorityId) as { primary_sector: string | null };
+      return [company.sector?.code ?? null, primary_sector];
+    };
+    expect(await live(UNPRICED)).toEqual([null, null]);
+    sqlite.exec('DELETE FROM company_totals; DELETE FROM authority_totals');
+    expect(await live(MIXED)).toEqual(['72', '72']);
+  });
+
+  /** The statement getAuthority counts the totals with: its sector is not on the profile. */
+  async function liveSql(authorityId: string): Promise<string> {
+    const prepare = vi.spyOn(db, 'prepare');
+    await getAuthority(db, authorityId);
+    const sql = prepare.mock.calls.map(([q]) => q).find((q) => q.includes('AS primary_sector'))!;
+    prepare.mockRestore();
+    return sql;
+  }
+
   it('is there without any contract, and is not made up for an id nobody has', async () => {
     const none = { contracts: 0, missingValue: 0, frameworkAgreements: 0, listedContracts: 0 };
     expect(await profile(NO_CONTRACTS)).toEqual([
@@ -168,5 +201,120 @@ describe('a profile without a row in the rollups', () => {
     };
     expect(await statements(MIXED)).toEqual({ company: 11, authority: 10 });
     expect(await statements(UNPRICED)).toEqual({ company: 12, authority: 11 });
+  });
+});
+
+describe('a profile whose totals are of an older state than its contracts', () => {
+  const company = (id: string) => getCompany(db, id).then((c) => c!);
+  const authority = (id: string) => getAuthority(db, id).then((a) => a!);
+  const shares = async ({ authorityId, bidderId }: typeof MIXED) => {
+    const [c, a] = [await company(bidderId), await authority(authorityId)];
+    return [
+      c.sectorSharePct,
+      c.euSharePct,
+      ...c.topAuthorities.map((x) => x.sharePct),
+      ...c.procedureMix.map((x) => x.sharePct),
+      a.euSharePct,
+      ...[...a.topContractors, ...a.sectors, ...a.procedureMix].map((x) => x.sharePct),
+    ];
+  };
+
+  it('is told apart from one that is up to date', async () => {
+    for (const { authorityId, bidderId } of [MIXED, UNPRICED, ZERO_SUM, NO_CONTRACTS]) {
+      expect((await company(bidderId)).totalsOutdated, bidderId).toBe(false);
+      expect((await authority(authorityId)).totalsOutdated, authorityId).toBe(false);
+    }
+    // Every contract with a value of the first pair is another pair's now.
+    sqlite.exec(`UPDATE contracts SET tender_id = 't:3', bidder_id = 'eik:000000202'
+      WHERE id IN ('c:m1', 'c:m2', 'c:m3', 'c:m4')`);
+    const older = { contracts: 4, listedContracts: 3, totalsOutdated: true };
+    expect(await company(MIXED.bidderId)).toMatchObject({ ...older, moreAuthorities: 0 });
+    expect(await authority(MIXED.authorityId)).toMatchObject({ ...older, moreContractors: 0 });
+  });
+
+  it('is told apart by the sum too, when the count is the same', async () => {
+    sqlite.exec(`UPDATE contracts SET amount_eur = 6000 WHERE id = 'c:m3'`);
+    const older = { contracts: 4, listedContracts: 7, totalsOutdated: true };
+    expect(await company(MIXED.bidderId)).toMatchObject({ ...older, wonEur: 8007 });
+    expect(await authority(MIXED.authorityId)).toMatchObject({ ...older, spentEur: 8007 });
+  });
+
+  it('has no share above the whole', async () => {
+    sqlite.exec(`UPDATE contracts SET amount_eur = 1000000 WHERE id = 'c:m3'`);
+    const all = await shares(MIXED);
+    expect(all.length).toBeGreaterThan(8);
+    for (const s of all) if (s !== null) expect(s).toBeLessThanOrEqual(1);
+    expect((await company(MIXED.bidderId)).topAuthorities[0]!.sharePct).toBe(1);
+  });
+
+  it('has no share above the whole beside an amount below zero either', async () => {
+    // 5000 € from one authority and −1000 € from another: 4000 € in all.
+    sqlite.exec(`UPDATE contracts SET amount_eur = NULL WHERE id IN ('c:m1', 'c:m2', 'c:m4');
+      UPDATE contracts SET bidder_id = 'eik:000000201', amount_eur = -1000 WHERE id = 'c:u1'`);
+    const c = await company(MIXED.bidderId);
+    expect(c.topAuthorities.map((a) => [a.paidEur, a.sharePct])).toEqual([
+      [5000, null],
+      [-1000, null],
+    ]);
+    expect(c.procedureMix.map((s) => s.sharePct)).toEqual([1]);
+  });
+});
+
+describe('what a profile does not know', () => {
+  it('is no share of a sum of zero', async () => {
+    const c = (await getCompany(db, ZERO_SUM.bidderId))!;
+    const a = (await getAuthority(db, ZERO_SUM.authorityId))!;
+    expect([c.euSharePct, c.sectorSharePct, c.topAuthorities[0]!.sharePct]).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect([a.euSharePct, a.sectors[0]!.sharePct, a.topContractors[0]!.sharePct]).toEqual([
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('is no share of EU funding when no contract says how it is funded', async () => {
+    const both = async () => [
+      (await getCompany(db, MIXED.bidderId))!.euSharePct,
+      (await getAuthority(db, MIXED.authorityId))!.euSharePct,
+    ];
+    expect(await both()).toEqual([1000 / 8007, 1000 / 8007]);
+    sqlite.exec('UPDATE contracts SET eu_funded = NULL');
+    expect(await both()).toEqual([null, null]);
+  });
+
+  it('is no ceiling of zero, and a sum of ceilings says how many it lacks', async () => {
+    const ceilings = async () =>
+      [
+        (await getCompany(db, UNPRICED.bidderId))!,
+        (await getAuthority(db, UNPRICED.authorityId))!,
+      ].map((p) => [p.frameworkAgreements, p.frameworkCeilingEur, p.frameworkCeilingMissing]);
+    expect(await ceilings()).toEqual([
+      [1, 70000, 0],
+      [1, 70000, 0],
+    ]);
+    sqlite.exec(`UPDATE contracts SET framework = 2 WHERE id = 'c:u1'`);
+    expect(await ceilings()).toEqual([
+      [2, 70000, 1],
+      [2, 70000, 1],
+    ]);
+    sqlite.exec(`UPDATE contracts SET signing_value_eur = NULL WHERE id = 'c:u3'`);
+    expect(await ceilings()).toEqual([
+      [2, null, 2],
+      [2, null, 2],
+    ]);
+  });
+
+  it('is no sum of zero in the ties, whose flows do not depend on the totals', async () => {
+    sqlite.exec('DELETE FROM company_totals; DELETE FROM authority_totals');
+    const company = await getCompanyTies(db, MIXED.bidderId, { includeFunders: true });
+    expect(company.center).toMatchObject({ label: 'ТЕСТ ГРУП ЕООД', valueEur: null });
+    expect(company.edges.map((e) => [e.kind, e.weightEur])).toEqual([['money', 8007]]);
+    const authority = await getAuthoritySupplierTies(db, MIXED.authorityId);
+    expect(authority.center).toMatchObject({ label: 'Община Тест', valueEur: null });
+    expect(authority.edges.map((e) => [e.kind, e.weightEur])).toEqual([['money', 8007]]);
   });
 });

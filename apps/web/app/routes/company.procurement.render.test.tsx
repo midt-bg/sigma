@@ -63,7 +63,9 @@ const richCompany: CompanyDetail = {
   missingValue: 0,
   listedContracts: 8,
   frameworkAgreements: 0,
-  frameworkCeilingEur: 0,
+  frameworkCeilingEur: null,
+  frameworkCeilingMissing: 0,
+  totalsOutdated: false,
   topAuthorities: [
     {
       slug: 'test-authority',
@@ -666,6 +668,99 @@ describe('/companies/:eik — procurement profile', () => {
     expect(list.compareDocumentPosition(section('joint-contracts')!)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  it('keeps the count, the list and its link when the rows are gone and the totals are not yet', async () => {
+    await mount({
+      ...baseData,
+      company: {
+        ...ownCompany,
+        contracts: 2,
+        listedContracts: 0,
+        totalsOutdated: true,
+        topAuthorities: [],
+        moreAuthorities: 0,
+        procedureMix: [],
+        bids: { one: 0, two: 0, three: 0, fourPlus: 0, unknown: 0 },
+        topContracts: [],
+        recentContracts: [],
+      },
+    });
+    expect(fact('Брой договори')!.textContent).toBe(
+      '2със стойност по обобщение, което се обновява; сега в списъка са 0',
+    );
+    for (const term of ['Общо спечелено', 'Период', 'Възложители', 'Дял с финансиране от ЕС'])
+      expect(fact(term)!.textContent, term).toContain('по обобщение, което се обновява');
+    const list = section('latest')!;
+    expect(list.querySelector('.section-hint')?.textContent).toBe(
+      '0 от 0 записа (по обобщение, което се обновява: 2 договора със стойност).',
+    );
+    expect(list.querySelector('.tabset')).toBeNull();
+    expect([...list.querySelectorAll('a')].at(-1)?.getAttribute('href')).toBe(
+      '/contracts?bidder=test-group',
+    );
+    // An empty table or „0 договора“ would be an answer; these say that there is none yet.
+    for (const id of ['trend', 'how-win', 'bids', 'from', 'latest']) {
+      expect(section(id)!.textContent, id).toContain('Данните за договорите се обновяват');
+      expect(section(id)!.querySelector('table'), id).toBeNull();
+    }
+    // The joint contracts stay after the company's own, as with a full list.
+    expect(jointFact()!.textContent).toContain('Отделно от общо спечеленото и броя договори.');
+    expect(container.querySelectorAll('#joint-contracts')).toHaveLength(1);
+    expect(list.compareDocumentPosition(section('joint-contracts')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it('does not claim a part larger than its whole while the totals are refreshed', async () => {
+    await mount({
+      ...baseData,
+      company: {
+        ...ownCompany,
+        contracts: 4,
+        missingValue: 2,
+        frameworkAgreements: 1,
+        listedContracts: 3,
+        totalsOutdated: true,
+      },
+    });
+    expect(section('latest')!.textContent).toContain(
+      '3 записа (по обобщение, което се обновява: 4 договора със стойност)',
+    );
+    expect(container.textContent).not.toContain('от тях 4');
+  });
+
+  it('leads to the money network when its flows are drawn, whatever the count says', async () => {
+    const flow: CompanyTieNetwork = {
+      ...ties,
+      edges: [{ ...ties.edges[0]!, kind: 'money', directed: true }],
+    };
+    const link = () => section('network')!.querySelector('a[href^="/network?center=c:"]');
+    await mount({ ...baseData, company: { ...ownCompany, contracts: 0 }, ties: flow });
+    expect(link()).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount({ ...baseData, company: { ...ownCompany, contracts: 0 } });
+    expect(link()).toBeNull();
+  });
+
+  it('gives no share it cannot compute and no ceiling it does not know', async () => {
+    await mount({
+      ...baseData,
+      company: {
+        ...ownCompany,
+        euSharePct: null,
+        topAuthorities: [{ ...richCompany.topAuthorities[0]!, sharePct: null }],
+        frameworkAgreements: 1,
+        frameworkCeilingEur: null,
+        frameworkCeilingMissing: 1,
+        listedContracts: 9,
+      },
+    });
+    expect(fact('Дял с финансиране от ЕС')!.textContent).toBe('—няма данни за финансирането');
+    expect(section('from')!.querySelector('.share-num')?.textContent).toBe('—');
+    expect(fact('Рамкови споразумения')!.textContent).toMatch(/^1 · таванът не е известен/);
+    expect(fact('Рамкови споразумения')!.textContent).not.toContain('€');
   });
 
   it('gives one number when every contract in the list has a value', async () => {

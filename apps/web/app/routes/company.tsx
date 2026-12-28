@@ -31,6 +31,7 @@ import { FactsList } from '../components/FactsList';
 import { StackedBar } from '../components/StackedBar';
 import { DataTable } from '../components/DataTable';
 import { TrendBlock } from '../components/TrendBlock';
+import { hasMoneyTies, withCenterValue } from '../lib/tie-layout';
 import { layoutTies } from '../lib/tie-layout.server';
 import { TieGraph, tieDescription } from '../components/TieGraph';
 import { ContractMiniTable } from '../components/ContractMiniTable';
@@ -38,7 +39,14 @@ import { Pagination } from '../components/Pagination';
 import { CompanyRolesTables, RegistrySource } from '../components/RegistryRoles';
 import { ShareBar, Chip, OwnershipChip, Section, RegistryCta } from '../components/ui';
 import { publicCache } from '../lib/cache';
-import { contractCountNote, listedContractsText } from '../lib/contract-counts';
+import {
+  contractCountNote,
+  euShareNote,
+  frameworkFact,
+  listedContractsText,
+  outdatedNote,
+  REFRESHING,
+} from '../lib/contract-counts';
 import { declarantsChip } from '../lib/conflicts';
 import { FRAMEWORK_HINT, REPLACED_BADGE, UNVERIFIED_HINT } from '../lib/contractValue';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
@@ -123,7 +131,14 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
       const registry = await getRegistryCompany(db, id);
       if (!registry) throw new Response('Not Found', { status: 404 });
       return data(
-        { registry, coverage, ties, people, tieLayout: layoutTies(ties) },
+        {
+          registry,
+          coverage,
+          ties,
+          people,
+          // Nothing won is known of it, and the page says so.
+          tieLayout: layoutTies(withCenterValue(ties, 0)),
+        },
         {
           headers: isNaturalPersonProfileName(registry.name, registry.legalForm)
             ? { 'X-Robots-Tag': 'noindex' }
@@ -144,7 +159,7 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
         people,
         declarants,
         jointContracts,
-        tieLayout: layoutTies(ties),
+        tieLayout: layoutTies(withCenterValue(ties, company.wonEur)),
       },
       {
         headers: isNaturalPersonProfileName(company.displayName, company.legalForm)
@@ -370,6 +385,10 @@ export default function Company({ loaderData }: Route.ComponentProps) {
       ? 'това обединение'
       : 'тази компания';
   const wonVerb = frameworkParties ? 'спечелили' : c.isConsortium ? 'спечелило' : 'спечелила';
+  // The count is precomputed and the list is read live: while the data is being refreshed either can be empty alone.
+  const hasContracts = c.contracts > 0 || c.listedContracts > 0;
+  // Contracts with a value in the totals and none among the live rows the four sections below are made of.
+  const emptied = c.contracts > 0 && c.topAuthorities.length === 0;
   const hasDeclarants = (declarants?.length ?? 0) > 0;
   return (
     <>
@@ -435,7 +454,11 @@ export default function Company({ loaderData }: Route.ComponentProps) {
           label="Ключови показатели"
           rows={[
             c.hasEik && c.eik && { term: 'ЕИК', value: c.eik },
-            c.contracts > 0 && { term: 'Общо спечелено', value: money(c.wonEur) },
+            c.contracts > 0 && {
+              term: 'Общо спечелено',
+              value: money(c.wonEur),
+              sub: outdatedNote(c),
+            },
             jointContracts &&
               jointContracts.items.length > 0 && {
                 term: jointTitle(jointContracts.joint),
@@ -450,7 +473,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                   'Свързваме по името на участника.',
                   c.contracts > 0
                     ? 'Отделно от общо спечеленото и броя договори.'
-                    : c.listedContracts > 0 && 'Отделно от броя договори.',
+                    : hasContracts && 'Отделно от броя договори.',
                   jointContracts.joint > 0 &&
                     jointContracts.agreements > 0 &&
                     `В същия списък, но извън този брой: ${agreementsText(jointContracts.agreements)}.`,
@@ -462,19 +485,31 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                   .join(' '),
               },
             // Also with none summed: the contracts without a value are its contracts too.
-            c.listedContracts > 0 && {
+            hasContracts && {
               term: 'Брой договори',
               value: count(c.contracts),
               sub: contractCountNote(c),
             },
-            c.contracts > 0 && { term: 'Период', value: periodRange(c.periodFirst, c.periodLast) },
-            c.contracts > 0 && { term: 'Възложители', value: count(c.authorities) },
+            c.contracts > 0 && {
+              term: 'Период',
+              value: periodRange(c.periodFirst, c.periodLast),
+              sub: outdatedNote(c),
+            },
+            c.contracts > 0 && {
+              term: 'Възложители',
+              value: count(c.authorities),
+              sub: outdatedNote(c),
+            },
             c.sector && {
               term: 'Основен сектор',
               value: `${c.sector.label} (CPV ${c.sector.code})`,
               sub: c.sectorSharePct != null ? `${pct(c.sectorSharePct)} от стойността` : undefined,
             },
-            c.contracts > 0 && { term: 'Дял с финансиране от ЕС', value: pct(c.euSharePct) },
+            c.contracts > 0 && {
+              term: 'Дял с финансиране от ЕС',
+              value: pct(c.euSharePct),
+              sub: euShareNote(c.euSharePct, c.wonEur) ?? outdatedNote(c),
+            },
             c.avgBids != null && {
               term: 'Средно оферти на търг',
               value: c.avgBids.toString().replace('.', ','),
@@ -504,8 +539,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
             },
             c.frameworkAgreements > 0 && {
               term: 'Рамкови споразумения',
-              value: `${count(c.frameworkAgreements)} · таван ${money(c.frameworkCeilingEur)}`,
-              sub: 'таван, а не изразходвана сума — не влиза в сумите; броят се поръчките по тях',
+              ...frameworkFact(c),
             },
           ]}
         />
@@ -513,7 +547,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
         <CompanyDeclarants links={declarants ?? []} />
         {/* With contracts of its own the company's own record comes first and this list, which can be long,
             follows it at the end of the page. */}
-        {c.listedContracts === 0 && <JointContracts contracts={jointContracts} />}
+        {!hasContracts && <JointContracts contracts={jointContracts} />}
 
         {/* Consortium membership. Shown only when the source row gave us something to break out
             (a `;`-list or the rare free-text dump). Plain companies and one-name "ИНТЕРБОЛГАРСТРОЙ
@@ -563,14 +597,21 @@ export default function Company({ loaderData }: Route.ComponentProps) {
               title="Тренд"
               hint={`Спечеленото от ${c.displayName} във времето. Договорите без валидна дата не влизат в графиката.`}
             >
-              <TrendBlock
-                points={trend.points}
-                years={trend.years}
-                granularity={trend.granularity}
-                caption="Спечелено по години"
-                omitted={{ contracts: trend.coverage.omitted, valueEur: trend.coverage.omittedEur }}
-                split
-              />
+              {emptied ? (
+                <p className="muted">{REFRESHING}</p>
+              ) : (
+                <TrendBlock
+                  points={trend.points}
+                  years={trend.years}
+                  granularity={trend.granularity}
+                  caption="Спечелено по години"
+                  omitted={{
+                    contracts: trend.coverage.omitted,
+                    valueEur: trend.coverage.omittedEur,
+                  }}
+                  split
+                />
+              )}
             </Section>
 
             <div className="two-col">
@@ -579,7 +620,11 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                 title="Как печели"
                 hint="Видът процедури, по които компанията е печелила договорите."
               >
-                <StackedBar slices={c.procedureMix.filter((s) => s.sharePct >= 0.0005)} />
+                {emptied ? (
+                  <p className="muted">{REFRESHING}</p>
+                ) : (
+                  <StackedBar slices={c.procedureMix.filter((s) => s.sharePct >= 0.0005)} />
+                )}
               </Section>
 
               <Section
@@ -587,49 +632,53 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                 title="Брой оферти по спечелените договори"
                 hint="Колко оферти е имало по спечелените от компанията договори (там, където данните го показват)."
               >
-                <table>
-                  <caption className="sr-only">Брой оферти по спечелените договори</caption>
-                  <thead className="sr-only">
-                    <tr>
-                      <th scope="col">Брой оферти</th>
-                      <th scope="col">Брой договори</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>1 оферта</td>
-                      <td className="money">
-                        {count(c.bids.one)} {plural(c.bids.one, 'договор', 'договора')}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>2 оферти</td>
-                      <td className="money">
-                        {count(c.bids.two)} {plural(c.bids.two, 'договор', 'договора')}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>3 оферти</td>
-                      <td className="money">
-                        {count(c.bids.three)} {plural(c.bids.three, 'договор', 'договора')}
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>4 и повече оферти</td>
-                      <td className="money">
-                        {count(c.bids.fourPlus)} {plural(c.bids.fourPlus, 'договор', 'договора')}
-                      </td>
-                    </tr>
-                    {c.bids.unknown > 0 && (
+                {emptied ? (
+                  <p className="muted">{REFRESHING}</p>
+                ) : (
+                  <table>
+                    <caption className="sr-only">Брой оферти по спечелените договори</caption>
+                    <thead className="sr-only">
                       <tr>
-                        <td className="muted">няма данни</td>
-                        <td className="money muted">
-                          {count(c.bids.unknown)} {plural(c.bids.unknown, 'договор', 'договора')}
+                        <th scope="col">Брой оферти</th>
+                        <th scope="col">Брой договори</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>1 оферта</td>
+                        <td className="money">
+                          {count(c.bids.one)} {plural(c.bids.one, 'договор', 'договора')}
                         </td>
                       </tr>
-                    )}
-                  </tbody>
-                </table>
+                      <tr>
+                        <td>2 оферти</td>
+                        <td className="money">
+                          {count(c.bids.two)} {plural(c.bids.two, 'договор', 'договора')}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>3 оферти</td>
+                        <td className="money">
+                          {count(c.bids.three)} {plural(c.bids.three, 'договор', 'договора')}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>4 и повече оферти</td>
+                        <td className="money">
+                          {count(c.bids.fourPlus)} {plural(c.bids.fourPlus, 'договор', 'договора')}
+                        </td>
+                      </tr>
+                      {c.bids.unknown > 0 && (
+                        <tr>
+                          <td className="muted">няма данни</td>
+                          <td className="money muted">
+                            {count(c.bids.unknown)} {plural(c.bids.unknown, 'договор', 'договора')}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                )}
               </Section>
             </div>
 
@@ -638,47 +687,51 @@ export default function Company({ loaderData }: Route.ComponentProps) {
               title="Откъде печели"
               hint={`Институции, подредени по стойността на договорите им с ${c.displayName.replace(/\.$/, '')} — стойности на договорите, а не извършени плащания.`}
             >
-              <div className="table-wrap tbl-cards">
-                <table>
-                  <caption className="sr-only">
-                    Институции възложители, подредени по стойността на договорите им с компанията
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">#</th>
-                      <th scope="col">Институция</th>
-                      <th scope="col" className="num">
-                        Стойност на договорите (€)
-                      </th>
-                      <th scope="col" className="num">
-                        Договори
-                      </th>
-                      <th scope="col">Дял от спечеленото</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {c.topAuthorities.map((a, i) => (
-                      <tr key={a.slug}>
-                        <td className="rank cell-rank" data-label="#">
-                          {i + 1}
-                        </td>
-                        <td className="cell-title" data-label="Институция">
-                          <Link to={`/authorities/${a.slug}`}>{a.name}</Link>
-                        </td>
-                        <td className="money" data-label="Стойност (€)">
-                          {moneyBare(a.paidEur)}
-                        </td>
-                        <td className="money" data-label="Договори">
-                          {count(a.contracts)}
-                        </td>
-                        <td data-label="Дял">
-                          <ShareBar ratio={a.sharePct} />
-                        </td>
+              {emptied ? (
+                <p className="muted">{REFRESHING}</p>
+              ) : (
+                <div className="table-wrap tbl-cards">
+                  <table>
+                    <caption className="sr-only">
+                      Институции възложители, подредени по стойността на договорите им с компанията
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">#</th>
+                        <th scope="col">Институция</th>
+                        <th scope="col" className="num">
+                          Стойност на договорите (€)
+                        </th>
+                        <th scope="col" className="num">
+                          Договори
+                        </th>
+                        <th scope="col">Дял от спечеленото</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {c.topAuthorities.map((a, i) => (
+                        <tr key={a.slug}>
+                          <td className="rank cell-rank" data-label="#">
+                            {i + 1}
+                          </td>
+                          <td className="cell-title" data-label="Институция">
+                            <Link to={`/authorities/${a.slug}`}>{a.name}</Link>
+                          </td>
+                          <td className="money" data-label="Стойност (€)">
+                            {moneyBare(a.paidEur)}
+                          </td>
+                          <td className="money" data-label="Договори">
+                            {count(a.contracts)}
+                          </td>
+                          <td data-label="Дял">
+                            <ShareBar ratio={a.sharePct} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               {c.moreAuthorities > 0 && (
                 <p className="small muted mt-s3">
                   <Link to={`/contracts?bidder=${c.slug}`}>
@@ -711,8 +764,9 @@ export default function Company({ loaderData }: Route.ComponentProps) {
               възлагане на подизпълнител, деклариран интерес на едно и също длъжностно лице, или
               роля по Търговския регистър — управители, съдружници, членове на органите — и другите
               дружества, в които те имат роля. Показани са и институциите, от които идват парите.{' '}
-              {/* The flows are of contracts with a value: without one the network has no such centre (404). */}
-              {c.contracts > 0 && (
+              {/* The flows are of contracts with a value: without one the network has no such centre (404). The
+                  count can be of an older state than the flows drawn below, so both have to say so. */}
+              {(c.contracts > 0 || hasMoneyTies(ties)) && (
                 <Link to={`/network?center=c:${c.slug}`}>Виж паричната мрежа →</Link>
               )}
             </span>
@@ -746,51 +800,63 @@ export default function Company({ loaderData }: Route.ComponentProps) {
           )}
         </Section>
 
-        {c.listedContracts > 0 && (
+        {hasContracts && (
           <Section
             id="latest"
             title="Договори"
             hint={
               <span>
                 {Math.min(Math.max(c.recentContracts.length, c.topContracts.length), 7)} от{' '}
-                {listedContractsText(c)} — превключи между най-новите и най-големите по стойност.
+                {listedContractsText(c)}
+                {c.listedContracts > 0 &&
+                  ' — превключи между най-новите и най-големите по стойност'}
+                .
               </span>
             }
           >
-            <div className="tabset" role="radiogroup" aria-label="Подреждане на договорите">
-              <input
-                type="radio"
-                name="company-contracts"
-                id="company-recent"
-                className="tab-input"
-                defaultChecked
-              />
-              <input type="radio" name="company-contracts" id="company-top" className="tab-input" />
-              <div className="tab-labels">
-                <label id="tab-company-recent" htmlFor="company-recent">
-                  Най-нови
-                </label>
-                <label id="tab-company-top" htmlFor="company-top">
-                  Най-големи по стойност
-                </label>
+            {c.listedContracts === 0 ? (
+              <p className="muted">{REFRESHING}</p>
+            ) : (
+              <div className="tabset" role="radiogroup" aria-label="Подреждане на договорите">
+                <input
+                  type="radio"
+                  name="company-contracts"
+                  id="company-recent"
+                  className="tab-input"
+                  defaultChecked
+                />
+                <input
+                  type="radio"
+                  name="company-contracts"
+                  id="company-top"
+                  className="tab-input"
+                />
+                <div className="tab-labels">
+                  <label id="tab-company-recent" htmlFor="company-recent">
+                    Най-нови
+                  </label>
+                  <label id="tab-company-top" htmlFor="company-top">
+                    Най-големи по стойност
+                  </label>
+                </div>
+                <div
+                  className="tab-panel"
+                  data-tab="recent"
+                  role="group"
+                  aria-labelledby="tab-company-recent"
+                >
+                  <ContractMiniTable items={c.recentContracts} counterparty="authority" />
+                </div>
+                <div
+                  className="tab-panel"
+                  data-tab="top"
+                  role="group"
+                  aria-labelledby="tab-company-top"
+                >
+                  <ContractMiniTable items={c.topContracts} counterparty="authority" />
+                </div>
               </div>
-              <div
-                className="tab-panel"
-                data-tab="recent"
-                role="group"
-                aria-labelledby="tab-company-recent"
-              >
-                <ContractMiniTable items={c.recentContracts} counterparty="authority" />
-              </div>
-              <div
-                className="tab-panel"
-                data-tab="top"
-                role="group"
-                aria-labelledby="tab-company-top"
-              >
-                <ContractMiniTable items={c.topContracts} counterparty="authority" />
-              </div>
-            </div>
+            )}
             <p className="small muted mt-8">
               <Link to={`/contracts?bidder=${c.slug}`}>
                 Виж всички / филтрирай / свали като CSV →
@@ -799,7 +865,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
           </Section>
         )}
 
-        {c.listedContracts > 0 && <JointContracts contracts={jointContracts} />}
+        {hasContracts && <JointContracts contracts={jointContracts} />}
       </main>
     </>
   );

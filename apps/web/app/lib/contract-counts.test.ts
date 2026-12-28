@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { contractCountNote, listedContractsText } from './contract-counts';
+import {
+  contractCountNote,
+  euShareNote,
+  frameworkFact,
+  listedContractsText,
+  outdatedNote,
+} from './contract-counts';
 
 const counts = (contracts: number, missingValue = 0, frameworkAgreements = 0) => ({
   contracts,
@@ -40,10 +46,68 @@ describe('the two contract counts of a profile', () => {
     expect(contractCountNote(c)).toBe(note);
   });
 
-  it('gives the length of the list even when nothing explains the difference', () => {
-    // The rollup of the sums can be older than the list, which is counted live.
-    expect(contractCountNote({ ...counts(5), listedContracts: 6 })).toBe(
-      'със стойност; в списъка са 6',
-    );
+  // The count of the summed contracts is precomputed and the rest is read live.
+  it.each([
+    // Contracts moved away: fewer rows than summed contracts.
+    [
+      { contracts: 4, missingValue: 2, frameworkAgreements: 1, listedContracts: 3 },
+      '3 записа (по обобщение, което се обновява: 4 договора със стойност)',
+      'със стойност по обобщение, което се обновява; сега в списъка са 3',
+    ],
+    // Between two groups of statements of the refresh: more rows than the parts explain.
+    [
+      { contracts: 1, missingValue: 2, frameworkAgreements: 1, listedContracts: 5 },
+      '5 записа (по обобщение, което се обновява: 1 договор със стойност)',
+      'със стойност по обобщение, което се обновява; сега в списъка са 5',
+    ],
+    // The same number, of which one is known to have no value.
+    [
+      { contracts: 3, missingValue: 1, frameworkAgreements: 0, listedContracts: 3 },
+      '3 записа (по обобщение, което се обновява: 3 договора със стойност)',
+      'със стойност по обобщение, което се обновява; сега в списъка са 3',
+    ],
+    [
+      { contracts: 2, missingValue: 0, frameworkAgreements: 0, listedContracts: 0 },
+      '0 записа (по обобщение, което се обновява: 2 договора със стойност)',
+      'със стойност по обобщение, което се обновява; сега в списъка са 0',
+    ],
+  ])('are not a part and its whole when they do not add up (%o)', (c, listed, note) => {
+    expect(listedContractsText(c)).toBe(listed);
+    expect(contractCountNote(c)).toBe(note);
+  });
+});
+
+describe('the notes beside the other numbers of a profile', () => {
+  it('say when a total is of an older state', () => {
+    expect(outdatedNote({ totalsOutdated: false })).toBeUndefined();
+    expect(outdatedNote({ totalsOutdated: true })).toBe('по обобщение, което се обновява');
+  });
+
+  it('say why there is no share of EU funding', () => {
+    expect(euShareNote(0, 100)).toBeUndefined();
+    expect(euShareNote(null, 100)).toBe('няма данни за финансирането');
+    expect(euShareNote(null, 0)).toBe('не се изчислява без обща стойност над 0\u00a0€');
+  });
+
+  it.each([
+    ['a known ceiling', 2, 90_000, 0, /^2 · таван 90\sхил\.\s€$/, /^таван, а не изразходвана сума/],
+    [
+      'some ceilings unknown',
+      3,
+      90_000,
+      1,
+      /^3 · таван поне 90\sхил\.\s€$/,
+      /^сборът е непълен: за 1 рамково споразумение таванът не е известен; таван, а не/,
+    ],
+    ['no ceiling known', 1, null, 1, /^1 · таванът не е известен$/, /^не влизат в сумите/],
+  ])('give the ceiling of framework agreements: %s', (_, n, eur, missing, value, sub) => {
+    const fact = frameworkFact({
+      frameworkAgreements: n,
+      frameworkCeilingEur: eur,
+      frameworkCeilingMissing: missing,
+    });
+    expect(fact.value).toMatch(value);
+    expect(fact.sub).toMatch(sub);
+    if (eur === null) expect(fact.value).not.toContain('€');
   });
 });

@@ -240,6 +240,51 @@ describe('company loader', () => {
     },
   );
 
+  it('puts the sum of the profile at the centre of the ties when they have none stored', async () => {
+    const node = (id: string, hop: number, valueEur: number | null) => ({
+      id: `eik:${id}`,
+      kind: 'company',
+      label: `ТЕСТ ${id} ООД`,
+      slug: id,
+      valueEur,
+      hop,
+      conflictsHref: null,
+    });
+    const center = node('123456789', 0, null);
+    q.getCompanyTies.mockResolvedValue({
+      ...ties,
+      center,
+      nodes: [center, node('111111111', 1, 500)],
+      edges: [
+        {
+          from: 'eik:123456789',
+          to: 'eik:111111111',
+          kind: 'subcontract',
+          directed: true,
+          weightEur: 500,
+          occurrences: 1,
+          href: null,
+        },
+      ],
+    });
+    q.getCompany.mockResolvedValue({ ...company, contracts: 2, wonEur: 3000 });
+    const values = async () => {
+      const { data } = (await call('123456789')) as {
+        data: { tieLayout: { nodes: { valueEur: number | null }[] } };
+      };
+      return data.tieLayout.nodes.map((n) => n.valueEur);
+    };
+    expect(await values()).toEqual([3000, 500]);
+    // Known to the register alone: the page says that it has won nothing.
+    q.getCompany.mockResolvedValue(null);
+    q.getRegistryCompany.mockResolvedValue({
+      eik: '123456789',
+      name: 'ТЕСТ ООД',
+      legalForm: 'OOD',
+    });
+    expect(await values()).toEqual([0, 500]);
+  });
+
   it('still fails when the company itself cannot be read', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     q.getCompany.mockRejectedValue(new Error('D1_ERROR: synthetic lasting fault'));

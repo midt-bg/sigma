@@ -62,7 +62,6 @@ interface ProcRow {
  * contract count, and a group whose contracts carry no amount is still part of that count.
  */
 function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSlice[] {
-  const total = rows.reduce((s, r) => s + (r.eur ?? 0), 0);
   const totalContracts = rows.reduce((s, r) => s + r.n, 0);
   const byGroup = new Map<string, { contracts: number; valueEur: number }>();
   for (const r of rows) {
@@ -72,6 +71,8 @@ function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSli
     cur.valueEur += r.eur ?? 0;
     byGroup.set(g, cur);
   }
+  // Of the groups that have a value: one below zero would push the shares of the rest over the whole.
+  const total = [...byGroup.values()].reduce((s, g) => s + Math.max(0, g.valueEur), 0);
   const out: ProcedureSlice[] = [];
   for (const g of PROCEDURE_GROUPS) {
     const agg = byGroup.get(g.key);
@@ -83,12 +84,53 @@ function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSli
       competitive: g.competitive,
       contracts: agg.contracts,
       valueEur: agg.valueEur,
-      sharePct: total > 0 ? agg.valueEur / total : 0,
+      sharePct: total > 0 ? Math.max(0, agg.valueEur) / total : 0,
       contractSharePct: totalContracts > 0 ? agg.contracts / totalContracts : 0,
     });
   }
   return out;
 }
+
+/** What part of `whole` this is, 0–1. Null when it is no part of it: nothing above zero to share, or an amount
+ *  below zero elsewhere in the sum. The margin is only for floating point. */
+function share(part: number, whole: number): number | null {
+  return whole > 0 && part >= 0 && part <= whole * (1 + 1e-9) ? Math.min(1, part / whole) : null;
+}
+
+/** The share of the EU-funded contracts. With the funding of none of them known, „0%“ would be an answer the data
+ *  does not give. */
+const euShare = (eu: number, all: number, contracts: number, known: number | undefined) =>
+  contracts > 0 && known === 0 ? null : share(eu, all);
+
+/** The sum of the contracts as they are now, from the per-procedure rows the profile reads anyway. The live
+ *  parts of a profile are shares of it, not of the precomputed total, which can be of an older state. */
+const liveSum = (rows: ProcRow[]): number => rows.reduce((s, r) => s + (r.eur ?? 0), 0);
+
+/** Whether the precomputed totals are of another state of the contracts than the live reads beside them. */
+function outdated(
+  totals: { contracts: number; eur: number },
+  live: { contracts: number; eur: number },
+): boolean {
+  const margin = Math.max(0.01, Math.abs(live.eur) * 1e-9);
+  return totals.contracts !== live.contracts || Math.abs(totals.eur - live.eur) > margin;
+}
+
+/** The rows without a summed value, of a company or an authority. */
+interface UnsummedRow {
+  n: number | null;
+  agreements: number | null;
+  ceilings: number | null;
+  ceiling_eur: number | null;
+}
+
+/** The rest of a „top“ list by a stored count of all: unknown when the list was cut nowhere and the count is
+ *  of an older state. */
+const more = (all: number, shown: number, limit: number, stale: boolean): number =>
+  stale && shown < limit ? 0 : Math.max(0, all - shown);
+
+/** Rows a profile's two „top“ lists hold. */
+const TOP_AUTHORITIES = 6;
+const TOP_CONTRACTORS = 7;
 
 // ── Company ───────────────────────────────────────────────────────────────────────────────────
 
@@ -162,7 +204,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
           `SELECT t.authority_id, a.name, SUM(c.amount_eur) AS paid, COUNT(*) AS n
          FROM contracts c JOIN tenders t ON t.id = c.tender_id JOIN authorities a ON a.id = t.authority_id
          WHERE c.bidder_id = ? AND c.amount_eur IS NOT NULL
-         GROUP BY t.authority_id ORDER BY paid DESC LIMIT 6`,
+         GROUP BY t.authority_id ORDER BY paid DESC LIMIT ${TOP_AUTHORITIES}`,
         )
         .bind(bidderId)
         .all<{ authority_id: string; name: string; paid: number; n: number }>(),
@@ -182,7 +224,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
                 SUM(CASE WHEN bids_received >= 4 THEN 1 ELSE 0 END) AS four_plus,
                 -- 0 offers on an awarded contract is a source gap, not a count: „няма данни“, so the buckets add up.
                 SUM(CASE WHEN bids_received IS NULL OR bids_received < 1 THEN 1 ELSE 0 END) AS unknown,
-                ${VALUE_LOW_SUM} AS value_low
+                COUNT(eu_funded) AS eu_known, ${VALUE_LOW_SUM} AS value_low
          FROM contracts c WHERE bidder_id = ? AND amount_eur IS NOT NULL`,
         )
         .bind(bidderId)
@@ -192,6 +234,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
           three: number;
           four_plus: number;
           unknown: number;
+          eu_known: number;
           value_low: number | null;
         }>(),
       // Rows with no summed value: missing ones, and framework agreements, whose ceiling is not spending.
@@ -199,21 +242,30 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
         .prepare(
           `SELECT SUM(amount_eur IS NULL AND framework IS NOT ${FRAMEWORK_AGREEMENT}) AS n,
                 SUM(framework = ${FRAMEWORK_AGREEMENT}) AS agreements,
+                SUM(framework = ${FRAMEWORK_AGREEMENT} AND signing_value_eur IS NOT NULL) AS ceilings,
                 SUM(CASE WHEN framework = ${FRAMEWORK_AGREEMENT} THEN signing_value_eur END) AS ceiling_eur
          FROM contracts WHERE bidder_id = ? AND amount_eur IS NULL`,
         )
         .bind(bidderId)
-        .first<{ n: number | null; agreements: number | null; ceiling_eur: number | null }>(),
+        .first<UnsummedRow>(),
       listContracts(db, { bidder: companySlug(bidderId), sort: 'value-desc', pageSize: 7 }),
       listContracts(db, { bidder: companySlug(bidderId), sort: 'date-desc', pageSize: 7 }),
     ]);
 
+  const wonNow = liveSum(procRows.results);
+  const missingValue = suspectRow?.n ?? 0;
+  const frameworkAgreements = suspectRow?.agreements ?? 0;
+  const pricedNow = recent.total - missingValue - frameworkAgreements;
+  const totalsOutdated = outdated(
+    { contracts: row.contracts, eur: row.won_eur },
+    { contracts: pricedNow, eur: wonNow },
+  );
   const topAuthorities: AuthorityShare[] = topAuth.results.map((a) => ({
     slug: authoritySlug(a.authority_id),
     name: cleanName(a.name),
     paidEur: a.paid,
     contracts: a.n,
-    sharePct: row.won_eur > 0 ? a.paid / row.won_eur : 0,
+    sharePct: share(a.paid, wonNow),
   }));
   const bids: BidDistribution = {
     one: bidsRow?.one ?? 0,
@@ -250,19 +302,20 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
     contracts: row.contracts,
     authorities: row.authorities,
     sector: sectorRef(row.primary_sector),
-    sectorSharePct:
-      row.won_eur > 0 && extra?.primary_eur != null ? extra.primary_eur / row.won_eur : null,
-    euSharePct: row.won_eur > 0 ? row.eu_eur / row.won_eur : 0,
+    sectorSharePct: extra?.primary_eur != null ? share(extra.primary_eur, wonNow) : null,
+    euSharePct: euShare(row.eu_eur, row.won_eur, pricedNow, bidsRow?.eu_known),
     avgBids: extra?.avg_bids != null ? Math.round(extra.avg_bids * 10) / 10 : null,
     periodFirst: row.first_date,
     periodLast: row.last_date,
-    suspect: (suspectRow?.n ?? 0) + (bidsRow?.value_low ?? 0),
-    missingValue: suspectRow?.n ?? 0,
+    suspect: missingValue + (bidsRow?.value_low ?? 0),
+    missingValue,
     listedContracts: recent.total,
-    frameworkAgreements: suspectRow?.agreements ?? 0,
-    frameworkCeilingEur: suspectRow?.ceiling_eur ?? 0,
+    totalsOutdated,
+    frameworkAgreements,
+    frameworkCeilingEur: suspectRow?.ceiling_eur ?? null,
+    frameworkCeilingMissing: frameworkAgreements - (suspectRow?.ceilings ?? 0),
     topAuthorities,
-    moreAuthorities: Math.max(0, row.authorities - topAuthorities.length),
+    moreAuthorities: more(row.authorities, topAuthorities.length, TOP_AUTHORITIES, totalsOutdated),
     procedureMix: toProcedureMix(procRows.results),
     bids,
     topContracts: top.items,
@@ -418,7 +471,7 @@ export async function getAuthority(
         `SELECT c.bidder_id, b.name, b.kind, SUM(c.amount_eur) AS won, COUNT(*) AS n
          FROM contracts c JOIN tenders t ON t.id = c.tender_id JOIN bidders b ON b.id = c.bidder_id
          WHERE t.authority_id = ? AND c.amount_eur IS NOT NULL AND b.kind <> 'unknown'
-         GROUP BY c.bidder_id ORDER BY won DESC LIMIT 7`,
+         GROUP BY c.bidder_id ORDER BY won DESC LIMIT ${TOP_CONTRACTORS}`,
       )
       .bind(authorityId)
       .all<{
@@ -449,27 +502,36 @@ export async function getAuthority(
       .all<ProcRow>(),
     db
       .prepare(
-        `SELECT AVG(c.bids_received) AS avg_bids, ${VALUE_LOW_SUM} AS value_low
+        `SELECT AVG(c.bids_received) AS avg_bids, COUNT(c.eu_funded) AS eu_known, ${VALUE_LOW_SUM} AS value_low
          FROM contracts c JOIN tenders t ON t.id = c.tender_id
          WHERE t.authority_id = ? AND c.amount_eur IS NOT NULL`,
       )
       .bind(authorityId)
-      .first<{ avg_bids: number | null; value_low: number | null }>(),
+      .first<{ avg_bids: number | null; eu_known: number; value_low: number | null }>(),
     // Rows with no summed value: missing ones, and framework agreements, whose ceiling is not spending.
     db
       .prepare(
         `SELECT SUM(c.framework IS NOT ${FRAMEWORK_AGREEMENT}) AS n,
                 SUM(c.framework = ${FRAMEWORK_AGREEMENT}) AS agreements,
+                SUM(c.framework = ${FRAMEWORK_AGREEMENT} AND c.signing_value_eur IS NOT NULL) AS ceilings,
                 SUM(CASE WHEN c.framework = ${FRAMEWORK_AGREEMENT} THEN c.signing_value_eur END) AS ceiling_eur
          FROM contracts c JOIN tenders t ON t.id = c.tender_id
          WHERE t.authority_id = ? AND c.amount_eur IS NULL`,
       )
       .bind(authorityId)
-      .first<{ n: number | null; agreements: number | null; ceiling_eur: number | null }>(),
+      .first<UnsummedRow>(),
     listContracts(db, { authority: authoritySlug(authorityId), sort: 'date-desc', pageSize: 6 }),
     listContracts(db, { authority: authoritySlug(authorityId), sort: 'value-desc', pageSize: 6 }),
   ]);
 
+  const spentNow = liveSum(procRows.results);
+  const missingValue = suspectRow?.n ?? 0;
+  const frameworkAgreements = suspectRow?.agreements ?? 0;
+  const pricedNow = recent.total - missingValue - frameworkAgreements;
+  const totalsOutdated = outdated(
+    { contracts: row.contracts, eur: row.spent_eur },
+    { contracts: pricedNow, eur: spentNow },
+  );
   const topContractors: CompanyShare[] = topComp.results.map((c) => ({
     slug: companySlug(c.bidder_id),
     name: cleanName(c.name),
@@ -477,7 +539,7 @@ export async function getAuthority(
     kind: c.kind,
     wonEur: c.won,
     contracts: c.n,
-    sharePct: row.spent_eur > 0 ? c.won / row.spent_eur : 0,
+    sharePct: share(c.won, spentNow),
   }));
 
   // Sectors: top 6 + a rolled-up „… още CPV категории" tail.
@@ -496,7 +558,7 @@ export async function getAuthority(
     label: s.label,
     short: s.short,
     valueEur: s.valueEur,
-    sharePct: row.spent_eur > 0 ? s.valueEur / row.spent_eur : 0,
+    sharePct: share(s.valueEur, spentNow),
   }));
   const sectorsOther: SectorSpend | null =
     tailEur > 0
@@ -505,7 +567,7 @@ export async function getAuthority(
           label: '… още CPV категории',
           short: '… още CPV категории',
           valueEur: tailEur,
-          sharePct: row.spent_eur > 0 ? tailEur / row.spent_eur : 0,
+          sharePct: share(tailEur, spentNow),
         }
       : null;
 
@@ -521,17 +583,19 @@ export async function getAuthority(
     contracts: row.contracts,
     suppliers: row.suppliers,
     avgEur: row.avg_eur,
-    euSharePct: row.spent_eur > 0 ? row.eu_eur / row.spent_eur : 0,
+    euSharePct: euShare(row.eu_eur, row.spent_eur, pricedNow, bidsRow?.eu_known),
     avgBids: bidsRow?.avg_bids != null ? Math.round(bidsRow.avg_bids * 10) / 10 : null,
     periodFirst: row.first_date,
     periodLast: row.last_date,
-    suspect: (suspectRow?.n ?? 0) + (bidsRow?.value_low ?? 0),
-    missingValue: suspectRow?.n ?? 0,
+    suspect: missingValue + (bidsRow?.value_low ?? 0),
+    missingValue,
     listedContracts: recent.total,
-    frameworkAgreements: suspectRow?.agreements ?? 0,
-    frameworkCeilingEur: suspectRow?.ceiling_eur ?? 0,
+    totalsOutdated,
+    frameworkAgreements,
+    frameworkCeilingEur: suspectRow?.ceiling_eur ?? null,
+    frameworkCeilingMissing: frameworkAgreements - (suspectRow?.ceilings ?? 0),
     topContractors,
-    moreContractors: Math.max(0, row.suppliers - topContractors.length),
+    moreContractors: more(row.suppliers, topContractors.length, TOP_CONTRACTORS, totalsOutdated),
     sectors,
     sectorsOther,
     procedureMix: toProcedureMix(procRows.results, { counted: true }),

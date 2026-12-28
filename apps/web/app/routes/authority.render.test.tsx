@@ -36,7 +36,9 @@ const authority: AuthorityDetail = {
   missingValue: 0,
   listedContracts: 20,
   frameworkAgreements: 0,
-  frameworkCeilingEur: 0,
+  frameworkCeilingEur: null,
+  frameworkCeilingMissing: 0,
+  totalsOutdated: false,
   topContractors: [],
   moreContractors: 0,
   sectors: [],
@@ -584,7 +586,7 @@ describe('/authorities/:eik — the contract counts', () => {
 
   it('keeps the contracts of an authority none of which has a value, and claims no zero for them', async () => {
     await mount({ ...baseData, authority: unpriced });
-    expect(fact('Обща стойност')).toMatch(/^0\s€няма договори със стойност$/);
+    expect(fact('Обща стойност')).toBe('—няма договори със стойност');
     expect(fact('Брой договори')).toBe(
       '0със стойност; в списъка са 3: 2 без стойност и 1 рамково споразумение',
     );
@@ -619,9 +621,113 @@ describe('/authorities/:eik — the contract counts', () => {
         topContracts: [],
       },
     });
-    expect(fact('Брой договори')).toBe('0');
-    expect(section('all')!.textContent).toContain('Няма договори на институцията в данните.');
+    expect(fact('Брой договори')).toBe('0като водещ възложител');
+    // It can still have a part in joint procurement, whose contracts are the lead's.
+    expect(section('all')!.textContent).toContain(
+      'Няма договори, по които институцията е водещ възложител.',
+    );
+    expect(section('all')!.textContent).not.toContain('в данните');
+    expect(hint()).not.toContain('превключи');
     expect(section('all')!.querySelector('table')).toBeNull();
+    // A sum of no contracts at all is zero.
+    expect(fact('Обща стойност')).toMatch(/^0\s€/);
+  });
+
+  it('keeps a true sum of zero, and gives no shares of it', async () => {
+    await mount({
+      ...baseData,
+      authority: {
+        ...authority,
+        spentEur: 0,
+        euSharePct: null,
+        sectors: [
+          { code: '45', label: 'Строителство', short: 'Строителство', valueEur: 0, sharePct: null },
+        ],
+        topContractors: [{ ...fullData.authority.topContractors[0]!, wonEur: 0, sharePct: null }],
+      },
+    });
+    expect(fact('Обща стойност')).toMatch(/^0\s€$/);
+    expect(fact('Дял с финансиране от ЕС')).toBe('—не се изчислява без обща стойност над 0\u00a0€');
+    expect(fact('Основни сектори')).toBe('строителство');
+    expect(section('top-contractors')!.querySelector('.share-num')?.textContent).toBe('—');
+  });
+
+  it('says that the lists are being refreshed when the rows are gone and the totals are not yet', async () => {
+    await mount({
+      ...baseData,
+      authority: { ...authority, listedContracts: 0, totalsOutdated: true },
+    });
+    expect(fact('Брой договори')).toBe(
+      '20със стойност по обобщение, което се обновява; сега в списъка са 0',
+    );
+    for (const term of ['Обща стойност', 'Период', 'Изпълнители', 'Дял с финансиране от ЕС'])
+      expect(fact(term), term).toContain('по обобщение, което се обновява');
+    for (const id of ['trend', 'what', 'top-contractors', 'all']) {
+      expect(section(id)!.textContent, id).toContain('Данните за договорите се обновяват');
+      expect(section(id)!.querySelector('table'), id).toBeNull();
+    }
+    expect(
+      section('all')!.querySelector('a[href="/contracts?authority=000000000"]'),
+    ).not.toBeNull();
+  });
+
+  it('says why a table is empty when the contracts are there', async () => {
+    await mount(baseData);
+    expect(section('what')!.textContent).toContain('нямат посочена CPV категория');
+    expect(section('top-contractors')!.textContent).toContain('нямат установен изпълнител');
+  });
+
+  it('leads to the money network when its flows are drawn, whatever the count says', async () => {
+    await mount({ ...baseData, authority: unpriced, ties: ties2, tieLayout: layoutTies(ties2) });
+    expect(
+      section('network')!.querySelector('a[href="/network?center=a:000000000"]'),
+    ).not.toBeNull();
+  });
+
+  it('names a ceiling it does not know as such, and a sum of ceilings as incomplete', async () => {
+    await mount({
+      ...baseData,
+      authority: { ...unpriced, frameworkCeilingEur: null, frameworkCeilingMissing: 1 },
+    });
+    expect(fact('Рамкови споразумения')).toMatch(/^1 · таванът не е известен/);
+    expect(fact('Рамкови споразумения')).not.toContain('€');
+  });
+
+  it('gives the single-offer share by value only of a value', async () => {
+    const single = async (over: Partial<CompetitionTotals>, a = unpriced) => {
+      act(() => root.unmount());
+      root = createRoot(container);
+      await mount({ ...baseData, authority: a, competition: { ...competition, ...over } });
+      return section('single-offer')!.textContent;
+    };
+    // A framework agreement and two contracts, none with a value.
+    const none = await single({
+      contracts: 3,
+      singleOffer: 3,
+      valueEur: 0,
+      singleOfferValueEur: 0,
+      singleOfferValueShare: 0,
+    });
+    expect(none).toContain(
+      '3 от 3 договора · делът по стойност е неизвестен: няма стойност над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.',
+    );
+    expect(none).not.toContain('(0%)');
+    // The contracts with one offer have no value, others do.
+    const other = await single({ singleOfferValueEur: 0, singleOfferValueShare: 0 });
+    expect(other).toContain('няма стойност над 0\u00a0€ по договорите с една оферта.');
+    expect(other).not.toContain('(0%)');
+    // None with one offer: a true zero.
+    expect(
+      await single(
+        { singleOffer: 0, singleOfferShare: 0, singleOfferValueEur: 0, singleOfferValueShare: 0 },
+        authority,
+      ),
+    ).toMatch(/0 от 10 договора · 0\s€ от 500\sхил\.\s€ по стойност \(0%\)/);
+    expect(section('how')!.textContent).toContain('всички 20 договора на институцията');
+    await single({});
+    expect(section('how')!.textContent).toContain(
+      'всички 20 на институцията: договорите със и без стойност и рамковите споразумения.',
+    );
   });
 });
 
