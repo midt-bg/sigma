@@ -24,7 +24,6 @@ import {
   competitionTotals,
   procedureCompetition,
 } from '@sigma/db';
-import type { AuthorityDetail, CompetitionTotals } from '@sigma/api-contract';
 import type { Route } from './+types/authority';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
@@ -32,7 +31,6 @@ import { FactsList } from '../components/FactsList';
 import { StackedBar } from '../components/StackedBar';
 import { DataTable } from '../components/DataTable';
 import { TrendBlock } from '../components/TrendBlock';
-import { hasMoneyTies, withCenterValue } from '../lib/tie-layout';
 import { layoutTies } from '../lib/tie-layout.server';
 import { TieGraph } from '../components/TieGraph';
 import { ContractMiniTable } from '../components/ContractMiniTable';
@@ -46,7 +44,6 @@ import {
   frameworkFact,
   listedContractsText,
   outdatedNote,
-  REFRESHING,
 } from '../lib/contract-counts';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
@@ -92,7 +89,7 @@ export async function loader({ params, context }: Route.LoaderArgs) {
       coverage,
       trend,
       ties,
-      tieLayout: layoutTies(withCenterValue(ties, authority.spentEur)),
+      tieLayout: layoutTies(ties),
       competition,
       procedure,
       conflicts,
@@ -117,24 +114,6 @@ const RATING_LABEL: Record<IndicatorRating, string> = {
   mid: 'над целевата стойност на ЕС',
   bad: 'над референтната стойност на ЕС',
 };
-/** The value half of the single-offer indicator. A sum with nothing in it is no „0 €“ and no „0%“: the contracts
- *  can all be without a value. What is counted is named then, because the counts beside it do include them. */
-function singleOfferDetail(ct: CompetitionTotals, a: AuthorityDetail): string {
-  const counted = `${count(ct.singleOffer)} от ${count(ct.contracts)} ${plural(ct.contracts, 'договор', 'договора')}`;
-  if (ct.valueEur > 0 && (ct.singleOffer === 0 || ct.singleOfferValueEur > 0))
-    return `${counted} · ${money(ct.singleOfferValueEur)} от ${money(ct.valueEur)} по стойност (${pct(ct.singleOfferValueShare)})`;
-  const without = [
-    a.missingValue > 0 && 'договорите без стойност',
-    a.frameworkAgreements > 0 && 'рамковите споразумения',
-  ].filter(Boolean);
-  return [
-    `${counted} · делът по стойност е неизвестен: няма стойност над 0\u00a0€${ct.valueEur > 0 ? ' по договорите с една оферта' : ''}.`,
-    without.length > 0 && `Броят се и ${without.join(' и ')}.`,
-  ]
-    .filter(Boolean)
-    .join(' ');
-}
-
 export default function Authority({ loaderData }: Route.ComponentProps) {
   const a = loaderData.authority;
   const { trend, ties, tieLayout, competition, procedure, conflicts, plansAndActive } = loaderData;
@@ -148,18 +127,13 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
   );
   const range = coverageRange(loaderData.coverage.coverageEndYear);
   const mixContracts = a.procedureMix.reduce((n, s) => n + s.contracts, 0);
-  const mixText =
-    a.frameworkAgreements > 0
-      ? `Брой записи по вид процедура — всички ${count(mixContracts)} на институцията: договорите със и без стойност и рамковите споразумения.`
-      : `Брой договори по вид процедура — всички ${count(mixContracts)} ${plural(mixContracts, 'договор', 'договора')} на институцията, със и без стойност.`;
   // No contract with a value: every sum, share and ranking on the page has nothing to count.
   const unpriced = a.contracts === 0;
-  // The totals are precomputed and the rest is read live: while the data is being refreshed there can be no live
-  // contract with a value for the sections made of them.
-  const emptied = !unpriced && a.listedContracts - a.missingValue - a.frameworkAgreements <= 0;
+  // The same of the contracts as they are now, which the lists and the chart are made of: the totals can be older.
+  const nonePriced = a.listedContracts - a.missingValue - a.frameworkAgreements <= 0;
   const topSectors = a.sectors
     .slice(0, 3)
-    .map((s) => s.short.toLowerCase() + (s.sharePct == null ? '' : ` (${pct(s.sharePct)})`))
+    .map((s) => `${s.short.toLowerCase()} (${pct(s.sharePct)})`)
     .join(', ');
   return (
     <>
@@ -249,7 +223,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             !unpriced && {
               term: 'Дял с финансиране от ЕС',
               value: pct(a.euSharePct),
-              sub: euShareNote(a.euSharePct, a.spentEur) ?? outdatedNote(a) ?? 'от общия обем',
+              sub: euShareNote(a) ?? outdatedNote(a) ?? 'от общия обем',
             },
             a.avgBids != null && {
               term: 'Средно оферти на търг',
@@ -276,10 +250,8 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             title="Тренд"
             hint={`Стойността на договорите на ${a.name} във времето. Договорите без валидна дата не влизат в графиката.`}
           >
-            {unpriced ? (
+            {nonePriced ? (
               <p className="muted">Няма договори със стойност за времева графика.</p>
-            ) : emptied ? (
-              <p className="muted">{REFRESHING}</p>
             ) : (
               <TrendBlock
                 points={trend.points}
@@ -307,7 +279,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                 ratingLabel={
                   singleOfferRating ? RATING_LABEL[singleOfferRating] : SMALL_SAMPLE_LABEL
                 }
-                detail={singleOfferDetail(ct, a)}
+                detail={`${count(ct.singleOffer)} от ${count(ct.contracts)} ${plural(ct.contracts, 'договор', 'договора')} · ${ct.valueEur > 0 ? `${money(ct.singleOfferValueEur)} от ${money(ct.valueEur)} по стойност (${pct(ct.singleOfferValueShare)})` : 'делът по стойност е неизвестен: общата им стойност не е над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.'}`}
               />
             ) : (
               <p className="muted">Няма договори с известен брой оферти.</p>
@@ -341,13 +313,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
 
         <div className="two-col">
           <Section id="what" title="Какво купува" hint="CPV категориите, подредени по обем.">
-            {unpriced ? (
+            {nonePriced ? (
               <p className="muted">
                 Няма договори със стойност, които да се подредят по категория.
-              </p>
-            ) : a.sectors.length === 0 ? (
-              <p className="muted">
-                {emptied ? REFRESHING : 'Договорите със стойност нямат посочена CPV категория.'}
               </p>
             ) : (
               <table>
@@ -389,7 +357,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
           <Section
             id="how"
             title="Как купува"
-            hint={`${mixText} Делът „пряко възлагане“ в „Конкуренция“ е от класифицираните сред тях.`}
+            hint={`Брой договори по вид процедура — всички ${count(mixContracts)} ${plural(mixContracts, 'договор', 'договора')} на институцията, със и без стойност. Делът „пряко възлагане“ в „Конкуренция“ е от класифицираните сред тях.`}
           >
             <StackedBar slices={a.procedureMix} basis="contracts" />
           </Section>
@@ -404,11 +372,8 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
               свързани помежду си: съвместно участие в обединение, подизпълнителство, деклариран
               интерес на едно и също длъжностно лице, или общо лице или собственик по Търговския
               регистър.{' '}
-              {/* The flows are of contracts with a value: without one the network has no such centre (404). The
-                  count can be of an older state than the flows drawn below, so both have to say so. */}
-              {(!unpriced || hasMoneyTies(ties)) && (
-                <Link to={`/network?center=a:${a.slug}`}>Виж паричната мрежа →</Link>
-              )}
+              {/* The flows are of contracts with a value: without one the network has no such centre (404). */}
+              {!unpriced && <Link to={`/network?center=a:${a.slug}`}>Виж паричната мрежа →</Link>}
             </span>
           }
         >
@@ -434,13 +399,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
           title="Топ изпълнители"
           hint={`Подредени по общата сума, спечелена от ${a.name}. Колоната „Дял“ показва каква част от парите отива при всеки изпълнител.`}
         >
-          {unpriced ? (
+          {nonePriced ? (
             <p className="muted">
               Няма договори със стойност, по които да се подредят изпълнителите.
-            </p>
-          ) : a.topContractors.length === 0 ? (
-            <p className="muted">
-              {emptied ? REFRESHING : 'Договорите със стойност нямат установен изпълнител.'}
             </p>
           ) : (
             <div className="table-wrap tbl-cards">
@@ -489,11 +450,12 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
               </table>
             </div>
           )}
-          {a.moreContractors > 0 && (
+          {(a.totalsOutdated || a.moreContractors > 0) && (
             <p className="small muted mt-s3">
               <Link to={`/contracts?authority=${a.slug}`}>
-                … още {count(a.moreContractors)}{' '}
-                {plural(a.moreContractors, 'изпълнител', 'изпълнители')} — виж всички договори →
+                {a.totalsOutdated
+                  ? 'Виж всички договори →'
+                  : `… още ${count(a.moreContractors)} ${plural(a.moreContractors, 'изпълнител', 'изпълнители')} — виж всички договори →`}
               </Link>
             </p>
           )}
@@ -511,9 +473,8 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
         >
           {a.listedContracts === 0 ? (
             <p className="muted">
-              {emptied
-                ? REFRESHING
-                : 'Няма договори, по които институцията е водещ възложител. Договор от съвместна поръчка е в списъка на водещия ѝ възложител.'}
+              Няма договори, по които институцията е водещ възложител. Договор от съвместна поръчка
+              е в списъка на водещия ѝ възложител.
             </p>
           ) : (
             <div className="tabset" role="radiogroup" aria-label="Подреждане на договорите">

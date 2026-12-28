@@ -39,6 +39,7 @@ const authority: AuthorityDetail = {
   frameworkCeilingEur: null,
   frameworkCeilingMissing: 0,
   totalsOutdated: false,
+  euFundingKnown: true,
   topContractors: [],
   moreContractors: 0,
   sectors: [],
@@ -648,58 +649,36 @@ describe('/authorities/:eik — the contract counts', () => {
     });
     expect(fact('Обща стойност')).toMatch(/^0\s€$/);
     expect(fact('Дял с финансиране от ЕС')).toBe('—не се изчислява без обща стойност над 0\u00a0€');
-    expect(fact('Основни сектори')).toBe('строителство');
+    expect(fact('Основни сектори')).toBe('строителство (—)');
     expect(section('top-contractors')!.querySelector('.share-num')?.textContent).toBe('—');
   });
 
-  it('does not blame the source when only the contracts with a value are gone for a while', async () => {
+  it.each([
+    [
+      'only records without a value are left',
+      { listedContracts: 1, missingValue: 1 },
+      'е 1, от тях 1 без стойност',
+    ],
+    ['no records are left', { listedContracts: 0 }, 'са 0'],
+  ])('claims nothing of the source while the totals are older and %s', async (_, left, list) => {
     await mount({
       ...baseData,
-      authority: {
-        ...authority,
-        listedContracts: 1,
-        missingValue: 1,
-        frameworkAgreements: 0,
-        totalsOutdated: true,
-        sectors: [],
-        topContractors: [],
-      },
-    });
-    for (const id of ['trend', 'what', 'top-contractors'])
-      expect(section(id)!.textContent, id).toContain('Данните за договорите се обновяват');
-    expect(section('all')!.textContent).not.toContain('Данните за договорите се обновяват');
-  });
-
-  it('says that the lists are being refreshed when the rows are gone and the totals are not yet', async () => {
-    await mount({
-      ...baseData,
-      authority: { ...authority, listedContracts: 0, totalsOutdated: true },
+      authority: { ...authority, ...left, totalsOutdated: true, moreContractors: 13 },
     });
     expect(fact('Брой договори')).toBe(
-      '20със стойност по обобщение, което се обновява; сега в списъка са 0',
+      `20със стойност по обобщение, което се обновява; сега в списъка ${list}`,
     );
     for (const term of ['Обща стойност', 'Период', 'Изпълнители', 'Дял с финансиране от ЕС'])
       expect(fact(term), term).toContain('по обобщение, което се обновява');
-    for (const id of ['trend', 'what', 'top-contractors', 'all']) {
-      expect(section(id)!.textContent, id).toContain('Данните за договорите се обновяват');
+    for (const id of ['trend', 'what', 'top-contractors']) {
+      expect(section(id)!.textContent, id).toContain('Няма договори със стойност');
       expect(section(id)!.querySelector('table'), id).toBeNull();
     }
-    expect(
-      section('all')!.querySelector('a[href="/contracts?authority=000000000"]'),
-    ).not.toBeNull();
-  });
-
-  it('says why a table is empty when the contracts are there', async () => {
-    await mount(baseData);
-    expect(section('what')!.textContent).toContain('нямат посочена CPV категория');
-    expect(section('top-contractors')!.textContent).toContain('нямат установен изпълнител');
-  });
-
-  it('leads to the money network when its flows are drawn, whatever the count says', async () => {
-    await mount({ ...baseData, authority: unpriced, ties: ties2, tieLayout: layoutTies(ties2) });
-    expect(
-      section('network')!.querySelector('a[href="/network?center=a:000000000"]'),
-    ).not.toBeNull();
+    // How many more there are is not known until the totals are; both links to the list stay.
+    const link = (id: string) =>
+      [...section(id)!.querySelectorAll('a[href="/contracts?authority=000000000"]')].at(-1);
+    expect(link('top-contractors')!.textContent).toBe('Виж всички договори →');
+    expect(link('all')).toBeDefined();
   });
 
   it('names a ceiling it does not know as such, and a sum of ceilings as incomplete', async () => {
@@ -711,11 +690,11 @@ describe('/authorities/:eik — the contract counts', () => {
     expect(fact('Рамкови споразумения')).not.toContain('€');
   });
 
-  it('gives the single-offer share by value only of a value', async () => {
-    const single = async (over: Partial<CompetitionTotals>, a = unpriced) => {
+  it('gives the single-offer share by value of every sum above zero', async () => {
+    const single = async (over: Partial<CompetitionTotals>) => {
       act(() => root.unmount());
       root = createRoot(container);
-      await mount({ ...baseData, authority: a, competition: { ...competition, ...over } });
+      await mount({ ...baseData, authority: unpriced, competition: { ...competition, ...over } });
       return section('single-offer')!.textContent;
     };
     // A framework agreement and two contracts, none with a value.
@@ -727,24 +706,12 @@ describe('/authorities/:eik — the contract counts', () => {
       singleOfferValueShare: 0,
     });
     expect(none).toContain(
-      '3 от 3 договора · делът по стойност е неизвестен: няма стойност над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.',
+      '3 от 3 договора · делът по стойност е неизвестен: общата им стойност не е над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.',
     );
     expect(none).not.toContain('(0%)');
-    // The contracts with one offer have no value, others do.
-    const other = await single({ singleOfferValueEur: 0, singleOfferValueShare: 0 });
-    expect(other).toContain('няма стойност над 0\u00a0€ по договорите с една оферта.');
-    expect(other).not.toContain('(0%)');
-    // None with one offer: a true zero.
-    expect(
-      await single(
-        { singleOffer: 0, singleOfferShare: 0, singleOfferValueEur: 0, singleOfferValueShare: 0 },
-        authority,
-      ),
-    ).toMatch(/0 от 10 договора · 0\s€ от 500\sхил\.\s€ по стойност \(0%\)/);
-    expect(section('how')!.textContent).toContain('всички 20 договора на институцията');
-    await single({});
-    expect(section('how')!.textContent).toContain(
-      'всички 20 на институцията: договорите със и без стойност и рамковите споразумения.',
+    // A zero of a sum is an answer.
+    expect(await single({ singleOfferValueEur: 0, singleOfferValueShare: 0 })).toMatch(
+      /· 0\s€ от 500\sхил\.\s€ по стойност \(0%\)/,
     );
   });
 });

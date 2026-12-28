@@ -92,7 +92,7 @@ export interface AuthorityShare {
   name: string;
   paidEur: number;
   contracts: number;
-  sharePct: number | null; // 0–1 of the company's total won; null when that total makes no share
+  sharePct: number | null; // part of the live sum of the company's contracts; null when it is not above zero
 }
 
 /** Distribution of won tenders by number of bids received (`contracts.bids_received`, ~90% coverage). */
@@ -131,7 +131,8 @@ export interface CompanyDetail {
   authorities: number;
   sector: SectorRef | null;
   sectorSharePct: number | null; // primary sector's share of won €
-  euSharePct: number | null; // share of won € on EU-funded contracts; null when unknown
+  euSharePct: number | null; // share of won € on EU-funded contracts; null when unknown or of no sum above zero
+  euFundingKnown: boolean; // at least one contract says whether the EU funds it
   avgBids: number | null;
   periodFirst: string | null;
   periodLast: string | null;
@@ -189,7 +190,7 @@ export interface CompanyShare {
   kind: EntityKind;
   wonEur: number;
   contracts: number;
-  sharePct: number | null; // 0–1 of the authority's total spent; null when that total makes no share
+  sharePct: number | null; // as AuthorityShare.sharePct, of the authority's contracts
 }
 
 export interface SectorSpend {
@@ -213,6 +214,7 @@ export interface AuthorityDetail {
   suppliers: number;
   avgEur: number;
   euSharePct: number | null; // as CompanyDetail.euSharePct
+  euFundingKnown: boolean;
   avgBids: number | null;
   periodFirst: string | null;
   periodLast: string | null;

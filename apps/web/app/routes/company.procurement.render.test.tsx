@@ -66,6 +66,7 @@ const richCompany: CompanyDetail = {
   frameworkCeilingEur: null,
   frameworkCeilingMissing: 0,
   totalsOutdated: false,
+  euFundingKnown: true,
   topAuthorities: [
     {
       slug: 'test-authority',
@@ -679,7 +680,7 @@ describe('/companies/:eik — procurement profile', () => {
         listedContracts: 0,
         totalsOutdated: true,
         topAuthorities: [],
-        moreAuthorities: 0,
+        moreAuthorities: 1,
         procedureMix: [],
         bids: { one: 0, two: 0, three: 0, fourPlus: 0, unknown: 0 },
         topContracts: [],
@@ -699,11 +700,8 @@ describe('/companies/:eik — procurement profile', () => {
     expect([...list.querySelectorAll('a')].at(-1)?.getAttribute('href')).toBe(
       '/contracts?bidder=test-group',
     );
-    // An empty table or „0 договора“ would be an answer; these say that there is none yet.
-    for (const id of ['trend', 'how-win', 'bids', 'from', 'latest']) {
-      expect(section(id)!.textContent, id).toContain('Данните за договорите се обновяват');
-      expect(section(id)!.querySelector('table'), id).toBeNull();
-    }
+    // An empty table or „0 договора“ would be an answer.
+    for (const id of ['trend', 'how-win', 'bids', 'from']) expect(section(id), id).toBeNull();
     // The joint contracts stay after the company's own, as with a full list.
     expect(jointFact()!.textContent).toContain('Отделно от общо спечеленото и броя договори.');
     expect(container.querySelectorAll('#joint-contracts')).toHaveLength(1);
@@ -728,6 +726,12 @@ describe('/companies/:eik — procurement profile', () => {
       '3 записа (по обобщение, което се обновява: 4 договора със стойност)',
     );
     expect(container.textContent).not.toContain('от тях 4');
+    expect(fact('Брой договори')!.textContent).toBe(
+      '4със стойност по обобщение, което се обновява; сега в списъка са 3, от тях 2 без стойност и 1 рамково споразумение',
+    );
+    // How many more there are is not known until the totals are; the link stays.
+    const more = [...section('from')!.querySelectorAll('a[href="/contracts?bidder=test-group"]')];
+    expect(more.map((x) => x.textContent)).toEqual(['Виж всички договори →']);
   });
 
   it('leads to the money network when its flows are drawn, whatever the count says', async () => {
@@ -750,6 +754,7 @@ describe('/companies/:eik — procurement profile', () => {
       company: {
         ...ownCompany,
         euSharePct: null,
+        euFundingKnown: false,
         topAuthorities: [{ ...richCompany.topAuthorities[0]!, sharePct: null }],
         frameworkAgreements: 1,
         frameworkCeilingEur: null,

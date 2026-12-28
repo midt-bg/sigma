@@ -241,7 +241,7 @@ describe('company loader', () => {
   );
 
   it('puts the sum of the profile at the centre of the ties when they have none stored', async () => {
-    const node = (id: string, hop: number, valueEur: number | null) => ({
+    const node = (id: string, hop: number, valueEur: number) => ({
       id: `eik:${id}`,
       kind: 'company',
       label: `ТЕСТ ${id} ООД`,
@@ -250,7 +250,7 @@ describe('company loader', () => {
       hop,
       conflictsHref: null,
     });
-    const center = node('123456789', 0, null);
+    const center = node('123456789', 0, 0);
     q.getCompanyTies.mockResolvedValue({
       ...ties,
       center,
@@ -268,21 +268,10 @@ describe('company loader', () => {
       ],
     });
     q.getCompany.mockResolvedValue({ ...company, contracts: 2, wonEur: 3000 });
-    const values = async () => {
-      const { data } = (await call('123456789')) as {
-        data: { tieLayout: { nodes: { valueEur: number | null }[] } };
-      };
-      return data.tieLayout.nodes.map((n) => n.valueEur);
+    const { data } = (await call('123456789')) as {
+      data: { tieLayout: { nodes: { valueEur: number }[] } };
     };
-    expect(await values()).toEqual([3000, 500]);
-    // Known to the register alone: the page says that it has won nothing.
-    q.getCompany.mockResolvedValue(null);
-    q.getRegistryCompany.mockResolvedValue({
-      eik: '123456789',
-      name: 'ТЕСТ ООД',
-      legalForm: 'OOD',
-    });
-    expect(await values()).toEqual([0, 500]);
+    expect(data.tieLayout.nodes.map((n) => n.valueEur)).toEqual([3000, 500]);
   });
 
   it('still fails when the company itself cannot be read', async () => {

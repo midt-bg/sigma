@@ -109,12 +109,12 @@ describe('parties whose contracts have no value', () => {
       expect(page.status, path).toBe(200);
       const text = textOf(page.body);
       expect(text, path).toContain(
-        'със стойност по обобщение, което се обновява; сега в списъка е 1',
+        'със стойност по обобщение, което се обновява; сега в списъка е 1, от тях 1 без стойност',
       );
       expect(text, path).toContain(
         '1 запис (по обобщение, което се обновява: 4 договора със стойност)',
       );
-      expect(text, path).not.toMatch(/от тях \d/);
+      expect(text, path).not.toContain('от тях 4');
       expect(links(page.body).map(({ href }) => href)).toContain('/contracts/older-1');
     }
   });

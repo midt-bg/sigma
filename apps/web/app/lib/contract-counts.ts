@@ -12,9 +12,6 @@ export interface ProfileContractCounts {
 
 const OUTDATED = 'по обобщение, което се обновява';
 
-/** In place of a list or a table that is empty only because the contracts are being refreshed. */
-export const REFRESHING = 'Данните за договорите се обновяват и тук още няма какво да се покаже.';
-
 const addUp = (c: ProfileContractCounts): boolean =>
   c.contracts + c.missingValue + c.frameworkAgreements === c.listedContracts;
 
@@ -37,13 +34,15 @@ export function listedContractsText(c: ProfileContractCounts): string {
 export function contractCountNote(c: ProfileContractCounts): string | undefined {
   const n = c.listedContracts;
   const inList = `в списъка ${plural(n, 'е', 'са')} ${count(n)}`;
-  if (!addUp(c)) return `със стойност ${OUTDATED}; сега ${inList}`;
-  if (n === c.contracts) return undefined;
   const rest = [
     c.missingValue > 0 && `${count(c.missingValue)} без стойност`,
     c.frameworkAgreements > 0 && agreementsText(c.frameworkAgreements),
-  ].filter(Boolean);
-  return `със стойност; ${inList}${c.contracts > 0 ? ' — още ' : ': '}${rest.join(' и ')}`;
+  ]
+    .filter(Boolean)
+    .join(' и ');
+  if (!addUp(c)) return `със стойност ${OUTDATED}; сега ${inList}${rest && `, от тях ${rest}`}`;
+  if (n === c.contracts) return undefined;
+  return `със стойност; ${inList}${c.contracts > 0 ? ' — още ' : ': '}${rest}`;
 }
 
 /** The line under every other precomputed number of a profile whose totals are of an older state. */
@@ -51,12 +50,13 @@ export function outdatedNote(p: { totalsOutdated: boolean }): string | undefined
   return p.totalsOutdated ? OUTDATED : undefined;
 }
 
-/** Why a profile has no share of EU funding, when it is unknown. */
-export function euShareNote(euSharePct: number | null, totalEur: number): string | undefined {
-  if (euSharePct != null) return undefined;
-  return totalEur > 0
-    ? 'няма данни за финансирането'
-    : 'не се изчислява без обща стойност над 0\u00a0€';
+/** Why a profile has no share of EU funding, when it has none. */
+export function euShareNote(p: {
+  euSharePct: number | null;
+  euFundingKnown: boolean;
+}): string | undefined {
+  if (!p.euFundingKnown) return 'няма данни за финансирането';
+  return p.euSharePct == null ? 'не се изчислява без обща стойност над 0\u00a0€' : undefined;
 }
 
 /** A profile's framework agreements with their ceiling: the published one, a sum that says how many ceilings it

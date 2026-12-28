@@ -43,7 +43,7 @@ afterEach(() => {
 interface Profile {
   company?: { wonEur: number };
   authority?: { spentEur: number };
-  tieLayout: { nodes: { center: boolean; valueEur: number | null }[] };
+  tieLayout: { nodes: { center: boolean; valueEur: number }[] } | null;
 }
 
 const open = async (kind: 'company' | 'authority', eik: string): Promise<Profile> => {
@@ -71,10 +71,12 @@ describe.each([
   ['company', '000000201'],
   ['authority', '000000101'],
 ] as const)('the %s profile without a row in the rollups', (kind, eik) => {
-  it('has the same sum in its facts and at the centre of its ties', async () => {
+  it('names one sum in its facts and at the centre of its ties', async () => {
     const page = await open(kind, eik);
     expect(page.company?.wonEur ?? page.authority?.spentEur).toBe(3000);
-    expect(page.tieLayout.nodes.find((n) => n.center)!.valueEur).toBe(3000);
+    // The scheme of an authority without a row is left out, never drawn with a zero.
+    const center = page.tieLayout?.nodes.find((n) => n.center);
+    expect(center?.valueEur).toBe(kind === 'company' ? 3000 : undefined);
   });
 
   it('asks for the live totals again after a passing fault', async () => {

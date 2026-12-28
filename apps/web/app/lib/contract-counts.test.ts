@@ -52,19 +52,19 @@ describe('the two contract counts of a profile', () => {
     [
       { contracts: 4, missingValue: 2, frameworkAgreements: 1, listedContracts: 3 },
       '3 записа (по обобщение, което се обновява: 4 договора със стойност)',
-      'със стойност по обобщение, което се обновява; сега в списъка са 3',
+      'със стойност по обобщение, което се обновява; сега в списъка са 3, от тях 2 без стойност и 1 рамково споразумение',
     ],
     // Between two groups of statements of the refresh: more rows than the parts explain.
     [
       { contracts: 1, missingValue: 2, frameworkAgreements: 1, listedContracts: 5 },
       '5 записа (по обобщение, което се обновява: 1 договор със стойност)',
-      'със стойност по обобщение, което се обновява; сега в списъка са 5',
+      'със стойност по обобщение, което се обновява; сега в списъка са 5, от тях 2 без стойност и 1 рамково споразумение',
     ],
     // The same number, of which one is known to have no value.
     [
       { contracts: 3, missingValue: 1, frameworkAgreements: 0, listedContracts: 3 },
       '3 записа (по обобщение, което се обновява: 3 договора със стойност)',
-      'със стойност по обобщение, което се обновява; сега в списъка са 3',
+      'със стойност по обобщение, което се обновява; сега в списъка са 3, от тях 1 без стойност',
     ],
     [
       { contracts: 2, missingValue: 0, frameworkAgreements: 0, listedContracts: 0 },
@@ -84,9 +84,11 @@ describe('the notes beside the other numbers of a profile', () => {
   });
 
   it('say why there is no share of EU funding', () => {
-    expect(euShareNote(0, 100)).toBeUndefined();
-    expect(euShareNote(null, 100)).toBe('няма данни за финансирането');
-    expect(euShareNote(null, 0)).toBe('не се изчислява без обща стойност над 0\u00a0€');
+    const note = (euSharePct: number | null, euFundingKnown: boolean) =>
+      euShareNote({ euSharePct, euFundingKnown });
+    expect(note(0, true)).toBeUndefined();
+    expect(note(null, false)).toBe('няма данни за финансирането');
+    expect(note(null, true)).toBe('не се изчислява без обща стойност над 0\u00a0€');
   });
 
   it.each([

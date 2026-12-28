@@ -62,6 +62,7 @@ interface ProcRow {
  * contract count, and a group whose contracts carry no amount is still part of that count.
  */
 function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSlice[] {
+  const total = liveSum(rows);
   const totalContracts = rows.reduce((s, r) => s + r.n, 0);
   const byGroup = new Map<string, { contracts: number; valueEur: number }>();
   for (const r of rows) {
@@ -71,10 +72,6 @@ function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSli
     cur.valueEur += r.eur ?? 0;
     byGroup.set(g, cur);
   }
-  // Of the groups that have a value: one below zero would push the shares of the rest over the whole. A sum that is
-  // not above zero in all has no shares.
-  const total =
-    liveSum(rows) > 0 ? [...byGroup.values()].reduce((s, g) => s + Math.max(0, g.valueEur), 0) : 0;
   const out: ProcedureSlice[] = [];
   for (const g of PROCEDURE_GROUPS) {
     const agg = byGroup.get(g.key);
@@ -86,23 +83,15 @@ function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSli
       competitive: g.competitive,
       contracts: agg.contracts,
       valueEur: agg.valueEur,
-      sharePct: total > 0 ? Math.max(0, agg.valueEur) / total : 0,
+      sharePct: total > 0 ? agg.valueEur / total : 0,
       contractSharePct: totalContracts > 0 ? agg.contracts / totalContracts : 0,
     });
   }
   return out;
 }
 
-/** What part of `whole` this is, 0–1. Null when it is no part of it: nothing above zero to share, or an amount
- *  below zero elsewhere in the sum. The margin is only for floating point. */
-function share(part: number, whole: number): number | null {
-  return whole > 0 && part >= 0 && part <= whole * (1 + 1e-9) ? Math.min(1, part / whole) : null;
-}
-
-/** The share of the EU-funded contracts. With the funding of none of them known, „0%“ would be an answer the data
- *  does not give. */
-const euShare = (eu: number, all: number, contracts: number, known: number | undefined) =>
-  contracts > 0 && known === 0 ? null : share(eu, all);
+/** The part of a sum; unknown when the sum is not above zero. */
+const share = (part: number, whole: number): number | null => (whole > 0 ? part / whole : null);
 
 /** The sum of the contracts as they are now, from the per-procedure rows the profile reads anyway. The live
  *  parts of a profile are shares of it, not of the precomputed total, which can be of an older state. */
@@ -124,15 +113,6 @@ interface UnsummedRow {
   ceilings: number | null;
   ceiling_eur: number | null;
 }
-
-/** The rest of a „top“ list by a stored count of all: unknown when the list was cut nowhere and the count is
- *  of an older state. */
-const more = (all: number, shown: number, limit: number, stale: boolean): number =>
-  stale && shown < limit ? 0 : Math.max(0, all - shown);
-
-/** Rows a profile's two „top“ lists hold. */
-const TOP_AUTHORITIES = 6;
-const TOP_CONTRACTORS = 7;
 
 // ── Company ───────────────────────────────────────────────────────────────────────────────────
 
@@ -206,7 +186,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
           `SELECT t.authority_id, a.name, SUM(c.amount_eur) AS paid, COUNT(*) AS n
          FROM contracts c JOIN tenders t ON t.id = c.tender_id JOIN authorities a ON a.id = t.authority_id
          WHERE c.bidder_id = ? AND c.amount_eur IS NOT NULL
-         GROUP BY t.authority_id ORDER BY paid DESC LIMIT ${TOP_AUTHORITIES}`,
+         GROUP BY t.authority_id ORDER BY paid DESC LIMIT 6`,
         )
         .bind(bidderId)
         .all<{ authority_id: string; name: string; paid: number; n: number }>(),
@@ -226,7 +206,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
                 SUM(CASE WHEN bids_received >= 4 THEN 1 ELSE 0 END) AS four_plus,
                 -- 0 offers on an awarded contract is a source gap, not a count: „няма данни“, so the buckets add up.
                 SUM(CASE WHEN bids_received IS NULL OR bids_received < 1 THEN 1 ELSE 0 END) AS unknown,
-                COUNT(eu_funded) AS eu_known, ${VALUE_LOW_SUM} AS value_low
+                MAX(eu_funded IS NOT NULL) AS eu_known, ${VALUE_LOW_SUM} AS value_low
          FROM contracts c WHERE bidder_id = ? AND amount_eur IS NOT NULL`,
         )
         .bind(bidderId)
@@ -236,7 +216,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
           three: number;
           four_plus: number;
           unknown: number;
-          eu_known: number;
+          eu_known: number | null;
           value_low: number | null;
         }>(),
       // Rows with no summed value: missing ones, and framework agreements, whose ceiling is not spending.
@@ -262,6 +242,8 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
     { contracts: row.contracts, eur: row.won_eur },
     { contracts: pricedNow, eur: wonNow },
   );
+  // Zero is contracts with a value none of which says; an older total can still hold funded ones.
+  const euFundingKnown = bidsRow?.eu_known !== 0 || row.eu_eur !== 0;
   const topAuthorities: AuthorityShare[] = topAuth.results.map((a) => ({
     slug: authoritySlug(a.authority_id),
     name: cleanName(a.name),
@@ -305,7 +287,8 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
     authorities: row.authorities,
     sector: sectorRef(row.primary_sector),
     sectorSharePct: extra?.primary_eur != null ? share(extra.primary_eur, wonNow) : null,
-    euSharePct: euShare(row.eu_eur, row.won_eur, pricedNow, bidsRow?.eu_known),
+    euSharePct: euFundingKnown ? share(row.eu_eur, row.won_eur) : null,
+    euFundingKnown,
     avgBids: extra?.avg_bids != null ? Math.round(extra.avg_bids * 10) / 10 : null,
     periodFirst: row.first_date,
     periodLast: row.last_date,
@@ -317,7 +300,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
     frameworkCeilingEur: suspectRow?.ceiling_eur ?? null,
     frameworkCeilingMissing: frameworkAgreements - (suspectRow?.ceilings ?? 0),
     topAuthorities,
-    moreAuthorities: more(row.authorities, topAuthorities.length, TOP_AUTHORITIES, totalsOutdated),
+    moreAuthorities: Math.max(0, row.authorities - topAuthorities.length),
     procedureMix: toProcedureMix(procRows.results),
     bids,
     topContracts: top.items,
@@ -473,7 +456,7 @@ export async function getAuthority(
         `SELECT c.bidder_id, b.name, b.kind, SUM(c.amount_eur) AS won, COUNT(*) AS n
          FROM contracts c JOIN tenders t ON t.id = c.tender_id JOIN bidders b ON b.id = c.bidder_id
          WHERE t.authority_id = ? AND c.amount_eur IS NOT NULL AND b.kind <> 'unknown'
-         GROUP BY c.bidder_id ORDER BY won DESC LIMIT ${TOP_CONTRACTORS}`,
+         GROUP BY c.bidder_id ORDER BY won DESC LIMIT 7`,
       )
       .bind(authorityId)
       .all<{
@@ -504,12 +487,12 @@ export async function getAuthority(
       .all<ProcRow>(),
     db
       .prepare(
-        `SELECT AVG(c.bids_received) AS avg_bids, COUNT(c.eu_funded) AS eu_known, ${VALUE_LOW_SUM} AS value_low
+        `SELECT AVG(c.bids_received) AS avg_bids, MAX(c.eu_funded IS NOT NULL) AS eu_known, ${VALUE_LOW_SUM} AS value_low
          FROM contracts c JOIN tenders t ON t.id = c.tender_id
          WHERE t.authority_id = ? AND c.amount_eur IS NOT NULL`,
       )
       .bind(authorityId)
-      .first<{ avg_bids: number | null; eu_known: number; value_low: number | null }>(),
+      .first<{ avg_bids: number | null; eu_known: number | null; value_low: number | null }>(),
     // Rows with no summed value: missing ones, and framework agreements, whose ceiling is not spending.
     db
       .prepare(
@@ -534,6 +517,8 @@ export async function getAuthority(
     { contracts: row.contracts, eur: row.spent_eur },
     { contracts: pricedNow, eur: spentNow },
   );
+  // Zero is contracts with a value none of which says; an older total can still hold funded ones.
+  const euFundingKnown = bidsRow?.eu_known !== 0 || row.eu_eur !== 0;
   const topContractors: CompanyShare[] = topComp.results.map((c) => ({
     slug: companySlug(c.bidder_id),
     name: cleanName(c.name),
@@ -585,7 +570,8 @@ export async function getAuthority(
     contracts: row.contracts,
     suppliers: row.suppliers,
     avgEur: row.avg_eur,
-    euSharePct: euShare(row.eu_eur, row.spent_eur, pricedNow, bidsRow?.eu_known),
+    euSharePct: euFundingKnown ? share(row.eu_eur, row.spent_eur) : null,
+    euFundingKnown,
     avgBids: bidsRow?.avg_bids != null ? Math.round(bidsRow.avg_bids * 10) / 10 : null,
     periodFirst: row.first_date,
     periodLast: row.last_date,
@@ -597,7 +583,7 @@ export async function getAuthority(
     frameworkCeilingEur: suspectRow?.ceiling_eur ?? null,
     frameworkCeilingMissing: frameworkAgreements - (suspectRow?.ceilings ?? 0),
     topContractors,
-    moreContractors: more(row.suppliers, topContractors.length, TOP_CONTRACTORS, totalsOutdated),
+    moreContractors: Math.max(0, row.suppliers - topContractors.length),
     sectors,
     sectorsOther,
     procedureMix: toProcedureMix(procRows.results, { counted: true }),
