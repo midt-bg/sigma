@@ -625,6 +625,21 @@ export function fillSlot(
   }
 }
 
+/**
+ * The slot serves these categories and its refresh recomputes them (ADR-0053): a snapshot with other
+ * registers, for example one resumed from an older slot, goes no further.
+ */
+function refuseOtherRegisters(snapshot) {
+  const built = new DatabaseSync(snapshot, { readOnly: true });
+  try {
+    assertAuthorityRegisters((sql) => built.prepare(sql).all(), 'slot snapshot', {
+      categories: true,
+    });
+  } finally {
+    built.close();
+  }
+}
+
 /** A fresh local build with the migrations' schema and the slot's rows. */
 export async function rehydrate(db, name, work, deps = {}) {
   const read = deps.read ?? d1Json;
@@ -1294,6 +1309,8 @@ export function slotOps({
       // The schema comes from the migrations, the rows from the slot: D1 refuses to export a database
       // that holds a virtual table, and the search index is one. Named tables, data only.
       await rehydrate(db, target.name, work, { read, wrangler: cli, sqlite: shell });
+      // Before the hours of the later stages. Without a finished import the registers are still to come.
+      if (done.has('import')) refuseOtherRegisters(db);
       console.log(`resumed from the slot after: ${[...done.keys()].join(', ')}`);
     },
     prepare: () => {
@@ -1459,16 +1476,7 @@ export function slotOps({
     // — without building anything.
     ship: () => {
       stage('ship');
-      // The slot serves these categories and its refresh recomputes them (ADR-0053): a snapshot with other
-      // registers, for example one resumed from an older slot, does not start the ship.
-      const built = new DatabaseSync(snapshot, { readOnly: true });
-      try {
-        assertAuthorityRegisters((sql) => built.prepare(sql).all(), 'slot snapshot', {
-          categories: true,
-        });
-      } finally {
-        built.close();
-      }
+      refuseOtherRegisters(snapshot);
       return finishBuild(target.name, snapshot, work, {
         apply,
         read,

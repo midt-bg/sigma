@@ -178,6 +178,9 @@ gap-aware прозорецът по устройство покрива само
 | `hospitals` | [Регистър на лечебните заведения](https://www.mh.government.bg/bg/administrativni-uslugi/registri/lechebni-zavedeniya/), Министерство на здравеопазването | 28.12.2026 | 369 |
 | `public-enterprises` | [Списък на публичните предприятия](https://appk.government.bg/bg/162), АППК | 18.06.2026 | 260 |
 
+ЕИК на една община е взет от нейно обявление в TED, а не от Административния регистър; източникът е в колоната
+`source` на реда.
+
 Списъците са данни в `scripts/seed-authority-registers.sql`. Генераторът `scripts/authority-registers.mjs`
 чете запазени файлове и описва как се взема нова версия. Кодът приема само версията, която
 `raw_authority_register_versions` назовава: дата, брой, контролна сума и ЕИК като текст от 9 или 13 цифри. Липсващ,

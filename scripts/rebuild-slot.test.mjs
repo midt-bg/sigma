@@ -2658,7 +2658,7 @@ for (const [other, sql, message] of [
     "UPDATE authority_category_basis SET versions = 'hospitals 2020-01-01 1'",
     /slot snapshot: the authority categories came from other registers/,
   ],
-])
+]) {
   test(`a snapshot with other ${other} does not start its ship`, async (t) => {
     const s = builtSlot(t);
     const run = slotRun(s, { runId: 'run-a' });
@@ -2674,6 +2674,18 @@ for (const [other, sql, message] of [
     assert.deepEqual(s.sent, [], 'nothing went into the slot');
     assert.equal(s.receipts().ship, undefined);
   });
+
+  test(`a slot with other ${other} is refused as soon as a resume has read it`, async (t) => {
+    const s = builtSlot(t);
+    await assert.rejects(runRebuild({}, slotRun(s, { runId: 'run-a', stopAfter: 'import' }).ops));
+    s.slot.exec(sql);
+    s.sent.length = 0;
+    const next = slotRun(s, { runId: 'run-b' });
+    await assert.rejects(runRebuild({ resume: true }, next.ops), message);
+    assert.deepEqual(next.ran, ['rehydrate'], 'no later stage ran');
+    assert.deepEqual(s.sent, [], 'nothing went into the slot');
+  });
+}
 
 test('a table the build leaves without saying where it goes stops the build, naming it', async (t) => {
   const s = builtSlot(t);

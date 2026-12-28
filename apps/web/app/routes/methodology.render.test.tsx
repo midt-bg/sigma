@@ -75,6 +75,7 @@ describe('/methodology', () => {
     expect(t).toMatch(/Регистърът на лечебните заведения .*?\(към 28 декември 2026 г\.\)/);
     expect(t).toMatch(/Списъкът на публичните предприятия .*?\(към 18 юни 2026 г\.\)/);
     expect(t).toContain('районните администрации и общинските предприятия не са');
+    expect(t).toContain('на една община ЕИК е взет от обявление в TED, а не от регистъра');
     // The notice gives the kind of a state company in two ways, as raw_public_enterprise_notices reads it.
     expect(t).toContain('като публично предприятие или с дейност „Комунални услуги“');
   });
