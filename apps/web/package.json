@@ -28,7 +28,9 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
     "@cloudflare/vite-plugin": "^1.64.0",
+    "@playwright/test": "^1.62.1",
     "@react-router/dev": "7.18.7",
     "@sigma/test-support": "workspace:*",
     "@tailwindcss/vite": "^4.3.5",
