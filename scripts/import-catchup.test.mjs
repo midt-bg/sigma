@@ -92,8 +92,11 @@ process.exit(0);
 // Same idea for sqlite3: the --work-db path applies the migrations to a throwaway work DB before it ever
 // reaches the catch-up planning we are testing. Nothing here inspects that DB, so a no-op keeps the test
 // about planning rather than about schema. Only the check of the authority registers needs an answer: an
-// empty one (CU_NO_REGISTERS) is a refusal.
+// empty one (CU_NO_REGISTERS) is a refusal. A file that comes on stdin is read to its end, as the real one
+// does: leaving earlier breaks the pipe under the parent, now and then.
 const FAKE_SQLITE3 = `#!${process.execPath}
+import { readFileSync } from 'node:fs';
+if (process.argv.includes('-bail')) readFileSync(0);
 if (process.argv.at(-1).includes('authority_register_eik') && !process.env.CU_NO_REGISTERS)
   process.stdout.write(JSON.stringify(${JSON.stringify(
     REGISTERS.map(({ register }, _, { length }) => ({
