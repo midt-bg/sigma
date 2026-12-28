@@ -3,12 +3,15 @@ import {
   buildSchemaChunks,
   embed,
   EMBED_DIM,
+  ENTITY_NS,
   indexSchemaCorpus,
   MAX_EMBED_CHARS,
   retrieveSchemaContext,
+  SCHEMA_NS,
   semanticSearch,
   type EmbeddingRunner,
   type VectorIndex,
+  type VectorRecord,
 } from './rag';
 
 const vec = () => Array.from({ length: EMBED_DIM }, () => 0.1);
@@ -71,7 +74,8 @@ describe('indexSchemaCorpus', () => {
     const n = await indexSchemaCorpus(ai, index);
     expect(n).toBe(buildSchemaChunks().length);
     expect(index.upserted).toHaveLength(n);
-    expect((index.upserted[0] as { metadata: { ns: string } }).metadata.ns).toBe('schema');
+    const namespaces = index.upserted.map((v) => (v as { namespace?: string }).namespace);
+    expect(new Set(namespaces)).toEqual(new Set([SCHEMA_NS]));
   });
 });
 
@@ -84,11 +88,12 @@ describe('retrieveSchemaContext', () => {
     expect(await retrieveSchemaContext(ai, index, 'обща сума')).toEqual([
       'СУМИРАЙ САМО amount_eur',
     ]);
-    // Pin the namespace filter — a swapped schema/entity filter would poison the prompt yet still map.
-    expect(index.query).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ filter: { ns: 'schema' } }),
-    );
+    // Pin the namespace — a swapped one would poison the prompt yet still map.
+    expect(index.query).toHaveBeenCalledWith(expect.anything(), {
+      topK: 6,
+      returnMetadata: 'all',
+      namespace: SCHEMA_NS,
+    });
   });
 });
 
@@ -100,10 +105,41 @@ describe('semanticSearch', () => {
     ]);
     const out = await semanticSearch(ai, index, 'детски градини');
     expect(out[0]).toMatchObject({ kind: 'company', ref: 'eik:1', title: 'Фирма', score: 0.8 });
-    expect(index.query).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ filter: { ns: 'entity' } }),
-    );
+    expect(index.query).toHaveBeenCalledWith(expect.anything(), {
+      topK: 8,
+      returnMetadata: 'all',
+      namespace: ENTITY_NS,
+    });
+  });
+});
+
+describe('the namespaces of the index (issue #317)', () => {
+  /** Vectorize: a query sees only the vectors of its namespace, whatever the metadata say. */
+  function namespacedIndex(): VectorIndex {
+    const stored: VectorRecord[] = [];
+    return {
+      upsert: async (vectors) => stored.push(...vectors),
+      query: async (_vector, { namespace, topK }) => ({
+        matches: stored
+          .filter((v) => v.namespace === namespace)
+          .slice(0, topK)
+          .map(({ id, metadata }) => ({ id, metadata, score: 1 })),
+      }),
+    };
+  }
+
+  it('finds what was written under the same constant, and never the other kind', async () => {
+    const ai = fakeAI();
+    const index = namespacedIndex();
+    await indexSchemaCorpus(ai, index);
+    expect(await semanticSearch(ai, index, 'детски градини')).toEqual([]);
+
+    const metadata = { kind: 'company', ref: 'eik:1', title: 'ТЕСТ ГРУП ЕООД' };
+    await index.upsert([{ id: 'e1', values: vec(), namespace: ENTITY_NS, metadata }]);
+    expect(await semanticSearch(ai, index, 'детски градини')).toEqual([{ ...metadata, score: 1 }]);
+
+    const context = await retrieveSchemaContext(ai, index, 'обща сума', 1000);
+    expect(context).toEqual(buildSchemaChunks().map((chunk) => chunk.text));
   });
 });
 
