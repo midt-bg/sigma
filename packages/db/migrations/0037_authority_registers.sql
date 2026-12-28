@@ -16,6 +16,12 @@ CREATE TABLE authority_register_eik (
   source     TEXT,             -- where the row comes from, when that is not the register itself
   PRIMARY KEY (register, eik)
 ) WITHOUT ROWID;
+-- The versions the stored categories were worked out from, written in the same batch as the categories. A run
+-- whose window is empty compares them with the ones the code expects, instead of reading every authority.
+CREATE TABLE authority_category_basis (
+  id       INTEGER PRIMARY KEY CHECK (id = 1),
+  versions TEXT NOT NULL
+);
 
 -- Whether any notice named the authority a public enterprise or a utility. The daily refresh sees only its
 -- own window of notices, so without this it could not repeat the category of an authority outside it.

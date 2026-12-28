@@ -96,7 +96,14 @@ process.exit(0);
 const FAKE_SQLITE3 = `#!${process.execPath}
 if (process.argv.at(-1).includes('authority_register_eik') && !process.env.CU_NO_REGISTERS)
   process.stdout.write(JSON.stringify(${JSON.stringify(
-    REGISTERS.map(({ register }) => ({ register, unknown: 0, incomplete: 0, altered: 0 })),
+    REGISTERS.map(({ register }, _, { length }) => ({
+      register,
+      unknown: 0,
+      incomplete: 0,
+      altered: 0,
+      answers: length,
+      stale: 0,
+    })),
   )}));
 process.exit(0);
 `;

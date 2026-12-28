@@ -129,12 +129,12 @@ export function seedSql(registers) {
   return `${out.join('\n')}\n`;
 }
 
-/** The lines of raw_authority_register_check that accept exactly these registers. */
+/** The lines of raw_authority_register_versions that accept exactly these registers. */
 export const expectedLines = (registers) =>
   registers
     .map(
       (r) =>
-        `    (${[r.register, r.typeGroup, r.asOf].map(sql).join(', ')}, ${r.expected}, ${registerChecksum(r.rows)})`,
+        `  (${[r.register, r.typeGroup, r.asOf].map(sql).join(', ')}, ${r.expected}, ${registerChecksum(r.rows)})`,
     )
     .join(',\n');
 
@@ -142,22 +142,29 @@ export const expectedLines = (registers) =>
 export function registerCheckSql(
   schema = readFileSync(new URL('./work-staging-schema.sql', import.meta.url), 'utf8'),
 ) {
-  const view = schema.match(
-    /CREATE VIEW IF NOT EXISTS raw_authority_register_check AS\n([\s\S]+?);\n/,
+  const versions = schema.match(
+    /CREATE VIEW IF NOT EXISTS (raw_authority_register_versions \([^)]+\)) AS\n([\s\S]+?);\n/,
   );
-  if (!view)
+  const check = schema.match(
+    /CREATE VIEW IF NOT EXISTS raw_authority_register_check AS\nWITH ([\s\S]+?);\n/,
+  );
+  if (!versions || !check)
     throw new Error('work-staging-schema.sql does not define raw_authority_register_check');
-  return view[1];
+  return `WITH ${versions[1]} AS (\n${versions[2]}\n), ${check[1]}`;
 }
 
 /**
- * Whether an answer to registerCheckSql() says something about each expected register, once. An empty or cut
- * answer is a read that failed, never a pass.
+ * Whether an answer to registerCheckSql() is whole: it says something about each expected register, once, and
+ * holds as many rows as each of them says there are. An empty or cut answer is a read that failed, never a pass.
  */
 export const isRegisterCheck = (rows) =>
   Array.isArray(rows) &&
   REGISTERS.every(({ register }) => rows.filter((r) => r?.register === register).length === 1) &&
-  rows.every((r) => [r?.unknown, r?.incomplete, r?.altered].every((v) => v === 0 || v === 1));
+  rows.every(
+    (r) =>
+      r?.answers === rows.length &&
+      [r.unknown, r.incomplete, r.altered, r.stale].every((v) => v === 0 || v === 1),
+  );
 
 /** What is wrong with the registers, as `register (why)`. Empty when they are the expected ones. */
 export const registerProblems = (rows) =>
@@ -168,8 +175,15 @@ export const registerProblems = (rows) =>
       return `${r.register} (${why})`;
     });
 
-/** Stops unless the database behind `query` holds exactly the registers this code expects. */
-export function assertAuthorityRegisters(query, where, checkSql = registerCheckSql()) {
+/**
+ * Stops unless the database behind `query` holds exactly the registers this code expects. With `categories`,
+ * also unless its stored categories came from them: a database that is about to be served has them already.
+ */
+export function assertAuthorityRegisters(
+  query,
+  where,
+  { categories = false, checkSql = registerCheckSql() } = {},
+) {
   let rows;
   try {
     rows = query(checkSql);
@@ -188,6 +202,10 @@ export function assertAuthorityRegisters(query, where, checkSql = registerCheckS
     throw new Error(
       `${where}: refusing the authority registers, load scripts/seed-authority-registers.sql: ` +
         problems.join(', '),
+    );
+  if (categories && rows[0].stale)
+    throw new Error(
+      `${where}: the authority categories came from other registers than this code expects, derive them again`,
     );
 }
 

@@ -87,11 +87,11 @@ function version(held = HELD, asOf = '2026-01-01') {
   const registers = REGISTERS.map((definition, i) =>
     checkedRegister({ ...definition, expected: held[i]!.length }, { asOf, rows: held[i]! }),
   );
-  const lines = /( {2}VALUES\n)[\s\S]+?(\n\), held AS)/;
+  const lines = /(VALUES\n) *\('municipalities'[\s\S]+?\)(?=;?\n)(?!,)(?=;|\n\))/;
   expect(REAL_SCHEMA).toMatch(lines);
   return {
     seed: seedSql(registers),
-    schema: REAL_SCHEMA.replace(lines, (_, a, b) => a + expectedLines(registers) + b),
+    schema: REAL_SCHEMA.replace(lines, (_, a) => a + expectedLines(registers)),
   };
 }
 
@@ -165,12 +165,18 @@ it('applies one rule and one guard on both paths', () => {
         new RegExp(`-- @${name} start\\n(?:--.*\\n)*([\\s\\S]+?)-- @${name} end`, 'g'),
       ),
     ].map((m) => m[1]!);
-  // The refresh checks twice: before anything served changes, and in the batch that writes the categories.
   const [guard] = blocks(full, 'authority-registers');
   expect(guard).toContain('raw_authority_register_check');
   expect(blocks(full, 'authority-registers')).toEqual([guard]);
-  expect(blocks(slice, 'authority-registers')).toEqual([guard, guard]);
+  expect(blocks(slice, 'authority-registers')).toEqual([guard]);
   const [write] = blocks(full, 'authority-categories');
+  // The categories read the copy that the guard's batch made, never the loaded registers.
+  expect(guard).toContain('INSERT INTO raw_checked_authority_registers');
+  const rule = /CREATE VIEW IF NOT EXISTS raw_authority_categories AS\n([\s\S]+?);\n/.exec(
+    REAL_SCHEMA,
+  )![1];
+  expect(rule).toContain('raw_checked_authority_registers');
+  expect(rule).not.toContain('authority_register_eik');
   expect(write).toContain('raw_authority_categories');
   expect(blocks(full, 'authority-categories')).toEqual([write]);
   expect(blocks(slice, 'authority-categories')).toEqual([write]);
@@ -311,13 +317,63 @@ describe('a refresh cut between its batches', () => {
   it.each([
     ['emptied', 'DELETE FROM authority_register_eik; DELETE FROM authority_registers;'],
     ['replaced', version(HELD, '2026-03-01').seed],
-  ])('writes no category from registers %s after the first check', (_, sql) => {
+  ])(
+    'takes every category from the registers it checked first, also when they are %s later',
+    (_, sql) => {
+      const state = (db: DatabaseSync) => [
+        categories(db),
+        categories(db, 'authority_totals'),
+        db
+          .prepare('SELECT party_key, name FROM parties ORDER BY 1')
+          .all()
+          .map((r) => ({ ...r })),
+        db
+          .prepare('SELECT * FROM authority_category_basis')
+          .all()
+          .map((r) => ({ ...r })),
+      ];
+      const undisturbed = stored();
+      run(undisturbed);
+      for (const until of names.slice(1)) {
+        const db = stored();
+        run(db, { until, before: () => db.exec(sql) });
+        expect(state(db), `changed before ${until}`).toEqual(state(undisturbed));
+      }
+    },
+  );
+
+  it('a batch that refuses the registers leaves the earlier copy and every served row', () => {
     const db = stored();
-    expect(() => run(db, { until: 'authorities-bidders', before: () => db.exec(sql) })).toThrow(
-      /authority registers of an unknown version/,
+    run(db);
+    const before = [categories(db), db.prepare('SELECT refreshed_at FROM home_totals').get()];
+    db.exec('DELETE FROM authority_register_eik; DELETE FROM authority_registers;');
+    expect(() => run(db)).toThrow(/authority registers of an unknown version/);
+    expect([categories(db), db.prepare('SELECT refreshed_at FROM home_totals').get()]).toEqual(
+      before,
     );
-    expect(categories(db)).toEqual(old);
-    expect(categories(db, 'authority_totals')).toEqual(old);
+  });
+
+  it('writes down the versions the categories came from, in the batch that writes them', () => {
+    const stale = (db: DatabaseSync) =>
+      db
+        .prepare('SELECT DISTINCT stale FROM raw_authority_register_check')
+        .all()
+        .map((r) => r.stale);
+    const writer = names.indexOf('authorities-bidders');
+    for (const [until, answer] of [
+      [names[writer], 1],
+      [names[writer + 1], 0],
+    ] as const) {
+      const db = stored();
+      run(db, { until });
+      expect(stale(db), until).toEqual([answer]);
+    }
+    // A full build cut before its categories: a local file keeps what ran until then.
+    const db = database();
+    derive(db, 'normalize-raw');
+    expect(stale(db)).toEqual([0]);
+    db.exec(read('scripts/normalize-raw.sql').split('-- @authority-categories start')[0]!);
+    expect(stale(db)).toEqual([1]);
   });
 });
 
@@ -407,11 +463,9 @@ describe.each(PATHS)(
       expect(() => derive(db, path)).toThrow(message);
       expect(served()).toEqual(before);
       expect(() =>
-        assertAuthorityRegisters(
-          (check) => db.prepare(check).all(),
-          'test',
-          registerCheckSql(version().schema),
-        ),
+        assertAuthorityRegisters((check) => db.prepare(check).all(), 'test', {
+          checkSql: registerCheckSql(version().schema),
+        }),
       ).toThrow(/^test: /);
     });
 

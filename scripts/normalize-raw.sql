@@ -32,7 +32,8 @@
 
 -- @authority-registers start
 -- The registers behind the categories (ADR-0053) must be the ones this code expects, before anything served
--- changes: the first statement that fails stops the run and names the reason. Same block in refresh-slice.sql.
+-- changes: the first statement that fails stops the run and names the reason. What passed is copied for the
+-- categories. Same block in refresh-slice.sql.
 DROP TABLE IF EXISTS authority_registers_guard;
 CREATE TABLE authority_registers_guard (
   absent INTEGER CONSTRAINT "authority registers are missing, apply migration 0037" CHECK (absent = 0),
@@ -41,11 +42,13 @@ CREATE TABLE authority_registers_guard (
   altered INTEGER CONSTRAINT "authority registers are altered, load scripts/seed-authority-registers.sql" CHECK (altered = 0)
 );
 INSERT INTO authority_registers_guard (absent)
-SELECT COUNT(*) <> 2 FROM sqlite_master
-WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik');
+SELECT COUNT(*) <> 3 FROM sqlite_master
+WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik', 'authority_category_basis');
 INSERT INTO authority_registers_guard (unknown, incomplete, altered)
 SELECT unknown, incomplete, altered FROM raw_authority_register_check;
 DROP TABLE authority_registers_guard;
+DELETE FROM raw_checked_authority_registers;
+INSERT INTO raw_checked_authority_registers (register, eik) SELECT register, eik FROM authority_register_eik;
 -- @authority-registers end
 
 -- Full clear in child→parent order (D1 enforces FKs).
@@ -57,6 +60,7 @@ DROP TABLE IF EXISTS joint_tender_leads;
 DROP TABLE IF EXISTS unp_prefix_authorities;
 DROP TABLE IF EXISTS joint_authority_members;
 DROP TABLE IF EXISTS joint_tender_sources;
+DELETE FROM authority_category_basis; -- first: a build cut before its categories may not pass for a finished one
 DELETE FROM search_index;
 DELETE FROM flow_pairs;
 DELETE FROM company_totals;
@@ -413,6 +417,10 @@ UPDATE authorities SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
 UPDATE authority_totals SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
+-- What the categories came from. The copy was checked against these versions, whatever is loaded now.
+INSERT INTO authority_category_basis (id, versions)
+SELECT 1, GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions WHERE 1 = 1
+ON CONFLICT(id) DO UPDATE SET versions = excluded.versions WHERE versions IS NOT excluded.versions;
 -- @authority-categories end
 DROP TABLE changed_authority_categories;
 

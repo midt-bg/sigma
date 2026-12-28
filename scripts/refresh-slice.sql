@@ -11,7 +11,8 @@
 -- @refresh-batch authority-registers
 -- @authority-registers start
 -- The registers behind the categories (ADR-0053) must be the ones this code expects, before anything served
--- changes: the first statement that fails stops the run and names the reason. Same block in normalize-raw.sql.
+-- changes: the first statement that fails stops the run and names the reason. What passed is copied for the
+-- categories. Same block in normalize-raw.sql.
 DROP TABLE IF EXISTS authority_registers_guard;
 CREATE TABLE authority_registers_guard (
   absent INTEGER CONSTRAINT "authority registers are missing, apply migration 0037" CHECK (absent = 0),
@@ -20,11 +21,13 @@ CREATE TABLE authority_registers_guard (
   altered INTEGER CONSTRAINT "authority registers are altered, load scripts/seed-authority-registers.sql" CHECK (altered = 0)
 );
 INSERT INTO authority_registers_guard (absent)
-SELECT COUNT(*) <> 2 FROM sqlite_master
-WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik');
+SELECT COUNT(*) <> 3 FROM sqlite_master
+WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik', 'authority_category_basis');
 INSERT INTO authority_registers_guard (unknown, incomplete, altered)
 SELECT unknown, incomplete, altered FROM raw_authority_register_check;
 DROP TABLE authority_registers_guard;
+DELETE FROM raw_checked_authority_registers;
+INSERT INTO raw_checked_authority_registers (register, eik) SELECT register, eik FROM authority_register_eik;
 -- @authority-registers end
 
 -- @refresh-batch resolve-annexes
@@ -860,24 +863,8 @@ SELECT unp, authority_id FROM ranked WHERE rn = 1;
 
 -- The category of EVERY authority, by the rule normalize-raw.sql applies (raw_authority_categories,
 -- ADR-0053), so a new version of the registers or a changed name reaches rows stored long ago. The registers
--- are checked again here: a load that changed them since the first batch fails this one, and this batch is
--- atomic, so categories are written only from registers it has checked. Both tables that carry a category
--- change in it too: a run that dies later leaves them equal.
--- @authority-registers start
-DROP TABLE IF EXISTS authority_registers_guard;
-CREATE TABLE authority_registers_guard (
-  absent INTEGER CONSTRAINT "authority registers are missing, apply migration 0037" CHECK (absent = 0),
-  unknown INTEGER CONSTRAINT "authority registers of an unknown version, load scripts/seed-authority-registers.sql" CHECK (unknown = 0),
-  incomplete INTEGER CONSTRAINT "authority registers are incomplete, load scripts/seed-authority-registers.sql" CHECK (incomplete = 0),
-  altered INTEGER CONSTRAINT "authority registers are altered, load scripts/seed-authority-registers.sql" CHECK (altered = 0)
-);
-INSERT INTO authority_registers_guard (absent)
-SELECT COUNT(*) <> 2 FROM sqlite_master
-WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik');
-INSERT INTO authority_registers_guard (unknown, incomplete, altered)
-SELECT unknown, incomplete, altered FROM raw_authority_register_check;
-DROP TABLE authority_registers_guard;
--- @authority-registers end
+-- are the copy the first batch checked. Both tables that carry a category change in this one batch, with the
+-- versions they came from: a run that dies later leaves them equal.
 -- @authority-categories start
 -- Worked out once, then written to both tables that carry it.
 UPDATE authorities SET source_public_enterprise = 1
@@ -891,6 +878,10 @@ UPDATE authorities SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
 UPDATE authority_totals SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
+-- What the categories came from. The copy was checked against these versions, whatever is loaded now.
+INSERT INTO authority_category_basis (id, versions)
+SELECT 1, GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions WHERE 1 = 1
+ON CONFLICT(id) DO UPDATE SET versions = excluded.versions WHERE versions IS NOT excluded.versions;
 -- @authority-categories end
 -- Some of these lie outside the window; authority-totals rebuilds them like any other touched authority.
 INSERT OR IGNORE INTO refresh_touched_authorities (authority_id)

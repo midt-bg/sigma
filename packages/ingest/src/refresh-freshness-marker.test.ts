@@ -61,11 +61,11 @@ describe('the as-of date and the generation move with the served data', () => {
   it('checks the registers and resolves annexes without changing served rows, then moves the generation first thing', () => {
     const [registers, resolution, first] = groups;
     expect(registers!.name).toBe('authority-registers');
-    // Its own scratch table, and nothing else.
+    // Its own scratch table and the copy the categories read, and nothing else.
     expect(
       registers!.statements.filter(
         (s) =>
-          !/^(?:(?:DROP TABLE(?: IF EXISTS)?|CREATE TABLE|INSERT INTO) authority_registers_guard)\b/.test(
+          !/^(?:(?:DROP TABLE(?: IF EXISTS)?|CREATE TABLE|INSERT INTO) authority_registers_guard|(?:DELETE FROM|INSERT INTO) raw_checked_authority_registers)\b/.test(
             s,
           ),
       ),

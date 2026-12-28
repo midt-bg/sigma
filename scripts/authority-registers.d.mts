@@ -34,5 +34,5 @@ export function registerProblems(rows: Record<string, unknown>[]): string[];
 export function assertAuthorityRegisters(
   query: (sql: string) => Record<string, unknown>[],
   where: string,
-  checkSql?: string,
+  options?: { categories?: boolean; checkSql?: string },
 ): void;

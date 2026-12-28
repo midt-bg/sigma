@@ -32,6 +32,14 @@ const definition = { ...municipalities, expected: 2 };
 const A = { eik: eik('99910001'), name: 'Тест А' };
 const B = { eik: eik('99910002'), name: 'Тест Б' };
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
+// What a derive writes down with its categories, by its own statement.
+const CATEGORY_BASIS = [
+  read('./work-staging-schema.sql').match(
+    /^CREATE VIEW IF NOT EXISTS raw_authority_register_versions [\s\S]+?;\n/m,
+  )[0],
+  read('./normalize-raw.sql').match(/^INSERT INTO authority_category_basis [\s\S]+?;\n/m)[0],
+  'DROP VIEW raw_authority_register_versions;',
+].join('');
 
 test('the control digits of 9 and 13 digits, with their second weights', () => {
   assert.ok(isValidEik(A.eik) && isValidEik(eik(`${A.eik}001`)));
@@ -84,17 +92,20 @@ test('a check outside a derive names every register that is not the expected one
     unknown: 0,
     incomplete: 0,
     altered: 0,
+    answers: 3,
+    stale: 0,
   }));
   assert.doesNotThrow(() => assertAuthorityRegisters(() => good, 'x'));
   assert.throws(
     () =>
       assertAuthorityRegisters(
-        () => [
-          { ...good[0], unknown: 1, incomplete: 1, altered: 1 },
-          { ...good[1], incomplete: 1, altered: 1 },
-          { ...good[2], altered: 1 },
-          { ...good[0], register: 'other', unknown: 1 },
-        ],
+        () =>
+          [
+            { ...good[0], unknown: 1, incomplete: 1, altered: 1 },
+            { ...good[1], incomplete: 1, altered: 1 },
+            { ...good[2], altered: 1 },
+            { ...good[0], register: 'other', unknown: 1 },
+          ].map((row) => ({ ...row, answers: 4 })),
         'work DB',
       ),
     /^Error: work DB: .*: municipalities \(unknown version\), hospitals \(incomplete\), public-enterprises \(altered\), other \(unknown version\)$/,
@@ -107,6 +118,9 @@ test('a check outside a derive names every register that is not the expected one
     [good[0], good[0], good[2]],
     [...good.slice(0, 2), { register: 'public-enterprises' }],
     [...good.slice(0, 2), { ...good[2], altered: null }],
+    [...good.slice(0, 2), { ...good[2], stale: undefined }],
+    good.map((row) => ({ ...row, answers: 4 })),
+    good.map(({ answers: _, ...row }) => row),
     [{}],
   ])
     assert.throws(
@@ -120,6 +134,38 @@ test('a check outside a derive names every register that is not the expected one
       }, 'work DB'),
     /cannot be read \(apply the migrations first\): no such table/,
   );
+  // Other registers behind the stored categories matter only to a database that is about to be served.
+  const old = () => good.map((row) => ({ ...row, stale: 1 }));
+  assert.doesNotThrow(() => assertAuthorityRegisters(old, 'served D1'));
+  assert.throws(
+    () => assertAuthorityRegisters(old, 'work DB', { categories: true }),
+    /^Error: work DB: the authority categories came from other registers than this code expects/,
+  );
+});
+
+const migrated = (db) => {
+  const migrations = new URL('../packages/db/migrations/', import.meta.url);
+  for (const file of readdirSync(migrations).sort())
+    if (file.endsWith('.sql')) db.exec(readFileSync(new URL(file, migrations), 'utf8'));
+};
+
+test('an answer cut anywhere is refused, also when all that is missing is a register no code knows', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  migrated(db);
+  db.exec(read('./seed-authority-registers.sql'));
+  const whole = (sql) => db.prepare(sql).all();
+  assert.doesNotThrow(() => assertAuthorityRegisters(whole, 'served D1'));
+  db.exec(
+    "INSERT INTO authority_registers VALUES ('test', 'Тест', 'https://example.test', '2026-12-28', 0)",
+  );
+  assert.throws(() => assertAuthorityRegisters(whole, 'served D1'), /: test \(unknown version\)$/);
+  for (const rows of [1, 2, 3])
+    assert.throws(
+      () => assertAuthorityRegisters((sql) => whole(sql).slice(0, rows), 'served D1'),
+      /gave no full answer for all 3$/,
+      `${rows} of 4 rows`,
+    );
 });
 
 test('ship-domain refuses a work DB with other registers before it calls the target', (t) => {
@@ -141,16 +187,19 @@ test('ship-domain refuses a work DB with other registers before it calls the tar
   const db = new DatabaseSync(workDb);
   t.after(() => db.close());
   assert.match(ship(), /work DB: the authority registers cannot be read/);
-  const migrations = new URL('../packages/db/migrations/', import.meta.url);
-  for (const file of readdirSync(migrations).sort())
-    if (file.endsWith('.sql')) db.exec(readFileSync(new URL(file, migrations), 'utf8'));
+  migrated(db);
   assert.match(ship(), /work DB: refusing the authority registers.*\(unknown version\)/);
   db.exec(read('./seed-authority-registers.sql'));
   db.exec("DELETE FROM authority_register_eik WHERE register = 'hospitals'");
   assert.match(ship(), /hospitals \(incomplete\)/);
-  assert.equal(existsSync(calls), false, 'the target was not reached');
-  // With the expected registers it goes on, and the first call to the target is what stops it here.
+  // The expected registers, but the categories were worked out before them or from others.
   db.exec(read('./seed-authority-registers.sql'));
+  assert.match(ship(), /work DB: the authority categories came from other registers/);
+  db.exec("INSERT INTO authority_category_basis VALUES (1, 'hospitals 2020-01-01 1')");
+  assert.match(ship(), /work DB: the authority categories came from other registers/);
+  assert.equal(existsSync(calls), false, 'the target was not reached');
+  // With both it goes on, and the first call to the target is what stops it here.
+  db.exec(CATEGORY_BASIS);
   assert.doesNotMatch(ship(), /authority registers/);
   assert.match(readFileSync(calls, 'utf8'), /^d1 migrations apply /);
 });
