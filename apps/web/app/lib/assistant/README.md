@@ -8,29 +8,29 @@
 
 ## Какво има (имплементирано)
 
-| Файл                        | Роля                                                          | Спец.        | Проверка  |
-| --------------------------- | ------------------------------------------------------------- | ------------ | --------- |
-| `report-schema.ts`          | Block речник + **сървърно обвързване на стойностите**         | §4, §9.1, §7 | unit      |
-| `sql-guard.ts`              | Read-only структурен guard + LIMIT + byte cap                 | §7, §9.4     | unit      |
-| `sql-ast-guard.ts`          | AST guard: read-only, таблици и функции по списък, LIMIT      | §9.4         | unit      |
-| `describe-schema.ts`        | Куриран речник на данните с капаните                          | §9.2         | unit      |
-| `rag.ts`                    | Vectorize + Workers AI RAG (grounding + semantic search)      | _добавка_    | unit      |
-| `bindings.ts`               | Workers AI → `EmbeddingRunner` без преобразуване на типа      | _добавка_    | unit      |
-| `system-prompt.ts`          | emit-report политика, values-by-reference, data-trust, скелет | §4/§7/§9.10  | unit      |
-| `tool-results.ts`           | D1 редове → хендълнат `QueryResult`                           | §7           | unit      |
-| `eop-fetch.ts`              | `eop_fetch` — валидация + fixed base (no SSRF) + cap          | §9.7         | unit      |
-| `source-link.ts`            | Официални линкове (ЦАИС ЕОП) за цитиране                      | §3           | unit      |
-| `emit-report-schema.ts`     | Структурна валидация + model-facing JSON Schema               | §4           | unit      |
-| `render-format.ts`          | format-by-hint + entity-ref линкове                           | §4           | unit      |
-| `tools.ts`                  | Tool registry (SDK-агностичен) + `finalizeReport`             | §2/§3        | unit      |
-| `log-safety.ts`             | Ред в журнала при грешка: само числа и константи, без текст   | §7           | unit      |
-| `model-quota.ts`            | Общ бюджет на обръщенията към модела: дневен и минутен        | §7           | unit      |
-| `agent.ts`                  | Vercel AI SDK glue: BgGPT през AI Gateway + `streamText`      | §2/§9.5      | typecheck |
-| `routes/assistant.chat.tsx` | Stateless chat ресурс route                                   | §2/§5        | typecheck |
+| Файл                        | Роля                                                          | Спец.        | Проверка |
+| --------------------------- | ------------------------------------------------------------- | ------------ | -------- |
+| `report-schema.ts`          | Block речник + **сървърно обвързване на стойностите**         | §4, §9.1, §7 | unit     |
+| `sql-guard.ts`              | Read-only структурен guard + LIMIT + byte cap                 | §7, §9.4     | unit     |
+| `sql-ast-guard.ts`          | AST guard: read-only, таблици и функции по списък, LIMIT      | §9.4         | unit     |
+| `describe-schema.ts`        | Куриран речник на данните с капаните                          | §9.2         | unit     |
+| `rag.ts`                    | Vectorize + Workers AI RAG (grounding + semantic search)      | _добавка_    | unit     |
+| `bindings.ts`               | Workers AI → `EmbeddingRunner` без преобразуване на типа      | _добавка_    | unit     |
+| `system-prompt.ts`          | emit-report политика, values-by-reference, data-trust, скелет | §4/§7/§9.10  | unit     |
+| `tool-results.ts`           | D1 редове → хендълнат `QueryResult`                           | §7           | unit     |
+| `eop-fetch.ts`              | `eop_fetch` — валидация + fixed base (no SSRF) + cap          | §9.7         | unit     |
+| `source-link.ts`            | Официални линкове (ЦАИС ЕОП) за цитиране                      | §3           | unit     |
+| `emit-report-schema.ts`     | Структурна валидация + model-facing JSON Schema               | §4           | unit     |
+| `render-format.ts`          | format-by-hint + entity-ref линкове                           | §4           | unit     |
+| `tools.ts`                  | Tool registry (SDK-агностичен) + `finalizeReport`             | §2/§3        | unit     |
+| `log-safety.ts`             | Ред в журнала при грешка: само числа и константи, без текст   | §7           | unit     |
+| `model-quota.ts`            | Общ бюджет на обръщенията към модела: дневен и минутен        | §7           | unit     |
+| `agent.ts`                  | Vercel AI SDK glue: BgGPT през AI Gateway + `streamText`      | §2/§9.5      | unit     |
+| `routes/assistant.chat.tsx` | Stateless chat ресурс route                                   | §2/§5        | unit     |
 
-**Проверено:** `pnpm --filter web typecheck` → 0; **150 теста** преминават; `pnpm audit --audit-level=high`
-чист; Prettier чист. Чистите модули са unit-тествани и deploy-независими; agent loop-ът и route-ът са
-typecheck-проверени, но **не са runtime-проверени** (няма `BGGPT_API_KEY` / облачни bindings в тази среда).
+**Проверено:** типовете и тестовете вървят в CI (`pnpm --filter @sigma/web typecheck`, `pnpm test`). Agent
+loop-ът и route-ът се тестват с имитиран доставчик и имитирани bindings, но **не са пускани срещу истински
+модел** (няма `BGGPT_API_KEY` / облачни bindings).
 
 В `run_sql` имената `contracts` и `amendments` сочат към публичните полета, изброени в
 `describe_schema`. Пиши ги без префикс за база. `SELECT *` запазва полетата и реда им от
