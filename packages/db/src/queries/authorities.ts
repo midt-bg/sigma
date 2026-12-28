@@ -8,6 +8,7 @@ import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
 import { filterSignature, keyset, pageCursors } from './keyset';
+import { countedLive, normalizeEu, signedIn } from './list-filters';
 import { lookup } from './lookup';
 import { NAME_KEY, withNameKey } from './name-sort';
 import { prefixIn } from './prefix-in';
@@ -57,17 +58,9 @@ const qs = (n: number) => Array.from({ length: n }, () => '?').join(', ');
 
 const COLS = `authority_id, name, type_group, settlement, region, spent_eur, contracts, suppliers, avg_eur, primary_sector, eu_eur, first_date, last_date`;
 
-function normalizeEu(eu: unknown): 'eu' | 'national' | null {
-  return eu === 'eu' || eu === 'national' ? eu : null;
-}
-
-function needsBase(p: AuthorityListParams): boolean {
-  return Boolean(p.sectors?.length || p.years?.length || normalizeEu(p.eu));
-}
-
 function source(p: AuthorityListParams): { from: string; params: unknown[] } {
   // Keep consumed filter keys in sync with AUTHORITY_FILTER_KEYS and authorityFilterSignature().
-  if (!needsBase(p)) return { from: 'authority_totals', params: [] };
+  if (!countedLive(p)) return { from: 'authority_totals', params: [] };
   const where: string[] = ['c.amount_eur IS NOT NULL'];
   const params: unknown[] = [];
   if (p.sectors?.length) {
@@ -76,7 +69,7 @@ function source(p: AuthorityListParams): { from: string; params: unknown[] } {
     params.push(...sectors.params);
   }
   if (p.years?.length) {
-    const years = prefixIn('c.signed_at', 4, p.years);
+    const years = signedIn(p.years);
     where.push(years.sql);
     params.push(...years.params);
   }
@@ -146,7 +139,7 @@ export async function listAuthorities(
     filterSignature: signature,
     allowedSortCols: Object.values(SORTS).map((s) => s.col),
   });
-  const scoped = needsBase(p);
+  const scoped = countedLive(p);
   const sql = pageSql({ cols: COLS, sortCol: sort.col, from: src.from, scoped, where: ew.sql, ks });
   const binds = [...src.params, ...ew.params, ...ks.params, pageSize + 1];
   type Row = AuthorityTotalsRow & { sort_value: string | number; total?: number };

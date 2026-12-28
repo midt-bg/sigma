@@ -17,6 +17,7 @@ import {
   contractSlug,
 } from './identity';
 import { filterSignature, keyset, pageCursors } from './keyset';
+import { YEAR_KNOWN, YEAR_UNKNOWN, yearUnknown } from './list-filters';
 import { lookup } from './lookup';
 import { searchMatchQuery } from './search';
 
@@ -85,12 +86,6 @@ export function normalizeContractSort(value: string | null | undefined): Contrac
   return value != null && value in SORTS ? (value as ContractSort) : 'value-desc';
 }
 
-// A real signed_at year is YYYY at the head of the date; everything else (null, empty, malformed)
-// lands in the "unknown" bucket, whose facet value/filter token is this sentinel (a non-empty string
-// so it survives the URL round-trip — getMulti drops falsy tokens).
-const YEAR_KNOWN = "substr(c.signed_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'";
-const YEAR_UNKNOWN = 'unknown';
-
 const VALUE_BUCKETS: Record<string, [number, number | null]> = lookup({
   lt100k: [0, 100_000],
   '100k-1m': [100_000, 1_000_000],
@@ -154,12 +149,10 @@ function buildFilters(p: ContractListParams): { sql: string; params: unknown[] }
       ors.push(`substr(c.signed_at, 1, 4) IN (${qs(realYears.length)})`);
       params.push(...realYears);
     }
-    // `NOT (GLOB)` is NULL (falsy) for a NULL signed_at, so spell out the NULL case to match the facet.
     if (wantUnknown) {
-      ors.push(
-        `(c.signed_at IS NULL OR NOT (${YEAR_KNOWN}) OR CAST(substr(c.signed_at, 1, 4) AS INTEGER) > ?)`,
-      );
-      params.push(new Date().getUTCFullYear());
+      const unknown = yearUnknown();
+      ors.push(unknown.sql);
+      params.push(...unknown.params);
     }
     if (ors.length) where.push(ors.length > 1 ? `(${ors.join(' OR ')})` : ors.join(''));
   }

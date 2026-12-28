@@ -8,6 +8,7 @@ import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
 import { filterSignature, keyset, pageCursors } from './keyset';
+import { countedLive, normalizeEu, signedIn } from './list-filters';
 import { lookup } from './lookup';
 import { NAME_KEY, withNameKey } from './name-sort';
 import { prefixIn } from './prefix-in';
@@ -67,20 +68,12 @@ const KINDS = ['company', 'consortium', 'framework_parties'] as const satisfies 
 
 const COLS = `bidder_id, name, kind, ownership_kind, eik, eik_valid, settlement, won_eur, contracts, authorities, primary_sector, eu_eur, first_date, last_date`;
 
-function normalizeEu(eu: unknown): 'eu' | 'national' | null {
-  return eu === 'eu' || eu === 'national' ? eu : null;
-}
-
-function needsBase(p: CompanyListParams): boolean {
-  return Boolean(p.sectors?.length || p.years?.length || normalizeEu(p.eu));
-}
-
 /**
  * The FROM source: the rollup table, or a scoped base-aggregation CTE for sector/year/EU cross-cuts.
  * Keep consumed filter keys in sync with COMPANY_FILTER_KEYS and companyFilterSignature().
  */
 function source(p: CompanyListParams): { from: string; params: unknown[] } {
-  if (!needsBase(p)) return { from: 'company_totals', params: [] };
+  if (!countedLive(p)) return { from: 'company_totals', params: [] };
   const where: string[] = ['c.amount_eur IS NOT NULL'];
   const params: unknown[] = [];
   if (p.sectors?.length) {
@@ -89,7 +82,7 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
     params.push(...sectors.params);
   }
   if (p.years?.length) {
-    const years = prefixIn('c.signed_at', 4, p.years);
+    const years = signedIn(p.years);
     where.push(years.sql);
     params.push(...years.params);
   }
@@ -164,7 +157,7 @@ export async function listCompanies(
     filterSignature: signature,
     allowedSortCols: Object.values(SORTS).map((s) => s.col),
   });
-  const scoped = needsBase(p);
+  const scoped = countedLive(p);
   const sql = pageSql({ cols: COLS, sortCol: sort.col, from: src.from, scoped, where: ew.sql, ks });
   const binds = [...src.params, ...ew.params, ...ks.params, pageSize + 1];
   type Row = CompanyTotalsRow & { sort_value: string | number; total?: number };

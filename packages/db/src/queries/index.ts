@@ -9,6 +9,7 @@ export * from './rows';
 export * from './home';
 export * from './corpus';
 export * from './methodology';
+export { countedLive, normalizeEu } from './list-filters';
 export * from './companies';
 export * from './authorities';
 export * from './contracts';
