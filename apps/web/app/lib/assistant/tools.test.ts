@@ -461,7 +461,7 @@ describe('the budget shared by eop_fetch and semantic_search (issue #155)', () =
           : runTool('semantic_search', { query: 'детски градини' }, c),
       ),
     );
-    const refused = answers.map((answer) => /Лимитът за външни справки/.test(answer));
+    const refused = answers.map((answer) => /Лимитът за външни справки.*непълни/.test(answer));
     expect(refused).toEqual(answers.map((_, i) => i >= MAX_SERVICE_CALLS));
     expect(run).toHaveBeenCalledTimes(3);
     expect(query).toHaveBeenCalledTimes(3);

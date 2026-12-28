@@ -41,7 +41,7 @@ export function resolveRowsReadBudget(raw: string | undefined): number {
  */
 export const MAX_SERVICE_CALLS = 5;
 const SERVICE_CALLS_SPENT =
-  'Лимитът за външни справки в този ход е изчерпан. Отговори с наличните данни.';
+  'Лимитът за външни справки в този ход е изчерпан. Отговори с наличните данни и посочи, че са непълни.';
 
 export interface ToolContext {
   db: D1Database;
