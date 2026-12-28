@@ -449,6 +449,24 @@ describe('/companies/:eik — procurement profile', () => {
     expect(links()).toEqual(['/companies/test-group?page=2#joint-contracts', undefined]);
   });
 
+  it('counts the agreements in the length of a long list, and not as contracts', async () => {
+    await mount({
+      ...baseData,
+      company: ownCompany,
+      jointContracts: jointList([jointContract, agreement], {
+        joint: 104,
+        agreements: 3,
+        page: 2,
+        pageCount: 2,
+      }),
+    });
+    expect(section('joint-contracts')!.textContent).toContain('Показани са 101–102 от 107.');
+    expect(jointFact()!.querySelector('a')?.textContent).toBe('104 договора');
+    expect(container.querySelector('.paging-status')?.textContent).toContain(
+      'по 100 на страница (записи)',
+    );
+  });
+
   it('has no pager when the list fits on one page', async () => {
     await mount({ ...baseData, company: ownCompany });
     expect(container.querySelector('.paging')).toBeNull();

@@ -349,7 +349,7 @@ function JointContracts({ contracts }: { contracts: ParticipantContracts | null 
             nextHref: page < pageCount ? pageHref(page + 1) : null,
           }}
           pageSize={pageSize}
-          unit="договори"
+          unit="записи"
         />
       )}
     </Section>

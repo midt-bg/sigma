@@ -130,6 +130,31 @@ test('the list has a second page with the next contracts, and a way back', async
   await expect(titles(page)).toHaveText(first);
 });
 
+test('the pages of the list hold every contract once, and the last one only the rest', async ({
+  page,
+}) => {
+  await open(page, '/contracts');
+  const pager = page.getByRole('navigation', { name: 'Навигация по страници' });
+  const next = pager.getByRole('link', { name: 'Следваща' });
+  const seen: string[] = [];
+  for (let n = 1; n <= 9; n += 1) {
+    if (n > 1) await next.click();
+    await expect(pager).toContainText(`Страница ${n} от 9`);
+    // 125 contracts, 15 a page.
+    await expect(titles(page)).toHaveCount(n < 9 ? 15 : 5);
+    seen.push(
+      ...(await titles(page).evaluateAll((links) => links.map((a) => a.getAttribute('href')!))),
+    );
+  }
+  expect(new Set(seen).size).toBe(125);
+  await expect(next).toHaveCount(0);
+  await expect(pager.getByText('Следваща')).toHaveAttribute('aria-disabled', 'true');
+
+  await pager.getByRole('link', { name: 'Предишна' }).click();
+  await expect(pager).toContainText('Страница 8 от 9');
+  await expect(titles(page)).toHaveCount(15);
+});
+
 test('a contract opens from the list with its parties, value and annex', async ({ page }) => {
   await open(page, '/contracts?sort=date-asc&year=2024');
   await page.getByRole('link', { name: MICROSCOPES }).click();
