@@ -221,10 +221,19 @@ describe('the shared budget of model calls (issue #135)', () => {
   });
 
   it('has a message only for a spent budget', () => {
-    expect(quotaMessage(new ModelQuotaError('quota_day_spent'))).toMatch(/Дневният лимит/);
-    expect(quotaMessage(new ModelQuotaError('quota_minute_spent'))).toMatch(/след минута/);
-    expect(quotaMessage(new ModelQuotaError('quota_unavailable'))).toBeUndefined();
-    expect(quotaMessage(new Error('друго'))).toBeUndefined();
-    expect(quotaMessage(undefined)).toBeUndefined();
+    const day = new ModelQuotaError('quota_day_spent');
+    const minute = new ModelQuotaError('quota_minute_spent');
+    expect(quotaMessage(day, false)).toBe(
+      'Дневният лимит на асистента е изчерпан. Опитай отново утре.',
+    );
+    expect(quotaMessage(minute, false)).toBe(
+      'Асистентът е зает в момента. Опитай отново след минута.',
+    );
+    for (const error of [day, minute]) {
+      expect(quotaMessage(error, true)).toContain('. Готовите справки остават. ');
+    }
+    for (const other of [new ModelQuotaError('quota_unavailable'), new Error('друго'), undefined]) {
+      expect(quotaMessage(other, true)).toBeUndefined();
+    }
   });
 });

@@ -58,6 +58,8 @@ export interface ToolContext {
   rowsReadBudget?: number;
   // Calls made so far against MAX_SERVICE_CALLS.
   serviceCalls?: number;
+  // Set once the turn has a finished report, which the visitor keeps if the turn then fails.
+  reportReady?: boolean;
   // Aborted when the client goes away, so that a download stops with the turn.
   abortSignal?: AbortSignal;
   // The actual latest user message text, set by the chat route. bindReport uses it as the
@@ -257,5 +259,7 @@ export function finalizeReport(input: unknown, ctx: ToolContext): BindResult {
   if (!shape.ok) return { ok: false, errors: shape.errors };
   // The route sets ctx.userQuestion to the real user message — it owns the displayed question so the
   // model's echo cannot smuggle an unbound number into the question slot (§9.1, review #80).
-  return bindReport(shape.value, ctx.results, { question: ctx.userQuestion });
+  const bound = bindReport(shape.value, ctx.results, { question: ctx.userQuestion });
+  if (bound.ok) ctx.reportReady = true;
+  return bound;
 }

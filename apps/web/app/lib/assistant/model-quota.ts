@@ -148,17 +148,21 @@ export async function takeModelCall(
   throw new ModelQuotaError('quota_unavailable', failure);
 }
 
-/** What the visitor reads when the budget refused the call; undefined for any other failure. */
-export function quotaMessage(error: unknown): string | undefined {
+/**
+ * What the visitor reads when the budget refused the call; undefined for any other failure. `reportReady`
+ * says that the turn has already shown a finished report, which stays.
+ */
+export function quotaMessage(error: unknown, reportReady: boolean): string | undefined {
   // The SDK wraps a refused retry in a RetryError.
   const refusal =
     error instanceof Error && 'lastError' in error && error.lastError ? error.lastError : error;
   if (!(refusal instanceof ModelQuotaError)) return undefined;
+  const kept = reportReady ? ' Готовите справки остават.' : '';
   if (refusal.reason === 'quota_day_spent') {
-    return 'Дневният лимит на асистента е изчерпан. Готовите справки остават. Опитай отново утре.';
+    return `Дневният лимит на асистента е изчерпан.${kept} Опитай отново утре.`;
   }
   if (refusal.reason === 'quota_minute_spent') {
-    return 'Асистентът е зает в момента. Готовите справки остават. Опитай отново след минута.';
+    return `Асистентът е зает в момента.${kept} Опитай отново след минута.`;
   }
   return undefined;
 }
