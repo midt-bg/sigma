@@ -1,0 +1,93 @@
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { d1FromSqlite } from '@sigma/test-support';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getPartyTotals } from './details';
+
+// The numbers of a profile and of the links to it, over the real migrations and precompute. Every name is
+// invented. „ТЕСТ ГРУП“ has 4 contracts with a value, 2 without one and a framework agreement: 7 in its list.
+
+const root = resolve(import.meta.dirname, '../../../..');
+const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
+const migrationDir = 'packages/db/migrations';
+
+const MIXED = { authorityId: 'auth:000000101', bidderId: 'eik:000000201' };
+const UNPRICED = { authorityId: 'auth:000000102', bidderId: 'eik:000000202' };
+const ZERO_SUM = { authorityId: 'auth:000000103', bidderId: 'eik:000000203' };
+const NO_CONTRACTS = { authorityId: 'auth:000000104', bidderId: 'eik:000000204' };
+
+let sqlite: DatabaseSync;
+let db: D1Database;
+
+beforeEach(() => {
+  sqlite = new DatabaseSync(':memory:');
+  for (const name of readdirSync(resolve(root, migrationDir))
+    .filter((name) => name.endsWith('.sql'))
+    .sort())
+    sqlite.exec(read(`${migrationDir}/${name}`));
+  sqlite.exec(`
+    INSERT INTO authorities (id, name, bulstat, type_group, settlement, region) VALUES
+      ('auth:000000101', 'Община Тест', '000000101', 'община', 'Тестово', 'Тестова'),
+      ('auth:000000102', 'Община Празна', '000000102', 'община', 'Празно', 'Тестова'),
+      ('auth:000000103', 'Община Нула', '000000103', 'община', 'Нулево', 'Тестова'),
+      ('auth:000000104', 'Община Без Договори', '000000104', 'община', NULL, NULL);
+    INSERT INTO bidders (id, name, eik_normalized, eik_valid, kind, settlement) VALUES
+      ('eik:000000201', 'ТЕСТ ГРУП ЕООД', '000000201', 1, 'company', 'Тестово'),
+      ('eik:000000202', 'ТЕСТ ПРАЗНА ООД', '000000202', 1, 'company', NULL),
+      ('eik:000000203', 'ТЕСТ НУЛА АД', '000000203', 1, 'company', NULL),
+      ('eik:000000204', 'ТЕСТ УЧАСТНИК ООД', '000000204', 1, 'company', NULL);
+    INSERT INTO tenders (id, source_id, title, authority_id, status, procedure_type, cpv_code) VALUES
+      ('t:1', 'T-1', 'Поръчка 1', 'auth:000000101', 'awarded', 'открита процедура', '45000000'),
+      ('t:2', 'T-2', 'Поръчка 2', 'auth:000000101', 'awarded', 'публично състезание', '72000000'),
+      ('t:3', 'T-3', 'Поръчка 3', 'auth:000000102', 'awarded', 'открита процедура', '33000000'),
+      ('t:4', 'T-4', 'Поръчка 4', 'auth:000000103', 'awarded', 'открита процедура', '33000000');
+    INSERT INTO contracts
+      (id, tender_id, bidder_id, amount, currency, signed_at, bids_received, eu_funded, value_flag, amount_eur, signing_value_eur, framework)
+    VALUES
+      ('c:m1', 't:1', 'eik:000000201', 1000, 'EUR', '2024-01-10', 1, 1, 'ok', 1000, 1000, 0),
+      ('c:m2', 't:1', 'eik:000000201', 2000, 'EUR', '2024-02-10', 2, 0, 'ok', 2000, 2000, 0),
+      ('c:m3', 't:2', 'eik:000000201', 5000, 'EUR', '2024-03-10', 3, 0, 'ok', 5000, 5000, 0),
+      ('c:m4', 't:2', 'eik:000000201', 7, 'EUR', '2024-04-10', 4, 0, 'value_low', 7, 7, 0),
+      ('c:m5', 't:1', 'eik:000000201', 9, 'EUR', '2024-05-10', 1, 0, 'value_suspect', NULL, NULL, 0),
+      ('c:m6', 't:1', 'eik:000000201', 9, 'EUR', '2024-06-10', 1, 0, 'value_suspect', NULL, NULL, 0),
+      ('c:m7', 't:1', 'eik:000000201', 90000, 'EUR', '2024-07-10', 1, 0, 'ok', NULL, 90000, 2),
+      ('c:u1', 't:3', 'eik:000000202', 9, 'EUR', '2024-05-10', 1, 0, 'value_suspect', NULL, NULL, 0),
+      ('c:u2', 't:3', 'eik:000000202', 9, 'EUR', '2024-06-10', 1, 0, 'value_suspect', NULL, NULL, 0),
+      ('c:u3', 't:3', 'eik:000000202', 70000, 'EUR', '2024-07-10', 1, 0, 'ok', NULL, 70000, 2),
+      ('c:z1', 't:4', 'eik:000000203', 5, 'EUR', '2024-05-10', 1, 0, 'value_low', 5, 5, 0),
+      ('c:z2', 't:4', 'eik:000000203', -5, 'EUR', '2024-06-10', 1, 0, 'value_low', -5, -5, 0);`);
+  sqlite.exec(read('scripts/precompute.sql'));
+  db = d1FromSqlite(sqlite);
+});
+
+afterEach(() => sqlite.close());
+
+const totals = async ({ authorityId, bidderId }: typeof MIXED) => [
+  await getPartyTotals(db, { authorityId }),
+  await getPartyTotals(db, { bidderId }),
+];
+const both = (contracts: number, valueEur: number) => [
+  { contracts, valueEur },
+  { contracts, valueEur },
+];
+
+describe('getPartyTotals', () => {
+  it('counts what the rollups hold, and tells a true zero from a missing row', async () => {
+    expect(await totals(MIXED)).toEqual(both(4, 8007));
+    expect(await totals(ZERO_SUM)).toEqual(both(2, 0));
+    expect(await totals(UNPRICED)).toEqual(both(0, 0));
+    expect(await totals(NO_CONTRACTS)).toEqual(both(0, 0));
+    // The rollups have a row for a sum of zero, and none for no contract with a value.
+    const rows = (table: string, id: string) =>
+      sqlite.prepare(`SELECT ${id} AS id, contracts FROM ${table} ORDER BY ${id}`).all();
+    expect(rows('company_totals', 'bidder_id')).toEqual([
+      { id: MIXED.bidderId, contracts: 4 },
+      { id: ZERO_SUM.bidderId, contracts: 2 },
+    ]);
+    expect(rows('authority_totals', 'authority_id')).toEqual([
+      { id: MIXED.authorityId, contracts: 4 },
+      { id: ZERO_SUM.authorityId, contracts: 2 },
+    ]);
+  });
+});

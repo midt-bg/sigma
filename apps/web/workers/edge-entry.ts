@@ -9,9 +9,10 @@ export function edgeTtl(headers: Headers): number {
   return Number.isSafeInteger(seconds) ? Math.min(seconds, MAX_SERVING_MS / 1000) : 0;
 }
 
-// What a page can be served without: the footer's coverage figures (app/root.tsx) and a company's joint
-// contracts (app/routes/company.tsx). A page without both names one of them.
-export type DegradedPart = 'footer' | 'joint-contracts';
+// What a page can be served without: the footer's coverage figures (app/root.tsx), a company's joint
+// contracts (app/routes/company.tsx) and the totals of a contract's parties (app/routes/contract.tsx).
+// A page without two of them names one.
+export type DegradedPart = 'footer' | 'joint-contracts' | 'party-totals';
 
 // As long as a 503 asks a client to wait (Retry-After, app.ts): long enough to shield an overloaded
 // D1 from the same page again, short enough that the full page is back soon after it recovers.

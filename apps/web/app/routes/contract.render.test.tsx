@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ContractDetail, ContractParty } from '@sigma/api-contract';
-import { fakeD1 } from '@sigma/test-support';
+import { fakeD1, throwingD1 } from '@sigma/test-support';
 import {
   createRequestHandler,
   Meta,
@@ -190,13 +190,17 @@ function fixture(overrides: Partial<ContractDetail> = {}): ContractDetail {
   };
 }
 
-async function render(contract: ContractDetail | null) {
+async function render(
+  contract: ContractDetail | null,
+  { DB = db, markDegraded = vi.fn() }: { DB?: D1Database; markDegraded?: () => void } = {},
+) {
   getContract.mockResolvedValueOnce(contract);
   const request = new Request(`${origin}/contracts/${slug}`, {
     headers: { 'User-Agent': 'Googlebot' },
   });
   const response = await handle(request, {
-    cloudflare: { env: { DB: db }, ctx: {} } as AppLoadContext['cloudflare'],
+    cloudflare: { env: { DB }, ctx: {} } as AppLoadContext['cloudflare'],
+    markDegraded,
   });
   const document = new DOMParser().parseFromString(await response.text(), 'text/html');
   return { response, document };
@@ -640,6 +644,63 @@ describe('contract document', () => {
     expect(parties.querySelector('a[aria-label*="ЕИК ТЕСТ"]')).toBeNull();
     expect(text(section(document, 'amendments'))).toContain('1 анекс');
     expect(text(section(document, 'amendments'))).not.toContain('не ги потвърждава');
+  });
+
+  // The link to each party's contracts, by its accessible name: the numbers are part of it.
+  const partyLinks = (document: Document) =>
+    [...section(document, 'who').querySelectorAll('.linklist li:first-child a')].map(text);
+  const uncounted = { totalContracts: 0, totalEur: 0 };
+
+  it('names the totals of the parties as those of the contracts with a value', async () => {
+    const markDegraded = vi.fn();
+    // `db` answers no statement, so a read beside getContract would fail the page.
+    const { document } = await render(fixture(), { markDegraded });
+    expect(partyLinks(document)).toEqual([
+      '→ Всички договори на институцията (8 договора със стойност, 4 хил. €)',
+      '→ Всички договори на изпълнителя (1 договор със стойност, 600 €)',
+    ]);
+    expect(markDegraded).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no contract with a value', 0, 0, '0 договора със стойност, 0 €'],
+    ['contracts that add up to zero', 2, 0, '2 договора със стойност, 0 €'],
+    ['totals the rollup has lost', 3, 5_000, '3 договора със стойност, 5 хил. €'],
+  ])('counts %s live when a party has no row in the rollups', async (_, contracts, eur, shown) => {
+    const live = fakeD1([{ when: 'amount_eur IS NOT NULL', first: { contracts, valueEur: eur } }]);
+    const { document } = await render(
+      fixture({
+        authority: { ...party, ...uncounted },
+        bidder: { ...bidder, ...uncounted, slug: '000000201' },
+      }),
+      { DB: live.db },
+    );
+    expect(partyLinks(document)).toEqual([
+      `→ Всички договори на институцията (${shown})`,
+      `→ Всички договори на изпълнителя (${shown})`,
+    ]);
+    expect(live.calls.map((call) => call.binds)).toEqual([
+      ['auth:fixture-authority'],
+      ['eik:000000201'],
+    ]);
+  });
+
+  it('keeps the links and says the totals are unknown when they cannot be read', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const markDegraded = vi.fn();
+    const { response, document } = await render(
+      fixture({ authority: { ...party, ...uncounted } }),
+      { DB: throwingD1().db, markDegraded },
+    );
+    expect(response.status).toBe(200);
+    expect(partyLinks(document)).toEqual([
+      '→ Всички договори на институцията (броят и сумата временно не са налични)',
+      '→ Всички договори на изпълнителя (1 договор със стойност, 600 €)',
+    ]);
+    expect(markDegraded).toHaveBeenCalledExactlyOnceWith('party-totals');
+    expect(error).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
   });
 
   it('returns a 404 for an unknown encoded contract', async () => {

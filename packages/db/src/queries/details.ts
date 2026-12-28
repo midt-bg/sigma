@@ -507,6 +507,37 @@ export async function getAuthority(
 
 // ── Contract ──────────────────────────────────────────────────────────────────────────────────
 
+export interface PartyTotals {
+  contracts: number;
+  valueEur: number;
+}
+
+/**
+ * The summed contracts of one party, counted live. The rollups hold no row for a party with none, so a
+ * missing row alone does not say whether the number is a true zero or the rollup is not there: this does.
+ */
+export async function getPartyTotals(
+  db: D1Database,
+  party: { authorityId: string } | { bidderId: string },
+): Promise<PartyTotals> {
+  const [from, id] =
+    'authorityId' in party
+      ? [
+          'contracts c JOIN tenders t ON t.id = c.tender_id WHERE t.authority_id = ?',
+          party.authorityId,
+        ]
+      : ['contracts c WHERE c.bidder_id = ?', party.bidderId];
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS contracts, COALESCE(SUM(c.amount_eur), 0) AS valueEur
+       FROM ${from} AND c.amount_eur IS NOT NULL`,
+    )
+    .bind(id)
+    .first<PartyTotals>();
+  if (!row) throw new Error('party totals: no row');
+  return row;
+}
+
 const foldName = (s: string): string => s.toLocaleLowerCase('bg').replace(/\s+/g, ' ').trim();
 
 interface ContractDetailRow {
