@@ -1111,10 +1111,16 @@ export async function verifySlot(
   }
   // Last before the stamp: the version says the categories came from these registers (ADR-0053), and equal
   // counts do not show a changed date or row.
-  const registers = registerProblems(read(registerCheckSql(), isRegisterCheck));
+  const answer = read(registerCheckSql(), isRegisterCheck);
+  const registers = registerProblems(answer);
   if (registers.length)
     throw new SlotVerdict(
       `${name} holds other authority registers than this code expects: ${registers.join(', ')}. ` +
+        'It gets no version: build it again',
+    );
+  if (answer[0].stale)
+    throw new SlotVerdict(
+      `${name} holds authority categories from other registers than this code expects. ` +
         'It gets no version: build it again',
     );
   const at = (now ?? (() => new Date().toISOString()))();
@@ -1457,7 +1463,9 @@ export function slotOps({
       // registers, for example one resumed from an older slot, does not start the ship.
       const built = new DatabaseSync(snapshot, { readOnly: true });
       try {
-        assertAuthorityRegisters((sql) => built.prepare(sql).all(), 'slot snapshot');
+        assertAuthorityRegisters((sql) => built.prepare(sql).all(), 'slot snapshot', {
+          categories: true,
+        });
       } finally {
         built.close();
       }

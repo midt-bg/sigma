@@ -69,6 +69,7 @@ test('the slot takes the served tables only, parents first, with DDL safe on a m
         'contracts',
         'raw_contracts',
         'raw_ocds_party_screening',
+        'raw_checked_authority_registers',
         'raw_ocds_authority_keys',
         'raw_ocds_authority_moves',
         'raw_ocds_tender_selections',
@@ -386,9 +387,19 @@ test('the slot records the rules that built it, in one row', () => {
   assert.throws(() => dataVersionSql({ version: '2', builtAt: 'x' }), /Invalid data version/);
 });
 
-// The registers a derive needs (ADR-0053), and what a built snapshot holds: them, an authority and a bidder.
+// The registers a derive needs (ADR-0053), what it writes down with the categories (by its own statement), and
+// what a built snapshot holds: both, an authority and a bidder.
 const AUTHORITY_REGISTERS = readFileSync('scripts/seed-authority-registers.sql', 'utf8');
-const BUILT_ROWS = AUTHORITY_REGISTERS.match(/^ {2}\('/gm).length + 2;
+const CATEGORY_BASIS = [
+  readFileSync('scripts/work-staging-schema.sql', 'utf8').match(
+    /^CREATE VIEW IF NOT EXISTS raw_authority_register_versions [\s\S]+?;\n/m,
+  )[0],
+  readFileSync('scripts/normalize-raw.sql', 'utf8').match(
+    /^INSERT INTO authority_category_basis [\s\S]+?;\n/m,
+  )[0],
+  'DROP VIEW raw_authority_register_versions;',
+].join('');
+const BUILT_ROWS = AUTHORITY_REGISTERS.match(/^ {2}\('/gm).length + 3;
 
 // A slot and a finished snapshot, both shaped by the migrations, the snapshot with a few rows. The slot is
 // reached through the same seams as D1: `apply` runs a file, `answer` one read — the latter failing as D1
@@ -412,6 +423,7 @@ function builtSlot(t) {
     slot.exec(sql);
   }
   source.exec(AUTHORITY_REGISTERS);
+  source.exec(CATEGORY_BASIS);
   source.exec(`INSERT INTO authorities (id, name) VALUES ('auth:test', 'Община Тест');
     INSERT INTO bidders (id, name) VALUES ('bidder:test', 'ТЕСТ ГРУП ЕООД');`);
   source.close();
@@ -657,7 +669,11 @@ test('a slot whose registers changed after its ship gets no version', async (t) 
     "UPDATE authority_register_eik SET eik = eik || ' ' WHERE register = 'hospitals'",
     /other authority registers.*: hospitals \(altered\)/,
   );
-  s.slot.exec(AUTHORITY_REGISTERS);
+  await refused(
+    "UPDATE authority_category_basis SET versions = 'hospitals 2020-01-01 1'",
+    /authority categories from other registers/,
+  );
+  s.slot.exec(CATEGORY_BASIS);
   assert.equal((await verify()).version, 7);
 });
 
@@ -2631,26 +2647,33 @@ test('every table the build leaves is either taken by the slot or left out by na
   }
 });
 
-test('a snapshot with other authority registers does not start its ship', async (t) => {
-  const s = builtSlot(t);
-  const run = slotRun(s, { runId: 'run-a' });
-  const ship = run.ops.ship;
-  run.ops.ship = () => {
-    const snapshot = new DatabaseSync(join(run.work, 'declarations', 'backfill.sqlite'));
-    snapshot.exec(
-      "UPDATE authority_registers SET as_of = '2020-01-01' WHERE register = 'hospitals'",
-    );
-    snapshot.close();
-    s.sent.length = 0;
-    return ship();
-  };
-  await assert.rejects(
-    runRebuild({}, run.ops),
+for (const [other, sql, message] of [
+  [
+    'authority registers',
+    "UPDATE authority_registers SET as_of = '2020-01-01' WHERE register = 'hospitals'",
     /slot snapshot: refusing the authority registers.*hospitals \(unknown version\)/,
-  );
-  assert.deepEqual(s.sent, [], 'nothing went into the slot');
-  assert.equal(s.receipts().ship, undefined);
-});
+  ],
+  [
+    'registers behind its categories',
+    "UPDATE authority_category_basis SET versions = 'hospitals 2020-01-01 1'",
+    /slot snapshot: the authority categories came from other registers/,
+  ],
+])
+  test(`a snapshot with other ${other} does not start its ship`, async (t) => {
+    const s = builtSlot(t);
+    const run = slotRun(s, { runId: 'run-a' });
+    const ship = run.ops.ship;
+    run.ops.ship = () => {
+      const snapshot = new DatabaseSync(join(run.work, 'declarations', 'backfill.sqlite'));
+      snapshot.exec(sql);
+      snapshot.close();
+      s.sent.length = 0;
+      return ship();
+    };
+    await assert.rejects(runRebuild({}, run.ops), message);
+    assert.deepEqual(s.sent, [], 'nothing went into the slot');
+    assert.equal(s.receipts().ship, undefined);
+  });
 
 test('a table the build leaves without saying where it goes stops the build, naming it', async (t) => {
   const s = builtSlot(t);

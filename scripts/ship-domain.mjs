@@ -21,6 +21,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const apiDir = resolve(root, 'apps/web');
 const TABLES = [
   'authorities',
+  'authority_category_basis',
   'bidders',
   'tenders',
   'lots',
@@ -136,8 +137,9 @@ function applySqlChunks(label, statementSource) {
   flush();
 }
 
-// The categories in the work DB came from its registers (ADR-0053): refuse others before the target changes.
-assertAuthorityRegisters(sqliteJson, 'work DB');
+// The target serves the categories of the work DB (ADR-0053): refuse other registers, and categories that came
+// from others, before the target changes.
+assertAuthorityRegisters(sqliteJson, 'work DB', { categories: true });
 
 console.log(`==> shipping ${workDb} to D1 ${remote ? 'remote' : 'local'}`);
 if (remote) {

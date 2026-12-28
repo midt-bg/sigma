@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +41,14 @@ describe('ship-domain', () => {
       for (const file of BASE_SCHEMA) readScript(workDb, file);
       readScript(workDb, resolve(root, 'packages/db/migrations/0037_authority_registers.sql'));
       readScript(workDb, resolve(root, 'scripts/seed-authority-registers.sql'));
+      // The derive writes down which registers its categories came from.
+      const versions = readFileSync(resolve(root, 'scripts/work-staging-schema.sql'), 'utf8').match(
+        /^CREATE VIEW IF NOT EXISTS raw_authority_register_versions [\s\S]+?;\n/m,
+      )![0];
+      const basis = readFileSync(resolve(root, 'scripts/normalize-raw.sql'), 'utf8').match(
+        /^INSERT INTO authority_category_basis [\s\S]+?;\n/m,
+      )![0];
+      sqlite(workDb, `${versions}${basis}DROP VIEW raw_authority_register_versions;`);
       sqlite(
         workDb,
         `INSERT INTO authorities (id, name, bulstat, type) VALUES ('auth:1', 'Authority line 1
