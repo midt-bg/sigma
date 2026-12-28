@@ -81,6 +81,22 @@ describe('handleRequest — .data twins are throttled before the loader runs (#1
     });
   }
 
+  it.each(['/assistant/chat', '/assistant/chat.data', '//assistant/chat/'])(
+    'never reaches the paid route with a key and no limiter: %s (issue #155)',
+    async (path) => {
+      const req = new Request(`http://local${path}`, { method: 'POST' });
+      const res = await workerFetch(req, { BGGPT_API_KEY: 'test' } as unknown as Env, ctx);
+      expect(res.status).toBe(503);
+      expect(rrLoader).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves the other limited routes open without a limiter, key or no key', async () => {
+    const req = new Request('http://local/search.data?q=eon');
+    const res = await workerFetch(req, { BGGPT_API_KEY: 'test' } as unknown as Env, ctx);
+    expect(res.status).toBe(200);
+  });
+
   it('refuses the CSV export’s .data twin with a 404, under the limit too, before the loader', async () => {
     const req = new Request('http://local/contracts.csv.data', {
       headers: { 'CF-Connecting-IP': '203.0.113.96' },

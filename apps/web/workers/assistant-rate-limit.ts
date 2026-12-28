@@ -2,13 +2,16 @@ import { normalizedPathname, rateLimitRequest } from './rate-limit';
 
 interface AssistantRateLimitEnv {
   ASSISTANT_RATE_LIMITER?: RateLimit;
+  BGGPT_API_KEY?: string;
 }
 
 // Per-IP throttle in front of POST /assistant/chat (review #80): every call runs embeddings + the
 // BgGPT agent loop, so it is far more expensive than a normal page. Mirrors the CSV/aggregation
-// limiters, but FAILS CLOSED in production (the `failClosed` option below): if the limiter binding is
-// unprovisioned or errors, the paid agent loop is rejected with a 503 rather than running unthrottled.
-// In dev/preview it still degrades to a no-op. A global (account-wide) budget / circuit-breaker is a
+// limiters, but FAILS CLOSED (the `failClosed` option below): if the limiter binding is unprovisioned or
+// errors, the paid agent loop is rejected with a 503 rather than running unthrottled. What makes the route
+// paid is the model key, not the way the bundle was built, so a development build that was given a key is
+// closed too (issue #155). Without a key, dev/preview still degrades to a no-op: the route itself answers
+// 503 before it reaches the model. A global (account-wide) budget / circuit-breaker is a
 // remaining launch-gate TODO: the `BGGPT_RATE_LIMIT_RPM` var is declared for it but is NOT yet read or
 // enforced — only this per-IP limiter is active today.
 export async function rateLimitAssistantRoute(
@@ -26,7 +29,7 @@ export async function rateLimitAssistantRoute(
     // assistant-contracts.md §3).
     'Твърде много заявки към асистента. Опитай отново след малко.',
     'ASSISTANT_RATE_LIMITER',
-    { failClosed: true }, // never run the paid agent loop unthrottled in production
+    { failClosed: isProd || Boolean(env.BGGPT_API_KEY) }, // never run the paid loop unthrottled
   );
 }
 

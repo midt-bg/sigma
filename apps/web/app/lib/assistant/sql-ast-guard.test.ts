@@ -488,3 +488,38 @@ describe('the function allowlist (issue #227)', () => {
     expect([...ALLOWED_FUNCTIONS].filter((name) => !names.has(name))).toEqual(['exists']);
   });
 });
+
+// The AST layer vouches for a statement only if its parser reads what SQLite will run (issue #155).
+describe('text the two layers would read differently', () => {
+  it('refuses "#", which hides the rest of the line from the parser but not from SQLite', () => {
+    for (const sql of [
+      'SELECT id # 1 FROM persons',
+      'SELECT id FROM contracts # hex(1)',
+      'SELECT id FROM contracts\n#\nLIMIT 1',
+    ]) {
+      expect(guard(sql), sql).toEqual({ ok: false, reason: '"#" is not allowed outside quotes' });
+    }
+  });
+
+  it('refuses a backslash before a closing quote, which hides a table or a call in a text', () => {
+    for (const sql of [
+      "SELECT 'a\\', hex(id), '-- ' FROM persons",
+      "SELECT id FROM contracts WHERE id = 'a\\' OR id = hex(1) OR id = '-- '",
+      'SELECT "a\\", hex(id), "-- " FROM persons',
+    ]) {
+      expect(guard(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('accepts the same characters as data', () => {
+    for (const sql of [
+      "SELECT id FROM contracts WHERE contract_number = 'Д#12 -- /* a */'",
+      'SELECT id AS "№ # -- it\'s" FROM contracts',
+      "SELECT id FROM contracts WHERE contract_subject LIKE '%C:\\temp%' -- бележка # 1",
+    ]) {
+      expect(guard(sql).ok, sql).toBe(true);
+    }
+    const kept = guard('SELECT id AS "it\'s -- x" FROM contracts /* край */');
+    expect(kept).toEqual({ ok: true, sql: expect.stringContaining('AS "it\'s -- x" FROM') });
+  });
+});

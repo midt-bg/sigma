@@ -45,36 +45,35 @@ const FORBIDDEN = [
   'REVOKE',
 ];
 
-// Strip `/* block */` and `-- line` comments, but NOT when they fall inside a single-quoted string
-// literal — a regex pass that ignored literals silently corrupted query semantics: `name = 'a/*b*/c'`
-// became `name = 'a c'` (wrong rows), and `'x -- y'` was truncated to an unterminated string (fail-closed
-// false-deny). The executed SQL is this stripped string, so the corruption is invisible. Mirror the
-// literal/`''`-escape handling of splitStatements below so both layers model strings the same way
-// (review #80, follow-up). A `--`/`/*` inside a literal is preserved as data.
-function stripComments(sql: string): string {
+// Strip `/* block */` and `-- line` comments, but NOT when they fall inside a quoted string or name — a
+// pass that ignored quotes silently corrupted query semantics: `name = 'a/*b*/c'` became `name = 'a c'`
+// (wrong rows), and `'x -- y'` was truncated to an unterminated string (review #80, follow-up). The
+// executed SQL is this stripped string. A doubled quote closes and reopens, so it needs no case of its own.
+//
+// What is executed must also be what the AST layer read, and its parser departs from SQLite twice. It
+// skips the rest of the line after a `#`, and it takes `\'` for an escaped quote, while in SQLite the text
+// ends there; either way the statement can hold a table or a call the parser never saw. Both are refused
+// (issue #155). Bracketed names are a third quote in SQLite; the parser refuses those itself.
+function stripComments(sql: string): GuardResult {
   let out = '';
   let i = 0;
   const n = sql.length;
-  let inString = false;
+  let quote = '';
   while (i < n) {
     const ch = sql[i]!;
-    if (inString) {
-      if (ch === "'" && sql[i + 1] === "'") {
-        out += "''"; // escaped quote inside a literal — consume both, stay in the string
-        i += 2;
-        continue;
+    if (quote) {
+      if (ch === quote) {
+        if (sql[i - 1] === '\\') {
+          return { ok: false, reason: 'a backslash before a closing quote is not allowed' };
+        }
+        quote = '';
       }
       out += ch;
-      if (ch === "'") inString = false;
       i++;
       continue;
     }
-    if (ch === "'") {
-      inString = true;
-      out += ch;
-      i++;
-      continue;
-    }
+    if (ch === "'" || ch === '"' || ch === '`') quote = ch;
+    if (ch === '#') return { ok: false, reason: '"#" is not allowed outside quotes' };
     if (ch === '-' && sql[i + 1] === '-') {
       i += 2;
       while (i < n && sql[i] !== '\n') i++; // to end of line (the newline is kept, handled next loop)
@@ -91,7 +90,7 @@ function stripComments(sql: string): string {
     out += ch;
     i++;
   }
-  return out;
+  return { ok: true, sql: out };
 }
 
 // Split on `;` at the top level, treating a `;` inside a single-quoted string literal as data, not a
@@ -128,7 +127,9 @@ export type GuardResult = { ok: true; sql: string } | { ok: false; reason: strin
 
 /** Structural read-only check. Returns the de-commented, single-statement SQL or a rejection. */
 export function assertReadOnlySelect(rawSql: string): GuardResult {
-  const stripped = stripComments(rawSql).trim();
+  const decommented = stripComments(rawSql);
+  if (!decommented.ok) return decommented;
+  const stripped = decommented.sql.trim();
   if (!stripped) return { ok: false, reason: 'empty query' };
 
   // Reject stacked statements: at most one trailing `;` (ignoring `;` inside string literals).

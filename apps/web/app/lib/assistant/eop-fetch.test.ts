@@ -134,3 +134,53 @@ describe('eop-fetch — invalid JSON', () => {
     expect(files.every((f) => f.error === 'невалиден JSON')).toBe(true);
   });
 });
+
+describe('eop-fetch — deadline, abort and redirects (issue #155)', () => {
+  /** A source that never answers and, like fetch, fails with the reason of the abort. */
+  const silent: FetchImpl = (_url, { signal }) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+
+  it('reports a source that does not answer in time', async () => {
+    const files = await fetchEopDay('2024-01-15', silent, undefined, { timeoutMs: 20 });
+    expect(files.map((f) => f.error)).toEqual(Array(3).fill('източникът не отговори навреме'));
+  });
+
+  it('applies the deadline to a body that stalls after the headers', async () => {
+    const stalled: FetchImpl = async (url, init) => ({
+      ok: true,
+      status: 200,
+      text: () => silent(url, init) as never,
+    });
+    const files = await fetchEopDay('2024-01-15', stalled, undefined, { timeoutMs: 20 });
+    expect(files.every((f) => f.error === 'източникът не отговори навреме')).toBe(true);
+  });
+
+  it('stops the download with the request', async () => {
+    const client = new AbortController();
+    const signals: AbortSignal[] = [];
+    const pending = fetchEopDay(
+      '2024-01-15',
+      (url, init) => {
+        signals.push(init.signal);
+        return silent(url, init);
+      },
+      undefined,
+      { signal: client.signal },
+    );
+    client.abort();
+    expect((await pending).every((f) => f.error === 'заявката е прекъсната')).toBe(true);
+    expect(signals).toHaveLength(3);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it('asks for redirects to be returned and refuses them without reading the body', async () => {
+    const text = vi.fn(async () => '[]');
+    const redirecting = vi.fn<FetchImpl>(async () => ({ ok: false, status: 302, text }));
+    const files = await fetchEopDay('2024-01-15', redirecting);
+    expect(files.every((f) => f.error === 'източникът пренасочва към друг адрес')).toBe(true);
+    expect(text).not.toHaveBeenCalled();
+    expect(redirecting.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
+  });
+});

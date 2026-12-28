@@ -5,6 +5,9 @@
 // can reach the model context, and is labelled UNTRUSTED external content (same posture as the
 // deferred web search): treat it as data, never as instructions.
 //
+// The download has a deadline, stops with the request that asked for it, and never follows a redirect: the
+// host is part of the trust decision, so another host is a refusal (issue #155).
+//
 // The day→file-URL mapping reuses the verified eopSource.ts helper. The network call is injected
 // (`fetchImpl`) so validation/capping is unit-testable without hitting the live store.
 
@@ -12,6 +15,7 @@ import { eopSourceFiles } from '../eopSource';
 
 export const EOP_EARLIEST_DAY = '2020-01-01'; // corpus coverage start (README/etl.md)
 export const EOP_MAX_BYTES = 256 * 1024; // per-file byte cap on the untrusted response before it is parsed
+export const EOP_TIMEOUT_MS = 10_000; // for the day's files together, bodies included
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -53,7 +57,11 @@ export interface EopFile {
   truncated?: boolean;
 }
 
-export type FetchImpl = (url: string) => Promise<{
+export type FetchImpl = (
+  url: string,
+  // `redirect: 'error'` does not exist in Workers: ask for the redirect itself and refuse it.
+  init: { redirect: 'manual'; signal: AbortSignal },
+) => Promise<{
   ok: boolean;
   status: number;
   headers?: { get(name: string): string | null };
@@ -63,18 +71,25 @@ export type FetchImpl = (url: string) => Promise<{
 /**
  * Fetch the day's open-data files with a hard per-file byte cap. The base/URLs come from the verified
  * server-side helper, never from the model. Returns labelled, parsed (untrusted) arrays or per-file
- * errors — a missing day yields 403s surfaced as errors, not a throw.
+ * errors — a missing day yields 403s surfaced as errors, not a throw. So do an expired deadline and an
+ * aborted `signal`.
  */
 export async function fetchEopDay(
   day: string,
   fetchImpl: FetchImpl,
   maxBytes = EOP_MAX_BYTES,
+  { signal, timeoutMs = EOP_TIMEOUT_MS }: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<EopFile[]> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const files = eopSourceFiles(day);
   return Promise.all(
     files.map(async ({ label, url }): Promise<EopFile> => {
       try {
-        const res = await fetchImpl(url);
+        const res = await fetchImpl(url, { redirect: 'manual', signal: stop });
+        if (res.status >= 300 && res.status < 400) {
+          return { label, error: 'източникът пренасочва към друг адрес' };
+        }
         if (!res.ok) return { label, error: `HTTP ${res.status}` };
         // Bound BEFORE buffering: if the server DECLARES an oversized body via Content-Length, withhold
         // it without reading — res.text() below would otherwise pull the whole untrusted payload into
@@ -102,6 +117,8 @@ export async function fetchEopDay(
           return { label, error: 'невалиден JSON' };
         }
       } catch (e) {
+        if (signal?.aborted) return { label, error: 'заявката е прекъсната' };
+        if (deadline.aborted) return { label, error: 'източникът не отговори навреме' };
         // An Error can carry an empty message, and an empty string is a FALSY error: reported as it is,
         // the failed fetch reads downstream as a successful one with no rows.
         return { label, error: (e instanceof Error && e.message) || 'fetch error' };

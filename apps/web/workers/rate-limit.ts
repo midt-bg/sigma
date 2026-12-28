@@ -61,9 +61,9 @@ function ipv6Prefix64(address: string): string | null {
 
 export interface RateLimitOptions {
   /**
-   * Fail CLOSED in production: if the limiter binding is unprovisioned or throws, reject with a 503
-   * instead of silently letting the request through. For expensive/paid endpoints (e.g. the assistant
-   * agent loop). Omitted → fail OPEN, which is what CSV/aggregation/search rely on.
+   * Fail CLOSED: if the limiter binding is unprovisioned or throws, reject with a 503 instead of silently
+   * letting the request through. For expensive/paid endpoints (e.g. the assistant agent loop); the caller
+   * decides when. Omitted → fail OPEN, which is what CSV/aggregation/search rely on.
    */
   failClosed?: boolean;
 }
@@ -77,16 +77,12 @@ export async function rateLimitRequest(
   { failClosed = false }: RateLimitOptions = {},
 ): Promise<Response | null> {
   // The `failClosed` option lets expensive/paid endpoints reject rather than run unthrottled when the
-  // limiter is unprovisioned or throws in production — a 503 instead of silently allowing. Non-prod
-  // (dev/preview, where the binding is routinely absent) still degrades to a no-op so local work is
-  // not blocked (review #80). CSV/aggregation/search keep the default fail-open behaviour. The degrade
-  // is always logged — a missing binding once per isolate, a limiter error every time — so the
-  // misconfiguration stays visible.
-  const closed = failClosed && isProd;
-
+  // limiter is unprovisioned or throws — a 503 instead of silently allowing. CSV/aggregation/search keep
+  // the default fail-open behaviour. The degrade is always logged — a missing binding once per isolate, a
+  // limiter error every time — so the misconfiguration stays visible.
   if (!limiter) {
     logRateLimitDegrade('missing_binding', name);
-    return closed ? rateLimitUnavailableResponse(request, isProd) : null;
+    return failClosed ? rateLimitUnavailableResponse(request, isProd) : null;
   }
 
   try {
@@ -94,7 +90,7 @@ export async function rateLimitRequest(
     if (outcome.success) return null;
   } catch (error) {
     logRateLimitDegrade('limiter_error', name, error);
-    return closed ? rateLimitUnavailableResponse(request, isProd) : null;
+    return failClosed ? rateLimitUnavailableResponse(request, isProd) : null;
   }
 
   return rateLimitExceededResponse(request, isProd, body);

@@ -66,7 +66,8 @@
 > маршрутът е публичен адрес и всяка промяна в него се преглежда по тях.
 
 - Rate-limit **преди** embeddings/agent-loop (`apps/web/workers/assistant-rate-limit.ts`, per-IP),
-  `failClosed: true` (503 при липсваща връзка). Per-IP лимитът не е глобален бюджет.
+  `failClosed` в production и навсякъде, където има ключ (503 при липсваща или счупена връзка). Per-IP
+  лимитът не е глобален бюджет.
 - CSRF guard ([`request-guard.ts`](../apps/web/app/lib/assistant/request-guard.ts)): само `POST`;
   `Sec-Fetch-Site` се приема, когато е `same-origin`, `none` или липсва (клиент без браузър), а
   `same-site`/`cross-site` се отхвърлят с 403; `Content-Type` трябва да съдържа `application/json`
@@ -77,7 +78,11 @@
 - `run_sql` с позитивен allowlist на таблици (отхвърляй `sqlite_master`, `pragma_*` във
   функционална форма, join с `on === null`) и на функции (`ALLOWED_FUNCTIONS`), и per-ход бюджет на прочетените редове
   (`D1_ROWS_READ_BUDGET`).
-- `eop_fetch` прави `JSON.parse(slice)` след байтовия cap, не върху цялото тяло.
+- Двата слоя на `run_sql` трябва да четат един и същ текст: `#` извън кавички и обратна наклонена черта
+  преди затваряща кавичка се отказват, защото парсерът ги разбира различно от SQLite.
+- `eop_fetch` прави `JSON.parse(slice)` след байтовия cap, не върху цялото тяло; има общ срок, спира със
+  заявката и отказва пренасочване. С `semantic_search` дели общ брой извиквания на ход
+  (`MAX_SERVICE_CALLS`).
 
 ## Supply chain
 

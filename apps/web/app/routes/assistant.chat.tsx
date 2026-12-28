@@ -120,6 +120,7 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
     results: [],
     userQuestion: question,
     requestId,
+    abortSignal: request.signal,
     // Per-turn Denial-of-Wallet guard (issue #122): bound the D1 rows-read cost of this turn's run_sql
     // calls. `LIMIT` caps only returned rows; D1 bills on rows scanned.
     rowsRead: 0,
