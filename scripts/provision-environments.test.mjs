@@ -72,6 +72,7 @@ function fakeGitHub(initial = {}, { failAt = 0 } = {}) {
       state.waitTimer = body.wait_timer ?? 0;
       state.reviewers = body.reviewers ?? [];
       state.preventSelfReview = body.prevent_self_review ?? false;
+      state.bypass = body.can_admins_bypass ?? true;
       state.mode = body.deployment_branch_policy.custom_branch_policies ? 'custom' : 'protected';
     } else if (method === 'POST' && path === `${ENV}/deployment-branch-policies`) {
       assert.equal(state.mode, 'custom', 'GitHub takes a ref only in custom mode');
@@ -83,6 +84,8 @@ function fakeGitHub(initial = {}, { failAt = 0 } = {}) {
   };
   return { api, state, writes };
 }
+
+const ruleOf = (environment, type) => environment.protection_rules.find((r) => r.type === type);
 
 function go(github, ...args) {
   const lines = [];
@@ -137,8 +140,12 @@ test('a write keeps main, v* and any other ref, and the wait timer it was not as
   const extra = { type: 'branch', name: 'hotfix/*' };
   const github = fakeGitHub({ waitTimer: 30, mode: 'custom', refs: [extra, MAIN] });
   const { code, output } = apply(github, ...TEAM);
-  assert.equal(code, 0);
   assert.match(output, /Also allowed now: branch hotfix\/\*\. Kept/);
+  // Kept, but never passed over in silence: neither after the write nor on the next run.
+  for (const result of [{ code, output }, go(github, ...TEAM)]) {
+    assert.equal(result.code, 2);
+    assert.match(result.output, /WARNING: production can also be deployed from: branch hotfix\/\*/);
+  }
   assert.equal(github.state.waitTimer, 30);
   assert.equal(github.state.preventSelfReview, true);
   assert.deepEqual(github.state.reviewers, [{ type: 'Team', id: 501 }]);
@@ -194,13 +201,108 @@ test('an interrupted write leaves production closed, says so, and a new run fini
 });
 
 test('a setting the script does not own but the write moved is reported', () => {
-  const github = fakeGitHub({ other: ['custom_gate'] });
+  const github = fakeGitHub();
   const api = (method, path, body) => {
     const answer = github.api(method, path, body);
     if (method === 'PUT') github.state.bypass = true;
     return answer;
   };
   assert.throws(() => apply({ api }, ...TEAM), /administrator bypass/);
+});
+
+test('an old list that comes back with the write is named as the cause, then and on every later run', () => {
+  const github = fakeGitHub({ refs: [{ type: 'branch', name: '*' }] });
+  assert.doesNotMatch(go(github, ...TEAM).output, /branch \*/);
+  const { code, output } = apply(github, ...TEAM);
+  assert.equal(code, 2);
+  assert.match(output, /an older one was still kept: it came back with the write \(branch \*\)/);
+  assert.match(output, /WARNING: production can also be deployed from: branch \*/);
+  const again = go(github, ...TEAM);
+  assert.equal(again.code, 2);
+  assert.match(again.output, /Nothing to change\.\nWARNING: .*branch \*/);
+});
+
+test('a ref added by someone else during the write is not blamed on an old list', () => {
+  const github = fakeGitHub(PROTECTED);
+  const { confirm } = go(github, ...TEAM, '--wait-timer', '45');
+  const api = (method, path, body) => {
+    if (method === 'PUT') github.state.refs.push({ type: 'branch', name: 'other' });
+    return github.api(method, path, body);
+  };
+  const { code, output } = go(
+    { api },
+    ...TEAM,
+    ...['--wait-timer', '45', '--apply', '--confirm', confirm],
+  );
+  assert.equal(code, 2);
+  assert.match(output, /Added by someone else while this was being written: branch other/);
+  assert.doesNotMatch(output, /older one/);
+});
+
+test('the write states whether administrators can bypass, as read: left out, GitHub would allow it', () => {
+  for (const bypass of [false, true]) {
+    const github = fakeGitHub({ bypass });
+    assert.equal(apply(github, ...TEAM).code, 0);
+    assert.equal(github.writes[0].body.can_admins_bypass, bypass);
+    assert.equal(github.state.bypass, bypass);
+  }
+});
+
+test('a rule of an unknown type is shown and stops the write', () => {
+  const github = fakeGitHub({ other: ['custom_gate'] });
+  assert.match(go(github, ...TEAM).output, /not known here: custom_gate/);
+  assert.throws(() => apply(github, ...TEAM), /Nothing was written.*custom_gate/);
+  assert.deepEqual(github.writes, []);
+});
+
+// „None“ only for a rule that is absent: read otherwise, the write would drop what it did not understand.
+for (const [what, damage, reason] of [
+  ['a wait timer without a value', (e) => delete ruleOf(e, 'wait_timer').wait_timer, /wait_timer/],
+  ['a wait timer of null', (e) => (ruleOf(e, 'wait_timer').wait_timer = null), /wait_timer/],
+  ['a wait timer in text', (e) => (ruleOf(e, 'wait_timer').wait_timer = '30'), /wait_timer/],
+  [
+    'reviewers without a list',
+    (e) => delete ruleOf(e, 'required_reviewers').reviewers,
+    /without a list of reviewers/,
+  ],
+  [
+    'an empty list of reviewers',
+    (e) => (ruleOf(e, 'required_reviewers').reviewers = []),
+    /without a list of reviewers/,
+  ],
+  [
+    'reviewers without the self-approval setting',
+    (e) => delete ruleOf(e, 'required_reviewers').prevent_self_review,
+    /self-approval/,
+  ],
+  ['a rule without a type', (e) => e.protection_rules.push({ id: 1 }), /without a type/],
+  [
+    'the same rule twice',
+    (e) => e.protection_rules.push({ type: 'wait_timer', wait_timer: 5 }),
+    /more than one wait_timer/,
+  ],
+  ['no branch policy field', (e) => delete e.deployment_branch_policy, /branches and tags/],
+  ['no answer on administrators', (e) => delete e.can_admins_bypass, /can_admins_bypass/],
+]) {
+  test(`${what} is refused before any write`, () => {
+    const github = fakeGitHub(PROTECTED);
+    // A raised timer, so that there is something to write.
+    const args = [...TEAM, '--wait-timer', '45'];
+    const { confirm } = go(github, ...args);
+    assert.ok(confirm);
+    const api = (method, path, body) => {
+      const answer = github.api(method, path, body);
+      if (method === 'GET' && path === ENV) damage(answer);
+      return answer;
+    };
+    assert.throws(() => go({ api }, ...args), reason);
+    assert.throws(() => go({ api }, ...args, '--apply', '--confirm', confirm), reason);
+    assert.deepEqual(github.writes, []);
+  });
+}
+
+test('a login of an enterprise account is accepted', () => {
+  assert.deepEqual(parseOptions(['--reviewer-user', 'test-user_corp']).users, ['test-user_corp']);
 });
 
 test('an answer it does not understand is refused, not read as "no rules"', () => {
@@ -245,7 +347,7 @@ const args = process.argv.slice(2);
 require('node:fs').appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');
 const path = args[3];
 if (path.endsWith('/teams/release')) console.log('{"id":501}');
-else if (path === ${JSON.stringify(ENV)}) console.log('{"name":"production","protection_rules":[],"deployment_branch_policy":null}');
+else if (path === ${JSON.stringify(ENV)}) console.log('{"name":"production","can_admins_bypass":false,"protection_rules":[],"deployment_branch_policy":null}');
 else { console.error('HTTP 404'); process.exit(1); }
 `,
     );

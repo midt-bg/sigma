@@ -15,11 +15,12 @@
 // It never removes a ref, never lowers the wait timer and never writes without reviewers named on the command
 // line: who approves production is the owner's decision, so there is no default. The ones named replace the
 // current list, and whoever would drop out of it is listed. A write needs --apply and the code that a run
-// without it printed for exactly this change; if the settings have moved since, the code no longer matches
-// and nothing is written.
+// without it printed for exactly this change; if the settings read just before the write are not the ones it
+// was printed for, nothing is written. A rule GitHub returns in a form not known here is a refusal, never „no
+// rule“.
 //
 // It calls GitHub through `gh`, with the rights of the person running it. Exit codes: 0 nothing to change or
-// applied, 1 refused or failed, 2 there is a difference.
+// applied, 1 refused or failed, 2 there is a difference, or refs beyond REFS are allowed.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
@@ -35,7 +36,8 @@ const MAX_REVIEWERS = 6;
 const MAX_WAIT_MINUTES = 43_200;
 
 const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
-const LOGIN = /^[A-Za-z0-9-]+$/;
+// With `_`: accounts managed by an enterprise are called login_company.
+const LOGIN = /^[A-Za-z0-9_-]+$/;
 const TEAM = /^([A-Za-z0-9-]+)\/([A-Za-z0-9_-]+)$/;
 
 const refKey = (ref) => `${ref.type} ${ref.name}`;
@@ -108,7 +110,12 @@ export function ghApi(method, path, body) {
 
 const environmentPath = (repo) => `repos/${repo}/environments/${ENVIRONMENT}`;
 
-/** The environment as it is. An answer of another shape is refused: a rule read wrong could be dropped. */
+const OWN_RULES = ['required_reviewers', 'wait_timer', 'branch_policy'];
+
+/**
+ * The environment as it is. The write replaces the whole set of rules, so one read wrong would be dropped: only
+ * a rule that is not there at all counts as „none“, and anything incomplete or of another shape is refused.
+ */
 export function readEnvironment(api, repo) {
   // A missing environment fails here (404). It is not created: a mistyped --repo would get a new, empty one.
   const env = api('GET', environmentPath(repo));
@@ -116,15 +123,55 @@ export function readEnvironment(api, repo) {
     env?.name === ENVIRONMENT && Array.isArray(env.protection_rules),
     'GitHub returned an environment of an unexpected shape',
   );
+  const understood = (condition, what) =>
+    need(condition, `GitHub returned ${what}; it is not read as „none“. Check it in Settings.`);
+  const types = env.protection_rules.map((r) => r?.type);
+  understood(
+    types.every((type) => typeof type === 'string' && type !== ''),
+    'a protection rule without a type',
+  );
+  for (const type of OWN_RULES) {
+    understood(types.filter((t) => t === type).length <= 1, `more than one ${type} rule`);
+  }
   const rule = (type) => env.protection_rules.find((r) => r.type === type);
+
+  const waitRule = rule('wait_timer');
+  understood(
+    !waitRule || (Number.isInteger(waitRule.wait_timer) && waitRule.wait_timer >= 0),
+    'a wait_timer rule without a valid number of minutes',
+  );
   const reviewersRule = rule('required_reviewers');
-  const waitTimer = rule('wait_timer')?.wait_timer ?? 0;
-  need(Number.isInteger(waitTimer), 'GitHub returned a wait timer of an unexpected shape');
-  const reviewers = (reviewersRule?.reviewers ?? []).map(({ type, reviewer }) => {
-    need(['User', 'Team'].includes(type) && Number.isInteger(reviewer?.id), 'Unexpected reviewer');
+  understood(
+    !reviewersRule ||
+      (Array.isArray(reviewersRule.reviewers) && reviewersRule.reviewers.length > 0),
+    'a required_reviewers rule without a list of reviewers',
+  );
+  understood(
+    !reviewersRule || typeof reviewersRule.prevent_self_review === 'boolean',
+    'a required_reviewers rule that does not say whether self-approval is allowed',
+  );
+  const reviewers = (reviewersRule?.reviewers ?? []).map((entry) => {
+    const { type, reviewer } = entry ?? {};
+    understood(
+      ['User', 'Team'].includes(type) && Number.isInteger(reviewer?.id),
+      'a reviewer that is neither a user nor a team with an id',
+    );
     return { type, id: reviewer.id, name: reviewer.login ?? reviewer.slug ?? String(reviewer.id) };
   });
+  understood(
+    typeof env.can_admins_bypass === 'boolean',
+    'no answer on whether administrators can bypass the rules (can_admins_bypass)',
+  );
+  // null is „any branch or tag“; otherwise exactly one of the two is on.
   const policy = env.deployment_branch_policy;
+  understood(
+    policy === null
+      ? !rule('branch_policy')
+      : typeof policy?.custom_branch_policies === 'boolean' &&
+          typeof policy.protected_branches === 'boolean' &&
+          policy.custom_branch_policies !== policy.protected_branches,
+    'a policy for deployment branches and tags of an unexpected shape',
+  );
   const refMode = !policy ? 'any' : policy.custom_branch_policies ? 'custom' : 'protected';
   let refs = [];
   if (refMode === 'custom') {
@@ -133,18 +180,20 @@ export function readEnvironment(api, repo) {
       Array.isArray(page?.branch_policies) && page.total_count === page.branch_policies.length,
       'GitHub did not return the whole list of deployment branches and tags',
     );
-    refs = page.branch_policies.map(({ type, name }) => ({ type: type ?? 'branch', name }));
+    refs = page.branch_policies.map(({ type, name }) => ({ type, name }));
+    understood(
+      refs.every(({ type, name }) => ['branch', 'tag'].includes(type) && name),
+      'a deployment branch or tag without a type or a name',
+    );
   }
   return {
-    waitTimer,
+    waitTimer: waitRule?.wait_timer ?? 0,
     reviewers: sorted(reviewers, reviewerKey),
-    preventSelfReview: reviewersRule?.prevent_self_review === true,
+    preventSelfReview: reviewersRule?.prevent_self_review ?? false,
     refMode,
     refs: sorted(refs, refKey),
-    adminsCanBypass: env.can_admins_bypass !== false,
-    otherRules: env.protection_rules
-      .map((r) => r.type)
-      .filter((type) => !['required_reviewers', 'wait_timer', 'branch_policy'].includes(type)),
+    adminsCanBypass: env.can_admins_bypass,
+    otherRules: types.filter((type) => !OWN_RULES.includes(type)),
   };
 }
 
@@ -223,6 +272,8 @@ export function applyEnvironment(api, repo, current, desired) {
     prevent_self_review: desired.preventSelfReview,
     reviewers: desired.reviewers.map(({ type, id }) => ({ type, id })),
     deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+    // Left out, GitHub takes it as true.
+    can_admins_bypass: current.adminsCanBypass,
   });
   // Read again: a list kept from an earlier use of custom refs comes back with the setting.
   const have = new Set(readEnvironment(api, repo).refs.map(refKey));
@@ -231,11 +282,26 @@ export function applyEnvironment(api, repo, current, desired) {
   }
 }
 
+const extraRefs = (refs) => {
+  const known = new Set(REFS.map(refKey));
+  return refs.map(refKey).filter((key) => !known.has(key));
+};
+
+/** The last word on a state with nothing left to write: in order only without refs beyond REFS. */
+function verdict(state, message, log) {
+  log(message);
+  const extra = extraRefs(state.refs);
+  if (extra.length === 0) return 0;
+  log(
+    `WARNING: production can also be deployed from: ${extra.join(', ')}. The script removes nothing; if they are not needed, remove them in Settings → Environments → ${ENVIRONMENT}.`,
+  );
+  return 2;
+}
+
 function notes(current, desired, reviewersNamed) {
   const kept = new Set(desired.reviewers.map(reviewerKey));
   const dropped = current.reviewers.filter((r) => !kept.has(reviewerKey(r))).map((r) => r.name);
-  const known = new Set(REFS.map(refKey));
-  const extra = current.refs.filter((ref) => !known.has(refKey(ref))).map(refKey);
+  const extra = extraRefs(current.refs);
   return [
     !reviewersNamed &&
       'No reviewers named: the list above is the current one. A write needs --reviewer-team or --reviewer-user.',
@@ -245,7 +311,7 @@ function notes(current, desired, reviewersNamed) {
     current.adminsCanBypass &&
       'Administrators can bypass these rules. The script does not change that (Settings → Environments).',
     current.otherRules.length > 0 &&
-      `Other protection rules, not touched: ${current.otherRules.join(', ')}.`,
+      `Rules of a type not known here: ${current.otherRules.join(', ')}. The script does not write while there are any: what a write does to them is not known.`,
     'GitHub asks for one approval, whoever is on the list: name a team or at least two people, so that someone other than the one deploying can always approve.',
   ].filter(Boolean);
 }
@@ -271,8 +337,7 @@ export function run(options, api, log = console.log) {
       log('Production has no reviewers.');
       return 2;
     }
-    log('Nothing to change.');
-    return 0;
+    return verdict(current, 'Nothing to change.', log);
   }
   const code = confirmationCode(repo, current, desired);
   if (!options.apply) {
@@ -287,10 +352,18 @@ export function run(options, api, log = console.log) {
     options.confirm === code,
     'The --confirm code is not for this change (the arguments or the settings differ). Nothing was written; run without --apply and read the difference again.',
   );
+  need(
+    current.otherRules.length === 0,
+    `Nothing was written: the environment has rules of a type not known here (${current.otherRules.join(', ')}), and a write could drop them.`,
+  );
+  let after;
+  let revived;
   try {
     applyEnvironment(api, repo, current, desired);
-    const after = readEnvironment(api, repo);
-    const left = compare(after, desired)
+    after = readEnvironment(api, repo);
+    const wanted = new Set(desired.refs.map(refKey));
+    revived = after.refs.filter((ref) => !wanted.has(refKey(ref)));
+    const left = compare(after, { ...desired, refs: sorted([...desired.refs, ...revived], refKey) })
       .filter((row) => row.changed)
       .map((row) => row.rule);
     // Not ours to set, so a write must not have moved them either.
@@ -302,8 +375,15 @@ export function run(options, api, log = console.log) {
       `${error.message}\nThe write may be incomplete, and production may refuse every deployment until it is finished. Run without --apply to see the state.`,
     );
   }
-  log('Applied and read back.');
-  return 0;
+  if (revived.length > 0) {
+    const names = revived.map(refKey).join(', ');
+    log(
+      current.refMode === 'custom'
+        ? `Added by someone else while this was being written: ${names}.`
+        : `The environment did not use its own list of branches and tags, but an older one was still kept: it came back with the write (${names}). It could not be seen before.`,
+    );
+  }
+  return verdict(after, 'Applied and read back.', log);
 }
 
 if (isMain(import.meta.url, process.argv[1])) {
