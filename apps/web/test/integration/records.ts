@@ -74,7 +74,8 @@ const CONTRACTS_CSV: [column: string, sample: string, framework: string][] = [
   ['procedure', 'Неизвестна', 'Открита'],
   ['signed_at', SAMPLE.signedAt, ''],
   ['value_eur', String(SAMPLE.valueEur), ''],
-  ['eu_funded', '0', '1'],
+  // seed.sql leaves the funding of SAMPLE unknown.
+  ['eu_funded', '', '1'],
   ['bids_received', '', String(FRAMEWORK.bids)],
   ['framework_ceiling_eur', '', String(FRAMEWORK.ceilingEur)],
   ['value_flag', 'ok', 'value_low'],
