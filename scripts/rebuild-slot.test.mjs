@@ -3027,8 +3027,12 @@ test('consecutive step, sqlite, and fillSlot calls in the same stage emit strict
   const logged = [];
   t.mock.method(console, 'log', (line) => logged.push(line));
   const forwardedStdout = [];
-  t.mock.method(process.stdout, 'write', (chunk) => {
-    forwardedStdout.push(String(chunk));
+  // `node --test` reports the results of this file in binary chunks on the same stream: swallowing them hides
+  // the tests that finish meanwhile from the summary.
+  const write = process.stdout.write.bind(process.stdout);
+  t.mock.method(process.stdout, 'write', (chunk, ...rest) => {
+    if (typeof chunk !== 'string') return write(chunk, ...rest);
+    forwardedStdout.push(chunk);
     return true;
   });
   t.mock.method(process.stderr, 'write', () => true);
