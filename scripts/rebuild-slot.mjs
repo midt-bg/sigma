@@ -51,14 +51,6 @@ export function dataVersionSql({ version, commit, runId, builtAt }) {
  * (`rehydrate`), so its ship counts them as a whole build's does.
  */
 export const SHIPPED_UNMIGRATED = new Map([
-  [
-    'state_owned_eik',
-    'the public-enterprise list: public stakes (packages/db queries/public-stakes.ts)',
-  ],
-  [
-    'public_owned_eik',
-    'companies in public hands: public stakes, the register (apps/etl/src/registry.ts)',
-  ],
   ['pipeline_stats', 'the import’s counts: the integrity gate reconciles the slot against them'],
   // normalize-raw's canonical names; the refresh rebuilds them before it reads them.
   ['authority_canonical_name', 'the refresh (scripts/refresh-slice.sql), which rebuilds it first'],

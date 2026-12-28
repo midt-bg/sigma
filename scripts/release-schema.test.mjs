@@ -193,6 +193,7 @@ function fakeTarget(sqls, ledger, { failApplyOnce = false } = {}) {
   const calls = [];
   let failed = false;
   return {
+    db,
     calls,
     target: {
       read: () => ({
@@ -244,6 +245,51 @@ test('apply on a database as Stage holds it: the marks first, then the one data-
   assert.deepEqual(result.applies, ['0019_registry_scoped_birthdates.sql', ...newToStage]);
   assert.deepEqual(ledger.slice().sort(), names);
 });
+
+// The import and the ETL created the two public-ownership tables before 0035 and 0036 did, so a served
+// database holds both, neither, or only the curated list (a slice derive runs scripts/seed-state-owned.sql).
+const OWNERSHIP = {
+  state_owned_eik: '0035_state_owned_eik.sql',
+  public_owned_eik: '0036_public_owned_eik.sql',
+};
+for (const held of [['state_owned_eik', 'public_owned_eik'], ['state_owned_eik'], []])
+  test(`apply where the ETL left ${held.join(' and ') || 'no ownership table'}: that much is marked, its rows stay`, async () => {
+    const { PUBLIC_OWNERSHIP_SQL } = await import('../apps/etl/src/public-ownership.ts');
+    const etl = held.map((table) =>
+      PUBLIC_OWNERSHIP_SQL.find((sql) => sql.startsWith(`CREATE TABLE IF NOT EXISTS ${table} `)),
+    );
+    const before = migrations.filter((m) => m.name < OWNERSHIP.state_owned_eik);
+    const t = fakeTarget(
+      [...before.map((m) => m.sql), ...etl],
+      before.map((m) => m.name),
+    );
+    const row = { eik: '999000113', ownership_kind: 'state' };
+    for (const table of held)
+      t.db.exec(
+        table === 'state_owned_eik'
+          ? `INSERT INTO ${table} VALUES ('${row.eik}', '${row.ownership_kind}', 'ТЕСТ ГРУП ЕАД')`
+          : `INSERT INTO ${table} VALUES ('${row.eik}', '${row.ownership_kind}')`,
+      );
+    const { marks, applies } = runApply({ migrations, target: t.target, log: quiet });
+    const files = Object.entries(OWNERSHIP);
+    const ours = (list) => list.filter((name) => files.some(([, file]) => file === name));
+    assert.deepEqual(
+      ours(marks),
+      files.filter(([table]) => held.includes(table)).map(([, file]) => file),
+    );
+    assert.deepEqual(
+      ours(applies),
+      files.filter(([table]) => !held.includes(table)).map(([, file]) => file),
+    );
+    for (const [table] of files)
+      assert.deepEqual(
+        t.db
+          .prepare(`SELECT eik, ownership_kind FROM ${table}`)
+          .all()
+          .map((r) => ({ ...r })),
+        held.includes(table) ? [row] : [],
+      );
+  });
 
 test('apply with nothing to do writes nothing and takes no restore point', () => {
   const t = fakeTarget(
