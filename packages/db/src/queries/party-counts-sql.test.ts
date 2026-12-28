@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { d1FromSqlite } from '@sigma/test-support';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listContracts } from './contracts';
 import { getAuthority, getCompany, getPartyTotals } from './details';
 import { authoritySlug, companySlug } from './identity';
@@ -45,7 +45,7 @@ beforeEach(() => {
       ('t:3', 'T-3', 'Поръчка 3', 'auth:000000102', 'awarded', 'открита процедура', '33000000'),
       ('t:4', 'T-4', 'Поръчка 4', 'auth:000000103', 'awarded', 'открита процедура', '33000000');
     INSERT INTO contracts
-      (id, tender_id, bidder_id, amount, currency, signed_at, bids_received, eu_funded, value_flag, amount_eur, signing_value_eur, framework)
+      (id, tender_id, bidder_id, amount, currency, signed_at, bids_received, eu_funded, value_flag, amount_eur, signing_value, framework)
     VALUES
       ('c:m1', 't:1', 'eik:000000201', 1000, 'EUR', '2024-01-10', 1, 1, 'ok', 1000, 1000, 0),
       ('c:m2', 't:1', 'eik:000000201', 2000, 'EUR', '2024-02-10', 2, 0, 'ok', 2000, 2000, 0),
@@ -106,5 +106,67 @@ describe('the size of the list of a profile', () => {
       const list = await listContracts(db, { ...filter, sort: 'value-desc', pageSize: 50 });
       expect(list.items).toHaveLength(7);
     }
+  });
+});
+
+describe('a profile without a row in the rollups', () => {
+  const profile = async ({ authorityId, bidderId }: typeof MIXED) => [
+    await getCompany(db, bidderId),
+    await getAuthority(db, authorityId),
+  ];
+
+  it.each([
+    ['contracts with and without a value', MIXED],
+    ['a sum of zero', ZERO_SUM],
+  ])('has the same numbers counted live: %s', async (_, party) => {
+    const rolledUp = await profile(party);
+    expect(rolledUp).not.toContain(null);
+    sqlite.exec('DELETE FROM company_totals; DELETE FROM authority_totals');
+    expect(await profile(party)).toEqual(rolledUp);
+  });
+
+  it('has its contracts when none of them has a value, and no sum', async () => {
+    const counts = { contracts: 0, missingValue: 2, frameworkAgreements: 1, listedContracts: 3 };
+    const [company, authority] = await profile(UNPRICED);
+    expect(company).toMatchObject({ ...counts, wonEur: 0, authorities: 0, periodFirst: null });
+    expect(authority).toMatchObject({
+      ...counts,
+      name: 'Община Празна',
+      eik: '000000102',
+      settlement: 'Празно',
+      spentEur: 0,
+      suppliers: 0,
+      avgEur: 0,
+      periodFirst: null,
+      frameworkCeilingEur: 70000,
+    });
+    expect(authority!.recentContracts.map((c) => c.id)).toEqual(['u3', 'u2', 'u1']);
+    expect(authority!.procedureMix.map((s) => s.contracts)).toEqual([3]);
+  });
+
+  it('is there without any contract, and is not made up for an id nobody has', async () => {
+    const none = { contracts: 0, missingValue: 0, frameworkAgreements: 0, listedContracts: 0 };
+    expect(await profile(NO_CONTRACTS)).toEqual([
+      expect.objectContaining(none),
+      expect.objectContaining(none),
+    ]);
+    expect(await profile({ authorityId: 'auth:000000999', bidderId: 'eik:000000999' })).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it('costs one more statement, and one with a row none', async () => {
+    const statements = async (party: typeof MIXED) => {
+      const prepare = vi.spyOn(db, 'prepare');
+      await getCompany(db, party.bidderId);
+      const company = prepare.mock.calls.length;
+      await getAuthority(db, party.authorityId);
+      const authority = prepare.mock.calls.length - company;
+      prepare.mockRestore();
+      return { company, authority };
+    };
+    expect(await statements(MIXED)).toEqual({ company: 11, authority: 10 });
+    expect(await statements(UNPRICED)).toEqual({ company: 12, authority: 11 });
   });
 });

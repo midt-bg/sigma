@@ -109,6 +109,26 @@ interface CompanyTotalsFull {
   last_date: string | null;
 }
 
+/**
+ * A company's totals counted live, as scripts/precompute.sql writes them. Only for one the rollup has no row
+ * for: a participant or a party without a contract with a value, whose zeros are then counted ones, or any
+ * company while the rollup is not there.
+ */
+const COMPANY_TOTALS_LIVE = `
+  SELECT b.id AS bidder_id, b.name, b.kind, b.ownership_kind, b.eik_normalized AS eik, b.eik_valid, b.settlement,
+         COALESCE(SUM(c.amount_eur), 0) AS won_eur, COUNT(c.id) AS contracts,
+         COUNT(DISTINCT t.authority_id) AS authorities,
+         (SELECT substr(t2.cpv_code, 1, 2) FROM contracts c2 JOIN tenders t2 ON t2.id = c2.tender_id
+          WHERE c2.bidder_id = b.id AND c2.amount_eur IS NOT NULL AND COALESCE(t2.cpv_code, '') <> ''
+          GROUP BY substr(t2.cpv_code, 1, 2)
+          ORDER BY SUM(c2.amount_eur) DESC, substr(t2.cpv_code, 1, 2) LIMIT 1) AS primary_sector,
+         COALESCE(SUM(CASE WHEN c.eu_funded = 1 THEN c.amount_eur END), 0) AS eu_eur,
+         MIN(c.signed_at) AS first_date, MAX(c.signed_at) AS last_date
+  FROM bidders b
+  LEFT JOIN contracts c ON c.bidder_id = b.id AND c.amount_eur IS NOT NULL
+  LEFT JOIN tenders t ON t.id = c.tender_id
+  WHERE b.id = ? GROUP BY b.id`;
+
 export async function getCompany(db: D1Database, bidderId: string): Promise<CompanyDetail | null> {
   let row = await db
     .prepare(`SELECT * FROM company_totals WHERE bidder_id = ?`)
@@ -116,15 +136,7 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
     .first<CompanyTotalsFull>();
   // Some named participants only occur in jointly awarded contracts. They still need a valid
   // destination from the graph; no joint amount is attributed to them individually.
-  if (!row)
-    row = await db
-      .prepare(
-        `SELECT id bidder_id,name,kind,ownership_kind,eik_normalized eik,eik_valid,settlement,
-    0 won_eur,0 contracts,0 authorities,NULL primary_sector,0 eu_eur,NULL first_date,NULL last_date
-    FROM bidders WHERE id=?`,
-      )
-      .bind(bidderId)
-      .first<CompanyTotalsFull>();
+  row ??= await db.prepare(COMPANY_TOTALS_LIVE).bind(bidderId).first<CompanyTotalsFull>();
   if (!row) return null;
 
   const [bidderMeta, extra, topAuth, procRows, bidsRow, suspectRow, top, recent] =
@@ -367,11 +379,27 @@ interface AuthorityTotalsFull {
   last_date: string | null;
 }
 
+/** An authority's totals counted live, for the same reasons as COMPANY_TOTALS_LIVE. */
+const AUTHORITY_TOTALS_LIVE = `
+  SELECT a.id AS authority_id, NULLIF(a.bulstat, '') AS bulstat, a.name, a.type_group, a.settlement, a.region,
+         COALESCE(SUM(c.amount_eur), 0) AS spent_eur, COUNT(c.id) AS contracts,
+         COUNT(DISTINCT c.bidder_id) AS suppliers, COALESCE(SUM(c.amount_eur) / COUNT(c.id), 0) AS avg_eur,
+         (SELECT substr(t2.cpv_code, 1, 2) FROM contracts c2 JOIN tenders t2 ON t2.id = c2.tender_id
+          WHERE t2.authority_id = a.id AND c2.amount_eur IS NOT NULL AND COALESCE(t2.cpv_code, '') <> ''
+          GROUP BY substr(t2.cpv_code, 1, 2)
+          ORDER BY SUM(c2.amount_eur) DESC, substr(t2.cpv_code, 1, 2) LIMIT 1) AS primary_sector,
+         COALESCE(SUM(CASE WHEN c.eu_funded = 1 THEN c.amount_eur END), 0) AS eu_eur,
+         MIN(c.signed_at) AS first_date, MAX(c.signed_at) AS last_date
+  FROM authorities a
+  LEFT JOIN tenders t ON t.authority_id = a.id
+  LEFT JOIN contracts c ON c.tender_id = t.id AND c.amount_eur IS NOT NULL
+  WHERE a.id = ? GROUP BY a.id`;
+
 export async function getAuthority(
   db: D1Database,
   authorityId: string,
 ): Promise<AuthorityDetail | null> {
-  const row = await db
+  let row = await db
     .prepare(
       `SELECT totals.*, NULLIF(a.bulstat, '') AS bulstat
        FROM authority_totals totals JOIN authorities a ON a.id = totals.authority_id
@@ -379,6 +407,9 @@ export async function getAuthority(
     )
     .bind(authorityId)
     .first<AuthorityTotalsFull>();
+  // The rollup has no row for an authority without a contract with a value, though its contracts, the lists
+  // and the plans link to its page.
+  row ??= await db.prepare(AUTHORITY_TOTALS_LIVE).bind(authorityId).first<AuthorityTotalsFull>();
   if (!row) return null;
 
   const [topComp, sectorRows, procRows, bidsRow, suspectRow, recent, top] = await Promise.all([

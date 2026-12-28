@@ -7,6 +7,7 @@ import type {
   AuthorityDetail,
   CompanyTieNetwork,
   CompetitionTotals,
+  ContractListItem,
   ProcedureCompetition,
   TrendData,
 } from '@sigma/api-contract';
@@ -502,6 +503,28 @@ describe('/authorities/:eik — the profile', () => {
   });
 });
 
+const contractItem: ContractListItem = {
+  id: 'test-1',
+  subject: 'Тестова доставка',
+  unp: 'ТЕСТ-1',
+  sectorCode: null,
+  euFunded: false,
+  isConsortium: false,
+  authoritySlug: '000000000',
+  authorityName: 'Тестова институция',
+  bidderSlug: '111111111',
+  bidderName: 'ТЕСТ ГРУП ЕООД',
+  bidderDisplayName: 'ТЕСТ ГРУП ЕООД',
+  bidderKind: 'company',
+  procedureLabel: 'Открита процедура',
+  signedAt: '2024-05-10',
+  bidsReceived: 1,
+  valueEur: null,
+  valueUnverified: false,
+  frameworkAgreement: false,
+  frameworkCeilingEur: null,
+};
+
 describe('/authorities/:eik — the contract counts', () => {
   const fact = (term: string) =>
     [...container.querySelectorAll('.facts .row')]
@@ -534,6 +557,66 @@ describe('/authorities/:eik — the contract counts', () => {
     await mount(baseData);
     expect(hint()).toContain('20 договора, 2020–\u20602025 — превключи');
     expect(fact('Брой договори')).toBe('20');
+  });
+
+  // None of its contracts has a value.
+  const unpriced: AuthorityDetail = {
+    ...authority,
+    spentEur: 0,
+    contracts: 0,
+    suppliers: 0,
+    avgEur: 0,
+    euSharePct: 0,
+    avgBids: null,
+    periodFirst: null,
+    periodLast: null,
+    missingValue: 2,
+    suspect: 2,
+    frameworkAgreements: 1,
+    frameworkCeilingEur: 90_000,
+    listedContracts: 3,
+    recentContracts: [contractItem],
+    topContracts: [contractItem],
+  };
+
+  it('keeps the contracts of an authority none of which has a value, and claims no zero for them', async () => {
+    await mount({ ...baseData, authority: unpriced });
+    expect(fact('Обща стойност')).toMatch(/^0\s€няма договори със стойност$/);
+    expect(fact('Брой договори')).toBe(
+      '0със стойност; в списъка са 3: 2 без стойност и 1 рамково споразумение',
+    );
+    expect(fact('Изпълнители')).toBe('—броят се по договорите със стойност');
+    expect(fact('Дял с финансиране от ЕС')).toBeUndefined();
+    expect(fact('Рамкови споразумения')).toMatch(/^1 · таван 90\sхил\.\s€/);
+    expect(hint()).toContain('3 записа, от тях 0 договора със стойност');
+    const links = [...section('all')!.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    expect(links).toContain('/contracts/test-1');
+    expect(links.at(-1)).toBe('/contracts?authority=000000000');
+    // No empty table and no reason that is not the real one.
+    for (const id of ['trend', 'what', 'top-contractors']) {
+      expect(section(id)!.textContent, id).toContain('Няма договори със стойност');
+      expect(section(id)!.querySelector('table'), id).toBeNull();
+    }
+  });
+
+  it('says that an authority has no contracts instead of showing an empty list', async () => {
+    await mount({
+      ...baseData,
+      authority: {
+        ...unpriced,
+        missingValue: 0,
+        suspect: 0,
+        frameworkAgreements: 0,
+        frameworkCeilingEur: 0,
+        listedContracts: 0,
+        procedureMix: [],
+        recentContracts: [],
+        topContracts: [],
+      },
+    });
+    expect(fact('Брой договори')).toBe('0');
+    expect(section('all')!.textContent).toContain('Няма договори на институцията в данните.');
+    expect(section('all')!.querySelector('table')).toBeNull();
   });
 });
 

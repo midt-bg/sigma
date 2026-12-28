@@ -586,7 +586,7 @@ function companyDb(
 ): D1Database {
   return fakeD1([
     { when: 'FROM company_totals', first: row },
-    { when: 'FROM bidders WHERE id=?', first: null },
+    { when: 'LEFT JOIN contracts c ON c.bidder_id', first: null },
     { when: 'nuts_regions', first: { legal_form: 'ООД', region: 'София' } },
     { when: 'AS primary_eur', first: extra },
     {
@@ -688,7 +688,7 @@ describe('getCompany', () => {
     const row = { ...companyRow, primary_sector: null };
     const db = fakeD1([
       { when: 'FROM company_totals', first: row },
-      { when: 'FROM bidders WHERE id=?', first: null },
+      { when: 'LEFT JOIN contracts c ON c.bidder_id', first: null },
       { when: 'nuts_regions', first: null }, // bidderMeta null
       { when: 'AS primary_eur', first: null }, // extra null
       { when: 'four_plus', first: null }, // bidsRow null
@@ -742,6 +742,7 @@ function authorityDb(
 ): D1Database {
   return fakeD1([
     { when: 'FROM authority_totals', first: row },
+    { when: 'LEFT JOIN tenders t ON t.authority_id', first: null },
     { when: 'AVG(c.bids_received)', first: { avg_bids: 3.16, value_low: 5 } },
     {
       when: ['AS agreements', 'amount_eur IS NULL'],

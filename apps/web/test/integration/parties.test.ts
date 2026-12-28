@@ -1,0 +1,95 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { SAMPLE } from './records';
+import { links, OTHER_HOST, PRODUCTION, useSite } from './site';
+
+const { get, run } = useSite();
+
+// An invented authority and an invented company with three contracts, none with a value: two without one and a
+// framework agreement. The rollups have no row for either.
+const AUTHORITY = '999000401';
+const COMPANY = '999000410';
+
+beforeAll(() =>
+  run(`INSERT INTO authorities (id, name, bulstat) VALUES ('auth:${AUTHORITY}', 'Община Празна', '${AUTHORITY}');
+    INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+      ('eik:${COMPANY}', 'ТЕСТ ПРАЗНА ООД', '${COMPANY}', '${COMPANY}', 1, 'company');
+    INSERT INTO tenders (id, source_id, title, authority_id, procedure_type) VALUES
+      ('t-unpriced', 'TEST-2024-0401', 'Тестова поръчка без стойност', 'auth:${AUTHORITY}', 'Открита процедура');
+    INSERT INTO contracts
+      (id, tender_id, bidder_id, amount, currency, signed_at, contract_subject, amount_eur, value_flag, framework, signing_value_eur)
+    VALUES
+      ('c:unpriced-1', 't-unpriced', 'eik:${COMPANY}', 1, 'EUR', '2024-03-01', 'Без стойност 1', NULL, 'value_suspect', 0, NULL),
+      ('c:unpriced-2', 't-unpriced', 'eik:${COMPANY}', 1, 'EUR', '2024-03-02', 'Без стойност 2', NULL, 'value_suspect', 0, NULL),
+      ('c:unpriced-3', 't-unpriced', 'eik:${COMPANY}', 1, 'EUR', '2024-03-03', 'Споразумение', NULL, 'ok', 2, 70000);`),
+);
+
+const textOf = (html: string) =>
+  html
+    .replace(/<!--.*?-->/g, '')
+    .replace(/<[^>]+>/g, '\n')
+    .replace(/[\s\u00a0]+/g, ' ');
+/** The links from a contract to the lists of its parties' contracts. */
+const partyLinks = (html: string) =>
+  links(html)
+    .filter(({ text }) => text?.startsWith('→ Всички договори'))
+    .map(({ href, text }) => [href, text?.replace(/\s+/g, ' ')]);
+
+describe('parties whose contracts have no value', () => {
+  it('have profiles that the contract leads to and that lead to every contract', async () => {
+    const contract = await get('/contracts/unpriced-1');
+    expect(contract.status).toBe(200);
+    expect(partyLinks(contract.body)).toEqual([
+      [
+        `/contracts?authority=${AUTHORITY}`,
+        '→ Всички договори на институцията (0 договора със стойност, 0 €)',
+      ],
+      [
+        `/contracts?bidder=${COMPANY}`,
+        '→ Всички договори на изпълнителя (0 договора със стойност, 0 €)',
+      ],
+    ]);
+
+    for (const [profile, list] of [
+      [`/authorities/${AUTHORITY}`, `/contracts?authority=${AUTHORITY}`],
+      [`/companies/${COMPANY}`, `/contracts?bidder=${COMPANY}`],
+    ]) {
+      expect(links(contract.body).map(({ href }) => href)).toContain(profile);
+      const page = await get(profile!);
+      expect(page.status, profile).toBe(200);
+      expect(page.headers.get('X-Sigma-Degraded')).toBeNull();
+      expect(textOf(page.body)).toContain(
+        'в списъка са 3: 2 без стойност и 1 рамково споразумение',
+      );
+      const hrefs = links(page.body).map(({ href }) => href);
+      expect(hrefs, profile).toContain(list);
+      for (const n of [1, 2, 3]) expect(hrefs, profile).toContain(`/contracts/unpriced-${n}`);
+    }
+    expect((await get('/authorities/999000999')).status).toBe(404);
+  });
+
+  // Last in the file: the rollups are empty after it.
+  it('and all others keep their numbers while the rollups are empty', async () => {
+    const contract = `/contracts/${SAMPLE.id}`;
+    const profiles = [`/authorities/${SAMPLE.authority.eik}`, `/companies/${SAMPLE.company.eik}`];
+    // The two hosts have edge copies of their own, so the second reading is not a copy of the first.
+    const read = async (host: string) => {
+      const pages = await Promise.all([contract, ...profiles].map((path) => get(host + path)));
+      for (const page of pages) {
+        expect(page.status).toBe(200);
+        expect(page.headers.get('X-Edge-Cache')).toBe('MISS');
+      }
+      return {
+        parties: partyLinks(pages[0]!.body),
+        facts: pages
+          .slice(1)
+          .map(({ body }) => textOf(/<dl class="facts"[^]*?<\/dl>/.exec(body)![0])),
+      };
+    };
+    const before = await read(OTHER_HOST);
+    expect(before.parties).toHaveLength(2);
+    for (const facts of before.facts) expect(facts).toMatch(/Брой договори [1-9]/);
+
+    await run('DELETE FROM authority_totals; DELETE FROM company_totals;');
+    expect(await read(PRODUCTION)).toEqual(before);
+  });
+});
