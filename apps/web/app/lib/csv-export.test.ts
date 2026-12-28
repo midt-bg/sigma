@@ -582,12 +582,22 @@ describe('csv-export — remaining branches', () => {
     expect(isUnfilteredCsvExport({ q: '   ' })).toBe(true); // whitespace-only → unfiltered
   });
 
-  it('falls back to the v0 freshness version when home_totals has no refreshed_at', async () => {
-    const r2 = new InMemoryR2();
-    const stream = vi.fn(() => csvResponse());
-    await (await serve(r2, stream, { refreshedAt: null })).text();
-    expect(r2.createMultipartUpload).toHaveBeenCalledWith('csv/contracts/f3/v0', expect.anything());
-  });
+  it.each([null, '', '—'])(
+    'neither stores nor reads a file while no refresh names the data: refreshed_at %j',
+    async (refreshedAt) => {
+      const r2 = new InMemoryR2();
+      await r2.put('csv/contracts/f3/v0', 'stored between two refreshes\n');
+      r2.put.mockClear();
+      const response = await serve(r2, () => csvResponse(), { refreshedAt });
+      expect(await response.text()).toBe(CSV_BODY);
+      expect(response.headers.get('X-Csv-Cache')).toBe('dynamic');
+      expect(response.headers.get('X-Data-Source')).toBe(DATA_SOURCE);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(r2.get).not.toHaveBeenCalled();
+      expect(r2.put).not.toHaveBeenCalled();
+      expect(r2.createMultipartUpload).not.toHaveBeenCalled();
+    },
+  );
 
   it('stores an empty unfiltered export without uploading a zero-length part', async () => {
     const r2 = new InMemoryR2();
