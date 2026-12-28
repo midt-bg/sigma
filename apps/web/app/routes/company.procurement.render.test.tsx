@@ -528,6 +528,7 @@ describe('/companies/:eik — procurement profile', () => {
     expect(section('people')).toBeNull();
     expect(section('network')?.textContent).toContain('Не намираме връзки');
     expect(section('latest')).toBeNull();
+    expect(container.querySelector('.facts')?.textContent).not.toContain('Брой договори');
   });
 
   it('names the parties to a framework agreement as such, with the ceiling apart from any sum', async () => {
@@ -579,6 +580,10 @@ describe('/companies/:eik — procurement profile', () => {
     expect(container.textContent).toContain('не са обединение');
     expect(container.textContent).toContain('Рамкови споразумения');
     expect(container.textContent).toMatch(/1 · таван 1\sмлн/);
+    // Its one record is in the list of contracts, so the profile leads there.
+    expect(section('latest')!.querySelector('p:last-child a')?.getAttribute('href')).toBe(
+      '/contracts?bidder=test-agreement-parties',
+    );
   });
 
   const fact = (term: string) =>
@@ -613,6 +618,51 @@ describe('/companies/:eik — procurement profile', () => {
     );
     // The ceiling stays a fact of its own.
     expect(fact('Рамкови споразумения')!.textContent).toMatch(/^1 · таван 90\sхил\.\s€/);
+  });
+
+  it('keeps the count, the list and its link when none of the contracts has a value', async () => {
+    const own: CompanyDetail = {
+      ...ownCompany,
+      wonEur: 0,
+      contracts: 0,
+      authorities: 0,
+      sector: null,
+      sectorSharePct: null,
+      euSharePct: 0,
+      avgBids: null,
+      periodFirst: null,
+      periodLast: null,
+      suspect: 2,
+      missingValue: 2,
+      frameworkAgreements: 1,
+      frameworkCeilingEur: 90_000,
+      listedContracts: 3,
+      topAuthorities: [],
+      moreAuthorities: 0,
+      procedureMix: [],
+      bids: { one: 0, two: 0, three: 0, fourPlus: 0, unknown: 0 },
+    };
+    await mount({ ...baseData, company: own });
+    expect(fact('Брой договори')!.textContent).toBe(
+      '0със стойност; в списъка са 3: 2 без стойност и 1 рамково споразумение',
+    );
+    const list = section('latest')!;
+    expect(list.querySelector('.section-hint')?.textContent).toContain(
+      '1 от 3 записа, от тях 0 договора със стойност',
+    );
+    expect(list.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect([...list.querySelectorAll('a')].at(-1)?.getAttribute('href')).toBe(
+      '/contracts?bidder=test-group',
+    );
+    // No sum is claimed where nothing was summed, and nothing is drawn from it.
+    expect(fact('Общо спечелено')).toBeUndefined();
+    expect(section('trend')).toBeNull();
+    // The joint contracts stay apart, after the company's own list.
+    expect(jointFact()!.textContent).toContain('Отделно от броя договори.');
+    expect(container.querySelectorAll('#joint-contracts')).toHaveLength(1);
+    expect(list.compareDocumentPosition(section('joint-contracts')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 
   it('gives one number when every contract in the list has a value', async () => {

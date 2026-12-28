@@ -448,7 +448,9 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                 ),
                 sub: [
                   'Свързваме по името на участника.',
-                  c.contracts > 0 && 'Отделно от общо спечеленото и броя договори.',
+                  c.contracts > 0
+                    ? 'Отделно от общо спечеленото и броя договори.'
+                    : c.listedContracts > 0 && 'Отделно от броя договори.',
                   jointContracts.joint > 0 &&
                     jointContracts.agreements > 0 &&
                     `В същия списък, но извън този брой: ${agreementsText(jointContracts.agreements)}.`,
@@ -459,7 +461,8 @@ export default function Company({ loaderData }: Route.ComponentProps) {
                   .filter(Boolean)
                   .join(' '),
               },
-            c.contracts > 0 && {
+            // Also with none summed: the contracts without a value are its contracts too.
+            c.listedContracts > 0 && {
               term: 'Брой договори',
               value: count(c.contracts),
               sub: contractCountNote(c),
@@ -510,7 +513,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
         <CompanyDeclarants links={declarants ?? []} />
         {/* With contracts of its own the company's own record comes first and this list, which can be long,
             follows it at the end of the page. */}
-        {c.contracts === 0 && <JointContracts contracts={jointContracts} />}
+        {c.listedContracts === 0 && <JointContracts contracts={jointContracts} />}
 
         {/* Consortium membership. Shown only when the source row gave us something to break out
             (a `;`-list or the rare free-text dump). Plain companies and one-name "ИНТЕРБОЛГАРСТРОЙ
@@ -740,7 +743,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
           )}
         </Section>
 
-        {c.contracts > 0 && (
+        {c.listedContracts > 0 && (
           <Section
             id="latest"
             title="Договори"
@@ -793,7 +796,7 @@ export default function Company({ loaderData }: Route.ComponentProps) {
           </Section>
         )}
 
-        {c.contracts > 0 && <JointContracts contracts={jointContracts} />}
+        {c.listedContracts > 0 && <JointContracts contracts={jointContracts} />}
       </main>
     </>
   );
