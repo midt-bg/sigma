@@ -18,8 +18,10 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
-  // The report is kept as a CI artifact; by default it would copy the commit author's name and e-mail.
+  // The report is kept as a CI artifact. By default it would copy the commit author's name and e-mail and, with the
+  // address of the run, the title of the pull request; an empty `ci` stays empty.
   captureGitInfo: { commit: false, diff: false },
+  metadata: { ci: {} },
   timeout: 60_000,
   expect: { timeout: 15_000 },
   use: {
@@ -36,6 +38,8 @@ export default defineConfig({
     { name: 'mobile', testMatch: '**/mobile.spec.ts', use: devices['Pixel 5'] },
   ],
   webServer: {
+    // The build copies a local .dev.vars into build/server, so this server has the developer's keys. No check calls
+    // the assistant today; one that does must not run with a real key.
     // --local: no remote bindings (Workers AI, Vectorize), so no Cloudflare account and no network.
     command: `wrangler dev --config build/server/wrangler.json --local --persist-to .wrangler/e2e-state --local-protocol https --upstream-protocol https --ip 127.0.0.1 --port ${PORT}`,
     url: `${BASE_URL}/robots.txt`,

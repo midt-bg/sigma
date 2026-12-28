@@ -156,7 +156,8 @@ jobs:
         run: pnpm --filter @sigma/web exec playwright install --with-deps --only-shell chromium
       - name: Browser checks
         run: pnpm test:e2e
-      # Screenshots and traces of the invented records only.
+      # It holds the failed checks: their code, screenshots and traces (pages, requests, console) of the site with
+      # the invented records. The commit and the pull request are left out in playwright.config.ts.
       - name: Upload the report of a failed run
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
