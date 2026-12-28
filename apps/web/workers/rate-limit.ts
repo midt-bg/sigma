@@ -1,3 +1,4 @@
+import { describeError } from '../app/lib/assistant/log-safety';
 import { baseSecurityHeaders } from '../app/lib/security';
 
 export const RATE_LIMIT_PERIOD_SECONDS = 60;
@@ -98,7 +99,8 @@ export async function rateLimitRequest(
 
 // A missing binding is a constant for the isolate's lifetime, so log it once per limiter to surface
 // the misconfiguration without flooding logs on every request; limiter throws are exceptional and
-// logged each time. Structured single-line JSON, in the same shape as request-log.ts entries.
+// logged each time. Structured single-line JSON, in the same shape as request-log.ts entries. The text of
+// the error is never copied: it can quote the key, which is the visitor's address.
 const loggedMissingBinding = new Set<string>();
 
 function logRateLimitDegrade(
@@ -117,7 +119,7 @@ function logRateLimitDegrade(
         level: 'warn',
         event: `rate_limit_${event}`,
         limiter: name,
-        ...(error !== undefined ? { error: String(error) } : {}),
+        ...(error !== undefined ? { error: describeError(error) } : {}),
       }),
     );
   } catch {
