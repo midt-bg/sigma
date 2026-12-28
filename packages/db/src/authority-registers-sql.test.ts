@@ -20,10 +20,10 @@ import {
 // is invented: the control digits hold, and none is in the real registers.
 const root = resolve(import.meta.dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
-const migrations = readdirSync(resolve(root, 'packages/db/migrations'))
+const migrationNames = readdirSync(resolve(root, 'packages/db/migrations'))
   .filter((name) => name.endsWith('.sql'))
-  .sort()
-  .map((name) => read(`packages/db/migrations/${name}`));
+  .sort();
+const migrations = migrationNames.map((name) => read(`packages/db/migrations/${name}`));
 const REAL_SCHEMA = read('scripts/work-staging-schema.sql');
 const REAL_SEED = read('scripts/seed-authority-registers.sql');
 const PATHS = ['normalize-raw', 'refresh-slice'] as const;
@@ -154,6 +154,48 @@ describe.each(PATHS)('the category of an authority on %s', (path) => {
     const expected = Object.fromEntries(AUTHORITIES.map(([e, , , category]) => [e, category]));
     expect(categories(db)).toEqual(expected);
     expect(categories(db, 'authority_totals')).toEqual(expected);
+  });
+});
+
+it('the migration and an empty refresh leave the categories a full build gives, joint members included', () => {
+  const LEAD = eik('99910020');
+  const MEMBER = eik('99910021');
+  const COMPANY = 'Публично предприятие';
+  const notices = [
+    // One type for the whole group: it says nothing about either of them.
+    [`${LEAD};${MEMBER}`, 'Тест Едно;Тест Две', COMPANY],
+    [UTILITY, 'Тест Вода ЕООД', 'Комунални услуги'],
+    [CENTRE, 'Център Тест ООД', PUBLIC_BODY],
+  ];
+  const full = database(version(), notices);
+  derive(full, 'normalize-raw');
+
+  const db = new DatabaseSync(':memory:');
+  handles.push(db);
+  const at = migrationNames.indexOf('0037_authority_registers.sql');
+  for (const migration of migrations.slice(0, at)) db.exec(migration);
+  // As the rule before stored them: `type` from the row of the group, the category from a notice of its own.
+  const insert = db.prepare(
+    'INSERT INTO authorities (id, name, bulstat, type, type_group) VALUES (?, ?, ?, ?, ?)',
+  );
+  for (const [e, name, type, category] of [
+    [LEAD, 'Тест Едно', COMPANY, 'друго'],
+    [MEMBER, 'Тест Две', COMPANY, 'друго'],
+    [UTILITY, 'Тест Вода ЕООД', 'Комунални услуги', 'държавна компания'],
+    [CENTRE, 'Център Тест ООД', PUBLIC_BODY, 'друго'],
+  ] as const)
+    insert.run(`auth:${e}`, name, e, type, category);
+  for (const migration of migrations.slice(at)) db.exec(migration);
+  db.exec(version().seed);
+  staged(db, version().schema, []);
+  derive(db, 'refresh-slice');
+
+  expect(categories(db)).toEqual(categories(full));
+  expect(categories(db)).toEqual({
+    [LEAD]: 'друго',
+    [MEMBER]: 'друго',
+    [UTILITY]: 'държавна компания',
+    [CENTRE]: 'друго',
   });
 });
 

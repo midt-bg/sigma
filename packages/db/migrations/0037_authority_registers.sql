@@ -24,7 +24,9 @@ CREATE TABLE authority_category_basis (
 );
 
 -- Whether any notice named the authority a public enterprise or a utility. The daily refresh sees only its
--- own window of notices, so without this it could not repeat the category of an authority outside it.
+-- own window of notices, so without this it could not repeat the category of an authority outside it. The
+-- stored category is the proof there is: it was given only for a notice of that authority alone. `type` is
+-- not, because a member of a joint procurement took it from the row of the whole group.
 ALTER TABLE authorities ADD COLUMN source_public_enterprise INTEGER NOT NULL DEFAULT 0;
 UPDATE authorities SET source_public_enterprise = 1
-WHERE type_group = 'държавна компания' OR type LIKE 'Публично предприятие%' OR type LIKE 'Комунални услуги%';
+WHERE type_group = 'държавна компания';
