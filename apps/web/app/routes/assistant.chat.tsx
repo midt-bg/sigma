@@ -44,7 +44,9 @@ export async function action(args: Route.ActionArgs) {
   try {
     return await startTurn(args);
   } catch (error) {
-    // React Router logs whatever a route throws, whole. The caller gets the same 500 either way, so the
+    // A thrown Response is an answer, not a failure.
+    if (error instanceof Response) throw error;
+    // React Router logs whatever else a route throws, whole. The caller gets the same 500 either way, so the
     // framework is handed an error that says nothing about the request.
     if (!args.request.signal.aborted) {
       logAssistantError({ step: 'request', requestId: requestIdOf(args.request) }, error);

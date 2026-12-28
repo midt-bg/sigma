@@ -89,12 +89,15 @@ export interface RunAssistantOptions {
 
 /**
  * One log line per stream failure. A model failure reaches both `onError` hooks below with the same
- * value; a rejected tool call reaches only the second one, and a stream that breaks off neither.
+ * value; a rejected tool call reaches only the second one, first as the error and then as its bare
+ * message; a stream that breaks off reaches neither (see withSafeBody).
  */
 function streamErrorLogger(requestId: string | undefined): (error: unknown) => void {
   const logged = new Set<unknown>();
   return (error) => {
-    if (logged.has(error)) return;
+    for (const earlier of logged) {
+      if (error === earlier || (earlier instanceof Error && error === earlier.message)) return;
+    }
     logged.add(error);
     logAssistantError({ step: 'stream', requestId }, error);
   };

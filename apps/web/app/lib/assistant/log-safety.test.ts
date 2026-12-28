@@ -1,3 +1,4 @@
+import * as sdk from 'ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { describeError, logAssistantError, requestIdOf, withSafeBody } from './log-safety';
 
@@ -126,6 +127,16 @@ describe('describeError', () => {
     expect(describeError({ message: QUESTION, type: 'server_error', code: 500 })).toEqual([
       { type: 'object', code: 'server_error', status: 500 },
     ]);
+  });
+
+  it('knows every error the installed AI SDK exports', () => {
+    // AISDKError is the base class; the others are named after their export.
+    const names = Object.keys(sdk).filter((key) => /Error$/.test(key) && key !== 'AISDKError');
+    expect(names).toContain('APICallError');
+    const unknown = names.filter(
+      (name) => describeError({ name: `AI_${name}` })[0]!.type !== `AI_${name}`,
+    );
+    expect(unknown).toEqual([]);
   });
 
   it('stops after a few causes', () => {

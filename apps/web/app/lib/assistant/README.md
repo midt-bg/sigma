@@ -79,7 +79,9 @@ streaming се показва като четим текст — не като �
 
 ## Журнал при грешка
 
-Всяка грешка в хода на асистента минава през `logAssistantError` (`log-safety.ts`) и оставя един ред JSON:
+Всяка грешка в хода на асистента, и прекъснатият поток, минава през `logAssistantError` (`log-safety.ts`) и
+оставя един ред JSON. Повторен опит към D1 добавя по едно предупреждение с `attempt`. Когато клиентът се
+откаже, прекъсването на потока не се записва.
 
 ```text
 {"evt":"assistant.error","step":"stream","requestId":"…","type":"AI_APICallError","code":"rate_limit_exceeded","status":429,"retryable":true}

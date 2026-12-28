@@ -191,9 +191,11 @@ describe('a failing assistant turn keeps the conversation out of the log', () =>
       [finish('stop')],
     );
     await post();
-    const types = safeLines().map((line) => line.type);
-    expect(types).toContain('AI_NoSuchToolError');
-    expect(types).toContain('AI_InvalidToolInputError');
+    // The SDK reports each of them twice: the error, then its bare message.
+    expect(safeLines().map((line) => line.type)).toEqual([
+      'AI_NoSuchToolError',
+      'AI_InvalidToolInputError',
+    ]);
   });
 
   it('when D1 rejects the SQL, on every attempt', async () => {
@@ -264,6 +266,23 @@ describe('a failing assistant turn keeps the conversation out of the log', () =>
     },
   );
 });
+
+it.each(['/assistant/chat', '/assistant/chat.data'])(
+  'a Response thrown while preparing the turn reaches the client as it is (%s)',
+  async (path) => {
+    const env = {
+      get DB() {
+        throw new Response('busy', { status: 429, headers: { 'Retry-After': '7' } });
+      },
+    };
+    const response = await send(env, path);
+    expect(response.status).toBe(429);
+    // For `.data`, React Router encodes the answer and keeps only its status.
+    expect(response.headers.get('Retry-After')).toBe(path.endsWith('.data') ? null : '7');
+    expect(await response.text()).toContain('busy');
+    expect(written).toEqual([]);
+  },
+);
 
 // The SDK reports a failed model call as a part of the stream, through `onError`. A stream that breaks
 // off instead goes around `onError`, to whoever reads the body.
