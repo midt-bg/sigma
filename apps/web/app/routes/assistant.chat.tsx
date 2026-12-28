@@ -103,7 +103,9 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
   }
   // Nor without a shared budget to count the calls against (issue #135).
   if (!hasModelQuota(env as unknown as AgentEnv)) {
-    console.error('[assistant] BGGPT_DAILY_CALLS or REPORTS is not set — endpoint not provisioned');
+    console.error(
+      '[assistant] BGGPT_DAILY_CALLS, BGGPT_RATE_LIMIT_RPM or REPORTS is missing or invalid — endpoint not provisioned',
+    );
     return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
   }
   // The types say both are bound; a local or half-provisioned Worker lacks them.

@@ -11,7 +11,7 @@
 //
 // The bucket also is for reports: a route that serves them must allow only their own prefix.
 //
-// Fails closed: no cap, no bucket, a damaged count or a bucket that keeps failing all refuse the call. A call
+// Fails closed: no cap, a cap that is not a positive number, no bucket, a damaged count or a bucket that keeps failing all refuse the call. A call
 // is counted before it is made, and again if the day or the minute ended while it was being counted, so a
 // crash or a slow bucket can only overcount. A write that fails or times out may still have counted the
 // call, so it is not repeated: the call is refused at once and wastes at most one place in a period.
@@ -20,7 +20,7 @@ export interface ModelQuotaEnv {
   REPORTS?: Pick<R2Bucket, 'get' | 'put'>;
   /** Model calls allowed per UTC day, for the whole site. The owner's decision, so it has no default. */
   BGGPT_DAILY_CALLS?: string;
-  /** Model calls allowed per minute, for the whole site: the provider's quota. */
+  /** Model calls allowed per minute, for the whole site: the provider's quota. 120 when absent. */
   BGGPT_RATE_LIMIT_RPM?: string;
 }
 
@@ -45,9 +45,19 @@ export class ModelQuotaError extends Error {
 const positiveInteger = (raw: string | undefined): number | undefined =>
   /^[1-9]\d{0,8}$/.test(raw ?? '') ? Number(raw) : undefined;
 
-/** Whether the paid route may start at all: the owner has set a cap and there is a place to count. */
+/** The limits, or undefined when one is missing or damaged: a typo must not raise a limit to the default. */
+function limitsOf(env: ModelQuotaEnv) {
+  const daily = positiveInteger(env.BGGPT_DAILY_CALLS);
+  const perMinute =
+    env.BGGPT_RATE_LIMIT_RPM === undefined
+      ? DEFAULT_RPM
+      : positiveInteger(env.BGGPT_RATE_LIMIT_RPM);
+  return daily && perMinute && env.REPORTS ? { daily, perMinute, bucket: env.REPORTS } : undefined;
+}
+
+/** Whether the paid route may start at all: the limits are valid and there is a place to count. */
 export function hasModelQuota(env: ModelQuotaEnv): boolean {
-  return Boolean(positiveInteger(env.BGGPT_DAILY_CALLS) && env.REPORTS);
+  return limitsOf(env) !== undefined;
 }
 
 interface Count {
@@ -112,10 +122,9 @@ export async function takeModelCall(
   env: ModelQuotaEnv,
   { signal, wait = sleep }: { signal?: AbortSignal; wait?: typeof sleep } = {},
 ): Promise<void> {
-  const daily = positiveInteger(env.BGGPT_DAILY_CALLS);
-  const bucket = env.REPORTS;
-  if (!daily || !bucket) throw new ModelQuotaError('quota_unset');
-  const perMinute = positiveInteger(env.BGGPT_RATE_LIMIT_RPM) ?? DEFAULT_RPM;
+  const limits = limitsOf(env);
+  if (!limits) throw new ModelQuotaError('quota_unset');
+  const { daily, perMinute, bucket } = limits;
 
   let failure: unknown;
   let countedDay = ''; // the day that has already counted this call

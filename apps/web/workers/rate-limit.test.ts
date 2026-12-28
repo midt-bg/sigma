@@ -159,6 +159,30 @@ describe('rateLimitUnavailableResponse', () => {
   });
 });
 
+describe('the log line of a limiter that throws', () => {
+  it.each(['203.0.113.7', '2001:db8:1234:5678::1'])(
+    'says what failed without the address %s, even when the error quotes it',
+    async (ip) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const quoting = {
+        limit: async ({ key }: RateLimitOptions) => {
+          throw new TypeError(`limit(${key}) timed out`, { cause: new Error(key) });
+        },
+      } as RateLimit;
+      await rateLimitRequest(req(ip), quoting, true, 'body', 'TEST_LIMITER');
+      const lines = warn.mock.calls.map(([line]) => String(line));
+      warn.mockRestore();
+      expect(lines).toHaveLength(1);
+      expect(JSON.parse(lines[0]!)).toMatchObject({
+        event: 'rate_limit_limiter_error',
+        limiter: 'TEST_LIMITER',
+        error: [{ type: 'TypeError', code: 'timeout' }, { type: 'Error' }],
+      });
+      expect(lines[0]).not.toMatch(/203\.0|2001:db8/);
+    },
+  );
+});
+
 describe('rateLimitKey', () => {
   it('keys on CF-Connecting-IP and falls back when absent', () => {
     expect(rateLimitKey(req('198.51.100.9'))).toBe('198.51.100.9');

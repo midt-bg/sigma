@@ -42,6 +42,9 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set(TABLES.map((t) => t.n
  * Left out on purpose: whatever turns a table or a short argument into a long text or blob before
  * capRows can measure it (group_concat, string_agg, json_group_*, printf, format, hex, quote, zeroblob,
  * randomblob, concat) and load_extension.
+ *
+ * Not bounded yet: nested `replace` calls and a chain of `||` still build a long text inside the query, out of
+ * reach of capRows. README.md lists it among the conditions for a production key.
  */
 export const ALLOWED_FUNCTIONS: ReadonlySet<string> = new Set([
   // aggregates that reduce to one number or one stored value

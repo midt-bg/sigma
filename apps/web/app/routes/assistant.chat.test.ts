@@ -494,11 +494,15 @@ describe('the shared budget of model calls (issue #135)', () => {
   const recorded = (objects: Map<string, string>) =>
     [...objects.values()].map((value) => JSON.parse(value).calls);
 
-  it('never starts a turn without a cap or without a place to count', async () => {
+  it('never starts a turn without valid limits or without a place to count', async () => {
     const fetchMock = answerWith(text, text);
     const AI = { run: vi.fn() };
-    for (const missing of [{ BGGPT_DAILY_CALLS: undefined }, { REPORTS: undefined }]) {
-      const { status, text: body } = await post({ ...missing, AI, VECTORIZE: vectorize });
+    for (const wrong of [
+      { BGGPT_DAILY_CALLS: undefined },
+      { BGGPT_RATE_LIMIT_RPM: '1 ' },
+      { REPORTS: undefined },
+    ]) {
+      const { status, text: body } = await post({ ...wrong, AI, VECTORIZE: vectorize });
       expect(status).toBe(503);
       expect(body).toContain('Асистентът все още не е конфигуриран.');
     }
