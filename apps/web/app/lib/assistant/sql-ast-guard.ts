@@ -76,6 +76,8 @@ export const ALLOWED_FUNCTIONS: ReadonlySet<string> = new Set([
   ...['lag', 'lead', 'first_value', 'last_value', 'nth_value'],
 ]);
 
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 const deny = (reason: string): GuardResult => ({ ok: false, reason });
 
 // Loose view over the parsed statement — node-sql-parser's union types are awkward to narrow, and we
@@ -323,12 +325,12 @@ function cteReferencesOwnName(body: unknown, name: string): boolean {
 // and the keyword regex misses it — yet it loops unbounded feeding an aggregate (LIMIT does not cut
 // recursion; D1 has no cancellable timeout; the rows-read budget is checked only BEFORE the next query,
 // so a hang never trips it — DoW, review #80, ydimitrof C1). Walk the AST and reject any CTE whose body
-// references its own name. Returns the first offender, or null.
-function denyRecursiveCte(node: unknown): string | null {
+// references its own name, or whose name SQLite could read differently. Returns the first refusal, or null.
+function denyBadCte(node: unknown): string | null {
   if (!node || typeof node !== 'object') return null;
   if (Array.isArray(node)) {
     for (const item of node) {
-      const r = denyRecursiveCte(item);
+      const r = denyBadCte(item);
       if (r) return r;
     }
     return null;
@@ -336,16 +338,24 @@ function denyRecursiveCte(node: unknown): string | null {
   const obj = node as Record<string, unknown>;
   if (Array.isArray(obj.with)) {
     for (const cte of obj.with) {
-      const c = cte as { name?: { value?: string }; stmt?: { ast?: unknown } } | null;
-      const name = c?.name?.value?.toLowerCase();
-      const body = c?.stmt?.ast;
-      if (name && body && cteReferencesOwnName(body, name)) {
-        return `recursive CTE "${c!.name!.value}" is not allowed`;
+      const c = cte as {
+        name?: { type?: string; value?: string };
+        stmt?: { ast?: unknown };
+      } | null;
+      // The parser and SQLite must agree on what a CTE is called, or it lends its name to a real table. They
+      // do not for a quoted name: the parser decodes `"\u0070ersons"`, SQLite takes it as written. Nor for
+      // every letter: the Kelvin sign becomes a „k“ in lower case here, but not in SQLite.
+      if (c?.name?.type !== 'default' || !PLAIN_NAME.test(c.name.value ?? '')) {
+        return 'name a CTE with Latin letters, digits and "_" only, without quotes';
+      }
+      const name = c.name.value!.toLowerCase();
+      if (cteReferencesOwnName(c.stmt?.ast, name)) {
+        return `recursive CTE "${c.name.value}" is not allowed`;
       }
     }
   }
   for (const k of Object.keys(obj)) {
-    const r = denyRecursiveCte(obj[k]);
+    const r = denyBadCte(obj[k]);
     if (r) return r;
   }
   return null;
@@ -395,8 +405,9 @@ export function guardSelect(sql: string, maxRows = MAX_ROWS): GuardResult {
     return deny(`only SELECT is allowed (found: ${ast.type ?? 'unknown'})`);
 
   // A self-referencing CTE is recursive even without the `RECURSIVE` keyword — reject it (review #80, C1).
-  const recursive = denyRecursiveCte(ast);
-  if (recursive) return deny(recursive);
+  // This also refuses a CTE name that SQLite could read differently, before the allowlist relies on it.
+  const badCte = denyBadCte(ast);
+  if (badCte) return deny(badCte);
 
   const dupCol = denyDuplicateColumns(ast);
   if (dupCol) return deny(dupCol);
