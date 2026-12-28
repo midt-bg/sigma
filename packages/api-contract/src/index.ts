@@ -92,7 +92,7 @@ export interface AuthorityShare {
   name: string;
   paidEur: number;
   contracts: number;
-  sharePct: number; // 0–1 of the company's total won
+  sharePct: number | null; // part of the live sum of the company's contracts; null when it is not above zero
 }
 
 /** Distribution of won tenders by number of bids received (`contracts.bids_received`, ~90% coverage). */
@@ -131,17 +131,28 @@ export interface CompanyDetail {
   authorities: number;
   sector: SectorRef | null;
   sectorSharePct: number | null; // primary sector's share of won €
-  euSharePct: number; // share of won € on EU-funded contracts
+  euSharePct: number | null; // share of won € on EU-funded contracts; null when unknown or of no sum above zero
+  euFundingKnown: boolean; // at least one contract with a value says whether the EU funds it
   avgBids: number | null;
   periodFirst: string | null;
   periodLast: string | null;
   /** Own contracts whose value is probably wrong at the source (value_low, summed as published) or missing
    *  (not summed) — the contracts list's badge for this company. Framework agreements are never in it. */
   suspect: number;
+  /** Own contracts with no value at all (framework agreements aside): in the list, not in `contracts`. */
+  missingValue: number;
+  /** The size of the company's contracts list (/contracts?bidder=): every own row, summed or not. */
+  listedContracts: number;
+  /** The precomputed totals (won, contracts, authorities, period, EU share) are of an older state of the
+   *  contracts than the rest of the profile, which is read live: the two do not add up until the next rollup. */
+  totalsOutdated: boolean;
   /** Framework agreements this contractor is a party to, and their combined ceiling — the most the
    *  buyers may order under them. Never in the sums above: the orders are separate contracts. */
   frameworkAgreements: number;
-  frameworkCeilingEur: number;
+  /** Null when no ceiling is published; a sum of the published ones when some are missing. */
+  frameworkCeilingEur: number | null;
+  /** How many of the agreements have no published ceiling. */
+  frameworkCeilingMissing: number;
   topAuthorities: AuthorityShare[];
   moreAuthorities: number;
   procedureMix: ProcedureSlice[];
@@ -179,7 +190,7 @@ export interface CompanyShare {
   kind: EntityKind;
   wonEur: number;
   contracts: number;
-  sharePct: number; // 0–1 of the authority's total spent
+  sharePct: number | null; // as AuthorityShare.sharePct, of the authority's contracts
 }
 
 export interface SectorSpend {
@@ -187,7 +198,7 @@ export interface SectorSpend {
   label: string;
   short: string;
   valueEur: number;
-  sharePct: number;
+  sharePct: number | null; // as CompanyShare.sharePct
 }
 
 export interface AuthorityDetail {
@@ -202,16 +213,25 @@ export interface AuthorityDetail {
   contracts: number;
   suppliers: number;
   avgEur: number;
-  euSharePct: number;
+  euSharePct: number | null; // as CompanyDetail.euSharePct
+  euFundingKnown: boolean;
   avgBids: number | null;
   periodFirst: string | null;
   periodLast: string | null;
   /** As CompanyDetail.suspect: the contracts list's „вероятно грешна или липсваща стойност" count. */
   suspect: number;
+  /** As CompanyDetail.missingValue: in the list, not in `contracts`. */
+  missingValue: number;
+  /** The size of the authority's contracts list (/contracts?authority=): every row, summed or not. */
+  listedContracts: number;
+  /** As CompanyDetail.totalsOutdated. */
+  totalsOutdated: boolean;
   /** Framework agreements this authority concluded, and their combined ceiling. Never in the spend
    *  above: what the buyers ordered under them are separate contracts. */
   frameworkAgreements: number;
-  frameworkCeilingEur: number;
+  /** As CompanyDetail.frameworkCeilingEur. */
+  frameworkCeilingEur: number | null;
+  frameworkCeilingMissing: number;
   topContractors: CompanyShare[];
   moreContractors: number;
   sectors: SectorSpend[];

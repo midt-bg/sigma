@@ -255,11 +255,12 @@ export function ShareBar({
   warn,
   index,
 }: {
-  ratio: number;
+  /** Null when there is no share to show: an empty bar and a dash. */
+  ratio: number | null;
   warn?: boolean;
   index?: boolean;
 }) {
-  const width = `${Math.min(100, Math.max(0, ratio * 100)).toFixed(1)}%`;
+  const width = `${Math.min(100, Math.max(0, (ratio ?? 0) * 100)).toFixed(1)}%`;
   return (
     <span className="share">
       <span className={`share-bar${warn ? ' warn' : ''}`} aria-hidden="true">

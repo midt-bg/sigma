@@ -586,7 +586,7 @@ function companyDb(
 ): D1Database {
   return fakeD1([
     { when: 'FROM company_totals', first: row },
-    { when: 'FROM bidders WHERE id=?', first: null },
+    { when: 'LEFT JOIN contracts c ON c.bidder_id', first: null },
     { when: 'nuts_regions', first: { legal_form: 'ООД', region: 'София' } },
     { when: 'AS primary_eur', first: extra },
     {
@@ -595,7 +595,7 @@ function companyDb(
     },
     {
       when: ['AS agreements', 'amount_eur IS NULL'],
-      first: { n: 3, agreements: 1, ceiling_eur: 500_000 },
+      first: { n: 3, agreements: 1, ceilings: 1, ceiling_eur: 500_000 },
     },
     {
       when: 'AS paid',
@@ -606,12 +606,12 @@ function companyDb(
     },
     {
       when: ['GROUP BY t.procedure_type', 'c.bidder_id'],
-      all: [{ procedure_type: 'Открита процедура', n: 10, eur: 90000 }],
+      all: [{ procedure_type: 'Открита процедура', n: 12, eur: 100000 }],
     },
     // Both detail pages render a contracts panel through listContracts: its page read and the
     // COUNT/SUM aggregate that accompanies it. Empty here; nothing in this file asserts on them.
     { when: 'COALESCE(NULLIF(c.contract_subject', all: [] },
-    { when: 'COUNT(*) AS total', first: { total: 0, eur: 0, suspect: 0 } },
+    { when: 'COUNT(*) AS total', first: { total: 16, eur: 100_000, suspect: 0 } },
   ]).db;
 }
 
@@ -630,6 +630,7 @@ describe('getCompany', () => {
     expect(d.avgBids).toBe(2.3); // 2.34 rounded to 1dp
     // the list's badge for the company: 4 value_low rows (summed) + 3 with no usable value
     expect(d.suspect).toBe(7);
+    expect(d.missingValue).toBe(3);
     // A framework agreement is disclosed apart, with its ceiling — not as an unconfirmed value.
     expect(d.frameworkAgreements).toBe(1);
     expect(d.frameworkCeilingEur).toBe(500_000);
@@ -637,9 +638,9 @@ describe('getCompany', () => {
     expect(d.topAuthorities[0]!.sharePct).toBeCloseTo(0.6);
     expect(d.moreAuthorities).toBe(2); // authorities 4 − 2 listed
     expect(d.bids).toEqual({ one: 1, two: 2, three: 0, fourPlus: 1, unknown: 0 });
-    // Single procedure group (n:10, eur:90000, total 90000) → contracts/valueEur folded through and
-    // sharePct = 90000/90000. Asserting the shape, not just non-empty, guards toProcedureMix's fields.
-    expect(d.procedureMix[0]).toMatchObject({ contracts: 10, valueEur: 90000, sharePct: 1 });
+    // Single procedure group (n:12, eur:100000, total 100000) → contracts/valueEur folded through and
+    // sharePct = 100000/100000. Asserting the shape, not just non-empty, guards toProcedureMix's fields.
+    expect(d.procedureMix[0]).toMatchObject({ contracts: 12, valueEur: 100000, sharePct: 1 });
     expect(d.participants).toEqual([]); // plain company → no participants
   });
 
@@ -649,11 +650,12 @@ describe('getCompany', () => {
     expect(d.avgBids).toBeNull();
   });
 
-  it('falls back to zero shares when the company has won nothing', async () => {
+  it('has no share of EU funding when the company has won nothing', async () => {
     const d = (await getCompany(companyDb({ ...companyRow, won_eur: 0 }), 'eik:111111111'))!;
-    expect(d.euSharePct).toBe(0);
-    expect(d.sectorSharePct).toBeNull();
-    expect(d.topAuthorities[0]!.sharePct).toBe(0);
+    expect(d.euSharePct).toBeNull();
+    // The parts read live are shares of the live sum, not of the older total.
+    expect(d.sectorSharePct).toBeCloseTo(0.6);
+    expect(d.topAuthorities[0]!.sharePct).toBeCloseTo(0.6);
   });
 
   it('parses a consortium member list into participants', async () => {
@@ -687,7 +689,7 @@ describe('getCompany', () => {
     const row = { ...companyRow, primary_sector: null };
     const db = fakeD1([
       { when: 'FROM company_totals', first: row },
-      { when: 'FROM bidders WHERE id=?', first: null },
+      { when: 'LEFT JOIN contracts c ON c.bidder_id', first: null },
       { when: 'nuts_regions', first: null }, // bidderMeta null
       { when: 'AS primary_eur', first: null }, // extra null
       { when: 'four_plus', first: null }, // bidsRow null
@@ -707,7 +709,7 @@ describe('getCompany', () => {
     expect(d.bids).toEqual({ one: 0, two: 0, three: 0, fourPlus: 0, unknown: 0 });
     expect(d.suspect).toBe(0);
     expect(d.frameworkAgreements).toBe(0);
-    expect(d.frameworkCeilingEur).toBe(0);
+    expect(d.frameworkCeilingEur).toBeNull();
     expect(d.sectorSharePct).toBeNull();
     expect(d.avgBids).toBeNull();
     expect(d.procedureMix).toEqual([]); // null proc value → group valueEur 0 → dropped
@@ -736,15 +738,16 @@ function authorityDb(
   row: typeof authorityRow | null,
   sectorRows: { division: string; eur: number }[] = [{ division: '45', eur: 120000 }],
   procRows: { procedure_type: string; n: number; eur: number | null }[] = [
-    { procedure_type: 'Пряко договаряне', n: 4, eur: 60000 },
+    { procedure_type: 'Пряко договаряне', n: 40, eur: 200000 },
   ],
 ): D1Database {
   return fakeD1([
     { when: 'FROM authority_totals', first: row },
+    { when: 'LEFT JOIN tenders t ON t.authority_id', first: null },
     { when: 'AVG(c.bids_received)', first: { avg_bids: 3.16, value_low: 5 } },
     {
       when: ['AS agreements', 'amount_eur IS NULL'],
-      first: { n: 2, agreements: 2, ceiling_eur: 1_000_000 },
+      first: { n: 2, agreements: 2, ceilings: 2, ceiling_eur: 1_000_000 },
     },
     {
       when: 'ORDER BY won DESC',
@@ -758,7 +761,7 @@ function authorityDb(
     // Both detail pages render a contracts panel through listContracts: its page read and the
     // COUNT/SUM aggregate that accompanies it. Empty here; nothing in this file asserts on them.
     { when: 'COALESCE(NULLIF(c.contract_subject', all: [] },
-    { when: 'COUNT(*) AS total', first: { total: 0, eur: 0, suspect: 0 } },
+    { when: 'COUNT(*) AS total', first: { total: 44, eur: 200_000, suspect: 0 } },
   ]).db;
 }
 
@@ -787,11 +790,11 @@ describe('getAuthority', () => {
     expect(d.moreContractors).toBe(8); // suppliers 10 − 2 listed
     expect(d.sectors[0]).toMatchObject({ code: '45', valueEur: 120000 });
     expect(d.sectorsOther).toBeNull(); // only one sector, no tail
-    // Single procedure group (n:4, eur:60000, total 60000) → sharePct = 60000/60000. Shape assertion
+    // Single procedure group (n:40, eur:200000, total 200000) → sharePct = 200000/200000. Shape assertion
     // guards toProcedureMix's contracts/valueEur/sharePct against a coverage-only mutation.
     expect(d.procedureMix[0]).toMatchObject({
-      contracts: 4,
-      valueEur: 60000,
+      contracts: 40,
+      valueEur: 200000,
       sharePct: 1,
       contractSharePct: 1,
     });
@@ -849,17 +852,18 @@ describe('getAuthority', () => {
     expect(d.sectorsOther!.label).toContain('още');
   });
 
-  it('falls back to zero shares when the authority has spent nothing', async () => {
+  it('has no share of EU funding when the authority has spent nothing', async () => {
     const d = (await getAuthority(
       authorityDb({ ...authorityRow, spent_eur: 0 }),
       'auth:123456789',
     ))!;
-    expect(d.euSharePct).toBe(0);
-    expect(d.topContractors[0]!.sharePct).toBe(0);
-    expect(d.sectors[0]!.sharePct).toBe(0);
+    expect(d.euSharePct).toBeNull();
+    // As for a company: shares of the live sum.
+    expect(d.topContractors[0]!.sharePct).toBeCloseTo(0.6);
+    expect(d.sectors[0]!.sharePct).toBeCloseTo(0.6);
   });
 
-  it('spent-nothing authority: drops an unknown sector, zeroes the tail share, nulls absent bids/suspect', async () => {
+  it('spent-nothing authority: drops an unknown sector, has no tail share, nulls absent bids/suspect', async () => {
     const sectorRows = [
       { division: '45', eur: 70000 },
       { division: '33', eur: 40000 },
@@ -888,11 +892,11 @@ describe('getAuthority', () => {
     expect(d.avgBids).toBeNull();
     expect(d.suspect).toBe(0);
     expect(d.frameworkAgreements).toBe(0);
-    expect(d.frameworkCeilingEur).toBe(0);
+    expect(d.frameworkCeilingEur).toBeNull();
     expect(d.sectors).toHaveLength(6); // 7 valid sectors → 6 shown + tail
     expect(d.sectors.some((s) => s.code === 'XX')).toBe(false); // unknown division dropped
     expect(d.sectorsOther).not.toBeNull();
-    expect(d.sectorsOther!.sharePct).toBe(0); // spent_eur 0 → 0
+    expect(d.sectorsOther!.sharePct).toBeNull(); // no sum to be a share of
   });
 });
 

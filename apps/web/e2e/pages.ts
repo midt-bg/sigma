@@ -24,8 +24,11 @@ export const PAGES: SitePage[] = [
   { path: '/contracts/e2e-01' },
   { path: '/authorities' },
   { path: '/authorities/999000155' },
+  // One contract, without a value.
+  { path: '/authorities/999000401' },
   { path: '/companies' },
   { path: '/companies/999000113' },
+  { path: '/companies/999000410' },
   { path: '/search?q=доставка' },
   { path: '/conflicts?include=outside' },
   { path: '/conflicts/methodology' },

@@ -124,3 +124,11 @@ SELECT
   CASE n WHEN 105 THEN NULL WHEN 104 THEN 7 WHEN 103 THEN 90000 ELSE 1000 + n END,
   CASE n WHEN 103 THEN 2 ELSE 0 END
 FROM seq;
+
+-- Contract 5, which has no value, is the only one of its authority and of its company: profiles with a contract
+-- and without a sum, for which the rollups have no row.
+INSERT INTO authorities (id, name, bulstat) VALUES ('auth:999000401', 'Община Празна', '999000401');
+INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+  ('eik:999000410', 'ТЕСТ ПРАЗНА ООД', '999000410', '999000410', 1, 'company');
+UPDATE tenders SET authority_id = 'auth:999000401' WHERE id = 't:99999-2024-0005';
+UPDATE contracts SET bidder_id = 'eik:999000410' WHERE id = 'c:e2e-05';

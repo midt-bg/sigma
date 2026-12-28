@@ -33,6 +33,10 @@ const TIE_LABEL: Record<CompanyTieKind, string> = {
   money: 'договори за',
 };
 
+/** A sum; zero is said to be one, because contracts without a value are stored as zero too. */
+const summed = (eur: number, what = ''): string =>
+  eur === 0 ? `сумирана стойност ${money(0)}` : `${money(eur)}${what}`;
+
 /** How an edge is described in words — the accessible table and the tooltip use the same sentence. */
 export function tieDescription(e: CompanyTieEdge): string {
   if (e.kind === 'role') return roleSentence(e);
@@ -45,9 +49,9 @@ export function tieDescription(e: CompanyTieEdge): string {
       : TIE_LABEL.declared_stake;
   }
   if (e.kind === 'consortium')
-    return `${TIE_LABEL.consortium} — ${count(e.occurrences)} ${e.occurrences === 1 ? 'състав' : 'състава'} изпълнители, ${money(e.weightEur)} обща стойност на договорите`;
+    return `${TIE_LABEL.consortium} — ${count(e.occurrences)} ${e.occurrences === 1 ? 'състав' : 'състава'} изпълнители, ${summed(e.weightEur, ' обща стойност на договорите')}`;
   const n = e.occurrences > 1 ? ` — ${count(e.occurrences)} пъти` : '';
-  return `${TIE_LABEL[e.kind]}${n}, ${money(e.weightEur)}`;
+  return `${TIE_LABEL[e.kind]}${n}, ${summed(e.weightEur)}`;
 }
 
 const KIND_WORD: Record<TieLayoutNode['kind'], string> = {
@@ -58,11 +62,11 @@ const KIND_WORD: Record<TieLayoutNode['kind'], string> = {
 
 // A person wins nothing, so a person's box is never labelled with a sum.
 const nodeTitle = (n: TieLayoutNode) =>
-  n.kind === 'person' ? personName(n.name) : `${n.name}: ${money(n.valueEur)}`;
+  n.kind === 'person' ? personName(n.name) : `${n.name}: ${summed(n.valueEur)}`;
 const nodeAria = (n: TieLayoutNode) =>
   n.kind === 'person'
     ? `${personName(n.name)} — ${KIND_WORD.person}`
-    : `${n.name} — ${KIND_WORD[n.kind]}, ${money(n.valueEur)}`;
+    : `${n.name} — ${KIND_WORD[n.kind]}, ${summed(n.valueEur)}`;
 
 const pathD = (e: TieLayoutEdge) =>
   e.points.map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join(' ');

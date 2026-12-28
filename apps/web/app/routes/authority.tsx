@@ -38,6 +38,13 @@ import { EuBenchmarkStat } from '../components/EuBenchmarkStat';
 import { TotalsStrip } from '../components/TotalsStrip';
 import { Abbr, ShareBar, Chip, Section, RegistryCta } from '../components/ui';
 import { cached } from '../lib/cache';
+import {
+  contractCountNote,
+  euShareNote,
+  frameworkFact,
+  listedContractsText,
+  outdatedNote,
+} from '../lib/contract-counts';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
 import { formatTenderDeadline, tenderStatusPillClass } from '../lib/plans-filters';
@@ -120,6 +127,10 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
   );
   const range = coverageRange(loaderData.coverage.coverageEndYear);
   const mixContracts = a.procedureMix.reduce((n, s) => n + s.contracts, 0);
+  // No contract with a value: every sum, share and ranking on the page has nothing to count.
+  const unpriced = a.contracts === 0;
+  // The same of the contracts as they are now, which the lists and the chart are made of: the totals can be older.
+  const nonePriced = a.listedContracts - a.missingValue - a.frameworkAgreements <= 0;
   const topSectors = a.sectors
     .slice(0, 3)
     .map((s) => `${s.short.toLowerCase()} (${pct(s.sharePct)})`)
@@ -163,10 +174,37 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
         <FactsList
           label="Ключови показатели"
           rows={[
-            { term: 'Обща стойност', value: money(a.spentEur) },
-            { term: 'Брой договори', value: count(a.contracts) },
-            { term: 'Период', value: periodRange(a.periodFirst, a.periodLast) },
-            { term: 'Изпълнители', value: count(a.suppliers) },
+            {
+              term: 'Обща стойност',
+              // „0 €“ is a sum of contracts with a value, or of none at all; of contracts without one it is unknown.
+              value:
+                unpriced && a.listedContracts > 0 ? (
+                  <span className="muted">—</span>
+                ) : (
+                  money(a.spentEur)
+                ),
+              sub: unpriced ? 'няма договори със стойност' : outdatedNote(a),
+            },
+            {
+              term: 'Брой договори',
+              value: count(a.contracts),
+              sub:
+                contractCountNote(a) ??
+                (a.listedContracts === 0 ? 'като водещ възложител' : undefined),
+            },
+            {
+              term: 'Период',
+              value: periodRange(a.periodFirst, a.periodLast),
+              sub: outdatedNote(a),
+            },
+            // Counted over the contracts with a value: with none it is unknown, not zero.
+            unpriced
+              ? {
+                  term: 'Изпълнители',
+                  value: <span className="muted">—</span>,
+                  sub: 'броят се по договорите със стойност',
+                }
+              : { term: 'Изпълнители', value: count(a.suppliers), sub: outdatedNote(a) },
             conflicts.companies > 0 && {
               // The count includes management-only links (ADR-0047 private_ownership) — not a stake.
               term: 'С деклариран дял или управление на длъжностно лице',
@@ -182,10 +220,10 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                   : undefined,
             },
             topSectors ? { term: 'Основни сектори', value: topSectors } : null,
-            {
+            !unpriced && {
               term: 'Дял с финансиране от ЕС',
               value: pct(a.euSharePct),
-              sub: 'от общия обем',
+              sub: euShareNote(a) ?? outdatedNote(a) ?? 'от общия обем',
             },
             a.avgBids != null && {
               term: 'Средно оферти на търг',
@@ -201,8 +239,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             },
             a.frameworkAgreements > 0 && {
               term: 'Рамкови споразумения',
-              value: `${count(a.frameworkAgreements)} · таван ${money(a.frameworkCeilingEur)}`,
-              sub: 'таван, а не изразходвана сума — не влиза в сумите; броят се поръчките по тях',
+              ...frameworkFact(a),
             },
           ]}
         />
@@ -213,13 +250,17 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
             title="Тренд"
             hint={`Стойността на договорите на ${a.name} във времето. Договорите без валидна дата не влизат в графиката.`}
           >
-            <TrendBlock
-              points={trend.points}
-              years={trend.years}
-              granularity={trend.granularity}
-              caption="Стойност на договорите по години"
-              omitted={{ contracts: trend.coverage.omitted, valueEur: trend.coverage.omittedEur }}
-            />
+            {nonePriced ? (
+              <p className="muted">Няма договори със стойност за времева графика.</p>
+            ) : (
+              <TrendBlock
+                points={trend.points}
+                years={trend.years}
+                granularity={trend.granularity}
+                caption="Стойност на договорите по години"
+                omitted={{ contracts: trend.coverage.omitted, valueEur: trend.coverage.omittedEur }}
+              />
+            )}
           </Section>
 
           <Section
@@ -238,7 +279,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                 ratingLabel={
                   singleOfferRating ? RATING_LABEL[singleOfferRating] : SMALL_SAMPLE_LABEL
                 }
-                detail={`${count(ct.singleOffer)} от ${count(ct.contracts)} ${plural(ct.contracts, 'договор', 'договора')} · ${money(ct.singleOfferValueEur)} от ${money(ct.valueEur)} по стойност (${pct(ct.singleOfferValueShare)})`}
+                detail={`${count(ct.singleOffer)} от ${count(ct.contracts)} ${plural(ct.contracts, 'договор', 'договора')} · ${ct.valueEur > 0 ? `${money(ct.singleOfferValueEur)} от ${money(ct.valueEur)} по стойност (${pct(ct.singleOfferValueShare)})` : 'делът по стойност е неизвестен: общата им стойност не е над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.'}`}
               />
             ) : (
               <p className="muted">Няма договори с известен брой оферти.</p>
@@ -272,39 +313,45 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
 
         <div className="two-col">
           <Section id="what" title="Какво купува" hint="CPV категориите, подредени по обем.">
-            <table>
-              <caption className="sr-only">Какво купува {a.name} — по CPV категория</caption>
-              <thead className="sr-only">
-                <tr>
-                  <th scope="col">Сектор (CPV)</th>
-                  <th scope="col">Стойност и дял</th>
-                </tr>
-              </thead>
-              <tbody>
-                {a.sectors.map((s) => (
-                  <tr key={s.code}>
-                    <td>
-                      <Link to={`/contracts?authority=${a.slug}&sector=${s.code}`}>
-                        {s.label} (CPV {s.code})
-                      </Link>
-                    </td>
-                    <td className="money">
-                      {money(s.valueEur)}
-                      <span className="sub">{pct(s.sharePct)}</span>
-                    </td>
-                  </tr>
-                ))}
-                {a.sectorsOther && (
+            {nonePriced ? (
+              <p className="muted">
+                Няма договори със стойност, които да се подредят по категория.
+              </p>
+            ) : (
+              <table>
+                <caption className="sr-only">Какво купува {a.name} — по CPV категория</caption>
+                <thead className="sr-only">
                   <tr>
-                    <td className="muted">{a.sectorsOther.label}</td>
-                    <td className="money">
-                      {money(a.sectorsOther.valueEur)}
-                      <span className="sub">{pct(a.sectorsOther.sharePct)}</span>
-                    </td>
+                    <th scope="col">Сектор (CPV)</th>
+                    <th scope="col">Стойност и дял</th>
                   </tr>
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {a.sectors.map((s) => (
+                    <tr key={s.code}>
+                      <td>
+                        <Link to={`/contracts?authority=${a.slug}&sector=${s.code}`}>
+                          {s.label} (CPV {s.code})
+                        </Link>
+                      </td>
+                      <td className="money">
+                        {money(s.valueEur)}
+                        <span className="sub">{pct(s.sharePct)}</span>
+                      </td>
+                    </tr>
+                  ))}
+                  {a.sectorsOther && (
+                    <tr>
+                      <td className="muted">{a.sectorsOther.label}</td>
+                      <td className="money">
+                        {money(a.sectorsOther.valueEur)}
+                        <span className="sub">{pct(a.sectorsOther.sharePct)}</span>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
           </Section>
 
           <Section
@@ -324,7 +371,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
               Изпълнителите с най-голяма стойност на договорите с институцията, и кои от тях са
               свързани помежду си: съвместно участие в обединение, подизпълнителство, деклариран
               интерес на едно и също длъжностно лице, или общо лице или собственик по Търговския
-              регистър. <Link to={`/network?center=a:${a.slug}`}>Виж паричната мрежа →</Link>
+              регистър.{' '}
+              {/* The flows are of contracts with a value: without one the network has no such centre (404). */}
+              {!unpriced && <Link to={`/network?center=a:${a.slug}`}>Виж паричната мрежа →</Link>}
             </span>
           }
         >
@@ -350,56 +399,63 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
           title="Топ изпълнители"
           hint={`Подредени по общата сума, спечелена от ${a.name}. Колоната „Дял“ показва каква част от парите отива при всеки изпълнител.`}
         >
-          <div className="table-wrap tbl-cards">
-            <table>
-              <caption className="sr-only">Топ изпълнители</caption>
-              <thead>
-                <tr>
-                  <th scope="col">#</th>
-                  <th scope="col">Компания</th>
-                  <th scope="col" className="num">
-                    Спечелено (€)
-                  </th>
-                  <th scope="col" className="num">
-                    Договори
-                  </th>
-                  <th scope="col">Дял от общата сума</th>
-                </tr>
-              </thead>
-              <tbody>
-                {a.topContractors.map((co, i) => (
-                  <tr key={co.slug}>
-                    <td className="rank cell-rank" data-label="#">
-                      {i + 1}
-                    </td>
-                    <td className="cell-title" data-label="Компания">
-                      <Link to={`/companies/${co.slug}`}>{co.displayName}</Link>
-                      {co.kind === 'consortium' && (
-                        <>
-                          {' '}
-                          <Chip>обединение</Chip>
-                        </>
-                      )}
-                    </td>
-                    <td className="money" data-label="Спечелено (€)">
-                      {moneyBare(co.wonEur)}
-                    </td>
-                    <td className="money" data-label="Договори">
-                      {count(co.contracts)}
-                    </td>
-                    <td data-label="Дял">
-                      <ShareBar ratio={co.sharePct} warn={co.sharePct >= 0.8} />
-                    </td>
+          {nonePriced ? (
+            <p className="muted">
+              Няма договори със стойност, по които да се подредят изпълнителите.
+            </p>
+          ) : (
+            <div className="table-wrap tbl-cards">
+              <table>
+                <caption className="sr-only">Топ изпълнители</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">#</th>
+                    <th scope="col">Компания</th>
+                    <th scope="col" className="num">
+                      Спечелено (€)
+                    </th>
+                    <th scope="col" className="num">
+                      Договори
+                    </th>
+                    <th scope="col">Дял от общата сума</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {a.moreContractors > 0 && (
+                </thead>
+                <tbody>
+                  {a.topContractors.map((co, i) => (
+                    <tr key={co.slug}>
+                      <td className="rank cell-rank" data-label="#">
+                        {i + 1}
+                      </td>
+                      <td className="cell-title" data-label="Компания">
+                        <Link to={`/companies/${co.slug}`}>{co.displayName}</Link>
+                        {co.kind === 'consortium' && (
+                          <>
+                            {' '}
+                            <Chip>обединение</Chip>
+                          </>
+                        )}
+                      </td>
+                      <td className="money" data-label="Спечелено (€)">
+                        {moneyBare(co.wonEur)}
+                      </td>
+                      <td className="money" data-label="Договори">
+                        {count(co.contracts)}
+                      </td>
+                      <td data-label="Дял">
+                        <ShareBar ratio={co.sharePct} warn={(co.sharePct ?? 0) >= 0.8} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {(a.totalsOutdated || a.moreContractors > 0) && (
             <p className="small muted mt-s3">
               <Link to={`/contracts?authority=${a.slug}`}>
-                … още {count(a.moreContractors)}{' '}
-                {plural(a.moreContractors, 'изпълнител', 'изпълнители')} — виж всички договори →
+                {a.totalsOutdated
+                  ? 'Виж всички договори →'
+                  : `… още ${count(a.moreContractors)} ${plural(a.moreContractors, 'изпълнител', 'изпълнители')} — виж всички договори →`}
               </Link>
             </p>
           )}
@@ -410,50 +466,57 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
           title="Договори"
           hint={
             <span>
-              {count(a.contracts)} {plural(a.contracts, 'договор', 'договора')}, {range} — превключи
-              между най-новите и най-големите по стойност.
+              {listedContractsText(a)}, {range}
+              {a.listedContracts > 0 && ' — превключи между най-новите и най-големите по стойност'}.
             </span>
           }
         >
-          <div className="tabset" role="radiogroup" aria-label="Подреждане на договорите">
-            <input
-              type="radio"
-              name="authority-contracts"
-              id="authority-recent"
-              className="tab-input"
-              defaultChecked
-            />
-            <input
-              type="radio"
-              name="authority-contracts"
-              id="authority-top"
-              className="tab-input"
-            />
-            <div className="tab-labels">
-              <label id="tab-authority-recent" htmlFor="authority-recent">
-                Най-нови
-              </label>
-              <label id="tab-authority-top" htmlFor="authority-top">
-                Най-големи по стойност
-              </label>
+          {a.listedContracts === 0 ? (
+            <p className="muted">
+              Няма договори, по които институцията е водещ възложител. Договор от съвместна поръчка
+              е в списъка на водещия ѝ възложител.
+            </p>
+          ) : (
+            <div className="tabset" role="radiogroup" aria-label="Подреждане на договорите">
+              <input
+                type="radio"
+                name="authority-contracts"
+                id="authority-recent"
+                className="tab-input"
+                defaultChecked
+              />
+              <input
+                type="radio"
+                name="authority-contracts"
+                id="authority-top"
+                className="tab-input"
+              />
+              <div className="tab-labels">
+                <label id="tab-authority-recent" htmlFor="authority-recent">
+                  Най-нови
+                </label>
+                <label id="tab-authority-top" htmlFor="authority-top">
+                  Най-големи по стойност
+                </label>
+              </div>
+              <div
+                className="tab-panel"
+                data-tab="recent"
+                role="group"
+                aria-labelledby="tab-authority-recent"
+              >
+                <ContractMiniTable items={a.recentContracts} counterparty="bidder" />
+              </div>
+              <div
+                className="tab-panel"
+                data-tab="top"
+                role="group"
+                aria-labelledby="tab-authority-top"
+              >
+                <ContractMiniTable items={a.topContracts} counterparty="bidder" />
+              </div>
             </div>
-            <div
-              className="tab-panel"
-              data-tab="recent"
-              role="group"
-              aria-labelledby="tab-authority-recent"
-            >
-              <ContractMiniTable items={a.recentContracts} counterparty="bidder" />
-            </div>
-            <div
-              className="tab-panel"
-              data-tab="top"
-              role="group"
-              aria-labelledby="tab-authority-top"
-            >
-              <ContractMiniTable items={a.topContracts} counterparty="bidder" />
-            </div>
-          </div>
+          )}
           <p className="small muted mt-8">
             <Link to={`/contracts?authority=${a.slug}`}>
               Виж всички / филтрирай / свали като CSV →

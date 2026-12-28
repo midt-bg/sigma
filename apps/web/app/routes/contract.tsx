@@ -10,7 +10,16 @@ import {
   signedMoney,
   signedPct,
 } from '@sigma/shared';
-import { contractIdFromSlug, contractSlug, getContract, getDb } from '@sigma/db';
+import {
+  authorityIdFromSlug,
+  bidderIdFromSlug,
+  contractIdFromSlug,
+  contractSlug,
+  getContract,
+  getDb,
+  getPartyTotals,
+  type PartyTotals,
+} from '@sigma/db';
 import type { CohortBand, ContractDetail } from '@sigma/api-contract';
 import type { Route } from './+types/contract';
 import { Breadcrumbs } from '../components/Breadcrumbs';
@@ -22,6 +31,7 @@ import { RiskIndicators } from '../components/RiskIndicators';
 import { annexNeedsExpand, annexParagraphs, annexPreview } from '../lib/annexText';
 import { publicCache } from '../lib/cache';
 import { eopSourceFiles } from '../lib/eopSource';
+import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
 
 /**
@@ -53,6 +63,17 @@ function bidsBreakdown(c: ContractDetail): string | null {
   if (c.bidsSme != null && c.bidsSme > 0) parts.push(`${count(c.bidsSme)} от МСП`);
   if (c.bidsNonEea != null && c.bidsNonEea > 0) parts.push(`${count(c.bidsNonEea)} извън ЕИП`);
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/**
+ * What the link to a party's contracts says about them. The totals count the contracts with a value, while
+ * the list it opens also has the framework agreements and the contracts without one, so they are not called
+ * „всички“. A zero here is a counted one; an unknown number is said to be unknown.
+ */
+function partyTotalsText(totals: PartyTotals | null): string {
+  if (!totals) return 'броят и сумата временно не са налични';
+  const n = totals.contracts;
+  return `${count(n)} ${plural(n, 'договор', 'договора')} със стойност, ${money(totals.valueEur)}`;
 }
 
 /**
@@ -107,12 +128,42 @@ export function headers({ loaderHeaders }: Route.HeadersArgs) {
   return headers;
 }
 
+/** Null when the read fails for good: the contract is worth showing without these two numbers. */
+async function readPartyTotals(db: D1Database, party: Parameters<typeof getPartyTotals>[1]) {
+  try {
+    return await withDbRetry(() => getPartyTotals(db, party));
+  } catch (error) {
+    console.error(
+      '[contract] party totals read failed:',
+      error instanceof Error ? error.message : error,
+    );
+    return null;
+  }
+}
+
 export async function loader({ params, context }: Route.LoaderArgs) {
   if (!params.id?.trim()) throw new Response('Not Found', { status: 404 });
   const contract = await getContract(getDb(context.cloudflare.env), contractIdFromSlug(params.id));
   if (!contract) throw new Response('Not Found', { status: 404 });
+  // A party without summed contracts has no row in the rollups, and neither has any party while they are
+  // being rebuilt: only then its totals are counted live.
+  const db = getDb(context.cloudflare.env);
+  const { authority, bidder } = contract;
+  const bidderId = bidderIdFromSlug(bidder.slug);
+  const [authorityTotals, bidderTotals] = await Promise.all([
+    authority.totalContracts > 0
+      ? { contracts: authority.totalContracts, valueEur: authority.totalEur }
+      : readPartyTotals(db, { authorityId: authorityIdFromSlug(authority.slug) }),
+    bidder.totalContracts > 0
+      ? { contracts: bidder.totalContracts, valueEur: bidder.totalEur }
+      : bidderId
+        ? readPartyTotals(db, { bidderId })
+        : null,
+  ]);
+  // The worker keeps a page without them at the edge only briefly (workers/edge-entry.ts).
+  if (!authorityTotals || !bidderTotals) context.markDegraded?.('party-totals');
   return data(
-    { contract },
+    { contract, partyTotals: { authority: authorityTotals, bidder: bidderTotals } },
     {
       headers: isNaturalPersonProfileName(contract.bidder.displayName, contract.bidder.legalForm)
         ? { 'X-Robots-Tag': 'noindex' }
@@ -135,7 +186,7 @@ const COHORT_BAND_LABELS: Record<CohortBand, string> = {
 };
 
 export default function Contract({ loaderData }: Route.ComponentProps) {
-  const c = loaderData.contract;
+  const { contract: c, partyTotals } = loaderData;
   const cohort = c.cohort;
   const v = c.value;
   // A populated but untrustworthy figure is the dangerous case: it renders exactly like a real one.
@@ -571,9 +622,7 @@ export default function Contract({ loaderData }: Route.ComponentProps) {
               <ul className="linklist">
                 <li>
                   <Link to={`/contracts?authority=${c.authority.slug}`}>
-                    → Всички {count(c.authority.totalContracts)}{' '}
-                    {plural(c.authority.totalContracts, 'договор', 'договора')} на институцията (
-                    {money(c.authority.totalEur)})
+                    → Всички договори на институцията ({partyTotalsText(partyTotals.authority)})
                   </Link>
                 </li>
                 <li>
@@ -620,9 +669,7 @@ export default function Contract({ loaderData }: Route.ComponentProps) {
               <ul className="linklist">
                 <li>
                   <Link to={`/contracts?bidder=${c.bidder.slug}`}>
-                    → Всички {count(c.bidder.totalContracts)}{' '}
-                    {plural(c.bidder.totalContracts, 'договор', 'договора')} на изпълнителя (
-                    {money(c.bidder.totalEur)})
+                    → Всички договори на изпълнителя ({partyTotalsText(partyTotals.bidder)})
                   </Link>
                 </li>
                 <li>

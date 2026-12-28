@@ -13,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { createRoutesStub } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CompanyTieNetwork } from '@sigma/api-contract';
+import { withCenterValue } from '../lib/tie-layout';
 import { layoutTies } from '../lib/tie-layout.server';
 import { TieGraph, tieDescription } from './TieGraph';
 
@@ -177,6 +178,18 @@ describe('TieGraph', () => {
     expect(hrefs).toEqual(['/companies/1', '/companies/2', '/authorities/9']);
   });
 
+  it('says that a zero is a sum, and names the centre with the sum the page knows', () => {
+    const zero = { ...base, center: node({ valueEur: 0 }) };
+    zero.nodes = [zero.center, node({ id: 'eik:2', slug: '2', hop: 1, valueEur: 0 })];
+    const box = (slug: string) => container.querySelector(`a[href="/companies/${slug}"]`)!;
+    render(zero);
+    expect(box('1').getAttribute('aria-label')).toMatch(/— участник, сумирана стойност 0\s€$/);
+    expect(box('1').querySelector('title')!.textContent).toMatch(/: сумирана стойност 0\s€$/);
+    render(withCenterValue(zero, 8007));
+    expect(box('1').getAttribute('aria-label')).toMatch(/участник, 8\sхил\.\s€$/);
+    expect(box('2').getAttribute('aria-label')).toMatch(/сумирана стойност 0\s€$/);
+  });
+
   it('draws a person the register records as a rounded box that links to their page, never with a sum', () => {
     const c = render({
       ...base,
@@ -259,6 +272,15 @@ describe('tieDescription', () => {
     );
     expect(tieDescription(e({ kind: 'declared_stake', weightEur: 0, occurrences: 2 }))).toContain(
       'лица',
+    );
+  });
+
+  it('says that the zero of a tie is a sum', () => {
+    expect(tieDescription(e({ kind: 'consortium', weightEur: 0, occurrences: 1 }))).toMatch(
+      /^съвместно изпълнение — 1 състав изпълнители, сумирана стойност 0\s€$/,
+    );
+    expect(tieDescription(e({ kind: 'subcontract', weightEur: 0, occurrences: 1 }))).toMatch(
+      /^подизпълнител, сумирана стойност 0\s€$/,
     );
   });
 

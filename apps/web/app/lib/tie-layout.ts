@@ -1,4 +1,4 @@
-import type { CompanyTieEdge, CompanyTieNode } from '@sigma/api-contract';
+import type { CompanyTieEdge, CompanyTieNetwork, CompanyTieNode } from '@sigma/api-contract';
 
 // The tie network laid out for drawing — boxes and routed edges, positioned on the server
 // (tie-layout.server.ts) so the layout engine never reaches the browser. Plain data: it travels in the
@@ -35,6 +35,13 @@ export interface TieLayout {
   nodes: TieLayoutNode[];
   edges: TieLayoutEdge[];
 }
+
+/** The network with the profile's own total at its centre, so that the drawing and the page around it name one sum
+ *  while the rollup has no row for the company. */
+export const withCenterValue = (ties: CompanyTieNetwork, valueEur: number): CompanyTieNetwork => ({
+  ...ties,
+  nodes: ties.nodes.map((n) => (n.id === ties.center?.id ? { ...n, valueEur } : n)),
+});
 
 /** A graph node's page: `/authorities/:slug` | `/companies/:slug` | `/persons/:slug`. */
 export function nodeHref(n: { kind: CompanyTieNode['kind']; slug: string }): string {

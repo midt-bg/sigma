@@ -70,6 +70,8 @@ const company = {
   periodFirst: null,
   periodLast: null,
   suspect: 0,
+  missingValue: 0,
+  listedContracts: 0,
   topAuthorities: [],
   moreAuthorities: 0,
   procedureMix: [],
@@ -237,6 +239,40 @@ describe('company loader', () => {
       expect(logged).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('puts the sum of the profile at the centre of the ties when they have none stored', async () => {
+    const node = (id: string, hop: number, valueEur: number) => ({
+      id: `eik:${id}`,
+      kind: 'company',
+      label: `ТЕСТ ${id} ООД`,
+      slug: id,
+      valueEur,
+      hop,
+      conflictsHref: null,
+    });
+    const center = node('123456789', 0, 0);
+    q.getCompanyTies.mockResolvedValue({
+      ...ties,
+      center,
+      nodes: [center, node('111111111', 1, 500)],
+      edges: [
+        {
+          from: 'eik:123456789',
+          to: 'eik:111111111',
+          kind: 'subcontract',
+          directed: true,
+          weightEur: 500,
+          occurrences: 1,
+          href: null,
+        },
+      ],
+    });
+    q.getCompany.mockResolvedValue({ ...company, contracts: 2, wonEur: 3000 });
+    const { data } = (await call('123456789')) as {
+      data: { tieLayout: { nodes: { valueEur: number }[] } };
+    };
+    expect(data.tieLayout.nodes.map((n) => n.valueEur)).toEqual([3000, 500]);
+  });
 
   it('still fails when the company itself cannot be read', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
