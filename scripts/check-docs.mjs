@@ -5,19 +5,23 @@
 //      source (code comments, README, the docs themselves) must resolve to a
 //      real file. Refs inside a URL/longer path are ignored, and test files
 //      (*.test.*) are skipped — their doc-shaped strings are fixtures, not refs.
-//      Applied migrations are skipped too: their text is frozen.
-//   2. No broken relative links. In every markdown document of the repo — the ones
-//      in the root, docs/, apps/, packages/, scripts/, containers/, .github/ and
-//      .claude/commands/ — the target of a relative link must exist: a document,
-//      any other file, or a directory. Inline links, images, reference definitions
+//      Applied migrations are skipped too: their text is frozen. This one reads the
+//      raw text on purpose, code blocks included: a command or a comment that names
+//      a doc must name a real one.
+//   2. No broken relative links. In every markdown document of the repo, wherever
+//      it is (gitignored directories aside), the target of a relative link must
+//      exist: a document, any other file, or a directory. Inline links, images, reference definitions
 //      and <a href>/<img src> count; percent-encoded paths are decoded; a leading
 //      `/` means the repo root, as on GitHub. A path that climbs out of the repo is
-//      an error even when something is there on this machine. A `#anchor` into a
+//      an error even when something is there on this machine, and so is a symlink
+//      that leads out. A `#anchor` into a
 //      markdown document (the same one, another one, or a directory's README.md)
 //      must be a heading's GitHub anchor, the -1, -2 of a repeated heading
 //      included, or an explicit id (<a id>, <a name>).
 //      Not checked: external addresses (anything with a scheme, or `//host`), code
 //      blocks, code spans and HTML comments, and `#L10` anchors into source files.
+//      This is a line scanner, not a markdown parser: a quote nested in a list item
+//      on the item's first line (`- > …`) is read as plain text.
 //   3. No orphan docs. Every `docs/**/*.md` must be reachable from the docs index
 //      (docs/README.md), or — for ADRs — from docs/adr/README.md. Keeps the
 //      index honest so a new doc can't land unlinked.
@@ -26,7 +30,7 @@
 // adversarially by scripts/check-docs.test.mjs; main() wires it to the real repo
 // and exits non-zero if any of the three finds something, after printing all of it.
 
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { join, relative, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -43,11 +47,23 @@ const SCAN_ROOTS = [
   'apps',
   'scripts',
 ];
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.turbo', '.wrangler']);
+// .git and what .gitignore keeps out of the repo.
+const SKIP_DIRS = new Set([
+  ...[
+    '.git',
+    'node_modules',
+    '.pnpm-store',
+    'dist',
+    'build',
+    '.react-router',
+    '.turbo',
+    '.wrangler',
+  ],
+  ...['data', 'coverage', 'playwright-report', 'test-results', 'scratch', '.policy-source'],
+  ...['.worktrees', '.codex-workers'],
+]);
 const TEXT_EXT = /\.(md|ts|tsx|js|mjs|cjs|jsx|sql|json|yml|yaml)$/;
 const DOCS_REF = /\bdocs\/[A-Za-z0-9_./-]+\.md\b/g;
-// Markdown outside SCAN_ROOTS whose links are checked too; the root's own *.md files are added by name.
-const LINK_ROOTS = ['containers', '.github', '.claude/commands'];
 
 const LINK_TITLE = /(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?/.source;
 // Inline `](target "title")`; the target may be in <…> or hold one level of balanced parentheses.
@@ -55,9 +71,12 @@ const INLINE_LINK = new RegExp(
   /(?<!\\)\]\(\s*(<[^<>\n]*>|(?:\\.|[^\s()\\]|\([^\s()]*\))*)/.source + LINK_TITLE + /\s*\)/.source,
   'g',
 );
-// Reference-style definition `[label]: target "title"`. `[^1]:` is a footnote, not a link.
+// Reference-style definition `[label]: target "title"`; the target may be on the next line, unless that is a
+// rule or a heading's underline. `[^1]:` is a footnote, not a link.
 const LINK_DEFINITION = new RegExp(
-  /^[ \t>]*\[(?!\^)[^\]\n]+\]:[ \t]*(<[^<>\n]*>|[^\s<]\S*)/.source + LINK_TITLE + /[ \t]*$/.source,
+  /^[ \t>]*\[(?!\^)[^\]\n]+\]:[ \t]*(?:\n[ \t>]*(?![-=*_]+[ \t]*$))?(<[^<>\n]*>|[^\s<]\S*)/.source +
+    LINK_TITLE +
+    /[ \t]*$/.source,
   'gm',
 );
 const HTML_LINK = /<(?:a|img)\b[^>]*?\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
@@ -111,15 +130,24 @@ function blank(text) {
   return text.replace(/[^\n]/g, ' ');
 }
 
+/** A line without its quote markers, at most `max` of them, and how many there were. */
+function unquote(line, max = Infinity) {
+  let body = line;
+  let depth = 0;
+  for (let m; depth < max && (m = /^ {0,3}> ?/.exec(body)); depth++) body = body.slice(m[0].length);
+  return { body, depth };
+}
+
 /**
- * The text without front matter, fenced code and indented code: what is left is prose, where a link is a
- * link. Inside a list item code is indented past the item's own text, so the open items are tracked.
+ * The text without front matter, fenced code, indented code and comments that start a line: what is left is
+ * prose, where a link is a link and a heading a heading. Inside a list item code is indented past the item's
+ * own text, so the open items are tracked.
  */
 export function stripCodeBlocks(text) {
   const lines = text.split('\n');
   const out = [];
   let items = []; // text columns of the open list items, outermost first
-  let fence = null;
+  let block = null; // the open fence or comment: what closes it, and the quote and list item it is in
   let afterBlank = true; // indented code cannot interrupt a paragraph
   let inIndented = false;
   let i = 0;
@@ -129,21 +157,24 @@ export function stripCodeBlocks(text) {
   }
   for (; i < lines.length; i++) {
     const line = lines[i];
-    const body = line.replace(/^(?: {0,3}> ?)+/, '').replace(/\t/g, '    ');
-    if (fence) {
+    const quoted = unquote(line, block?.depth);
+    const body = quoted.body.replace(/\t/g, '    ');
+    const indent = body.search(/\S/); // -1 on a blank line
+    // Without its own end, a block ends with the quote or the list item it is in.
+    if (block && (quoted.depth < block.depth || (indent >= 0 && indent < block.column)))
+      block = null;
+    if (block) {
       out.push(blank(line));
-      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(body);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      if (block.end.test(body.slice(block.column))) block = null;
       continue;
     }
-    if (!body.trim()) {
+    if (indent < 0) {
       out.push(line);
       afterBlank = true;
       continue;
     }
-    const indent = body.search(/\S/);
     const open = items.filter((column) => column <= indent);
-    const base = open.at(-1) ?? 0;
+    let base = open.at(-1) ?? 0;
     if (indent - base >= 4 && (afterBlank || inIndented)) {
       out.push(blank(line));
       afterBlank = false;
@@ -152,22 +183,23 @@ export function stripCodeBlocks(text) {
     }
     inIndented = false;
     // A lazy continuation line keeps the item open; anything after a blank line, or a new marker, does not.
-    let rest = body;
+    let rest = body.slice(base);
     const marker = /^(\s*)([-*+]|\d{1,9}[.)])(\s+)(?=\S)/;
     if (afterBlank || marker.test(body)) items = open;
-    for (let m = marker.exec(rest), column = 0; m; m = marker.exec(rest)) {
+    for (let m = marker.exec(body), column = 0; m; m = marker.exec(rest)) {
       column += m[1].length + m[2].length + (m[3].length > 4 ? 1 : m[3].length);
       items.push(column);
-      rest = rest.slice(m[0].length);
+      base = column;
+      rest = body.slice(column);
     }
     afterBlank = false;
-    const start = /^\s*(`{3,}(?=[^`]*$)|~{3,})/.exec(rest);
-    if (start) {
-      fence = start[1];
-      out.push(blank(line));
-    } else {
-      out.push(line);
+    const fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(rest)?.[1];
+    const comment = /^ {0,3}<!--(?!.*-->)/.test(rest);
+    if (fence || comment) {
+      const end = fence ? new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`) : /-->/;
+      block = { end, depth: quoted.depth, column: base };
     }
+    out.push(block ? blank(line) : line);
   }
   return out.join('\n');
 }
@@ -254,7 +286,7 @@ export function documentAnchors(text) {
   };
   let paragraph = [];
   for (const line of prose.split('\n')) {
-    const body = line.replace(/^(?: {0,3}> ?)+/, '').replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)+/, '');
+    const body = unquote(line).body.replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)+/, '');
     const atx = /^\s*#{1,6}(?:\s+(.*?))??(?:\s+#+)?\s*$/.exec(body);
     if (atx) {
       addHeading(atx[1] ?? '');
@@ -314,9 +346,10 @@ function walk(abs, out = []) {
     if (TEXT_EXT.test(abs)) out.push(abs);
     return out;
   }
-  for (const entry of readdirSync(abs)) {
-    if (SKIP_DIRS.has(entry)) continue;
-    walk(join(abs, entry), out);
+  for (const entry of readdirSync(abs, { withFileTypes: true })) {
+    // What a symlink leads to is read where it is, if it is in the repo at all.
+    if (SKIP_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
+    walk(join(abs, entry.name), out);
   }
   return out;
 }
@@ -355,6 +388,8 @@ export function findBrokenLinks(files) {
     if (to === null) return 'points outside the repository';
     let abs = join(ROOT, to);
     if (!existsSync(abs)) return 'no such file or directory';
+    if (relative(realpathSync(ROOT), realpathSync(abs)).split('/')[0] === '..')
+      return 'points outside the repository';
     const isDirectory = statSync(abs).isDirectory();
     if (!isDirectory && parts.path.endsWith('/')) return 'not a directory';
     if (!parts.anchor) return null;
@@ -375,13 +410,6 @@ export function findBrokenLinks(files) {
     }
   }
   return broken;
-}
-
-/** Every markdown document whose links are checked. */
-function linkedDocuments() {
-  const rootDocs = readdirSync(ROOT).filter(isMarkdown);
-  const roots = new Set([...rootDocs, ...SCAN_ROOTS, ...LINK_ROOTS]);
-  return [...roots].flatMap((r) => walk(join(ROOT, r))).filter(isMarkdown);
 }
 
 export function findOrphanDocs() {
@@ -405,7 +433,7 @@ function main() {
     (abs) => !isTestFile(abs) && !isLockedMigration(abs),
   );
   const dangling = findDanglingRefs(files);
-  const broken = findBrokenLinks(linkedDocuments());
+  const broken = findBrokenLinks(walk(ROOT).filter(isMarkdown));
   const orphans = findOrphanDocs();
 
   for (const d of dangling) console.error(`dangling docs ref: ${d.ref} (in ${d.file})`);

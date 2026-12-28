@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -108,8 +108,11 @@ test('isLockedMigration matches applied migrations, whose frozen text may name a
 
 const SCRIPT = fileURLToPath(new URL('./check-docs.mjs', import.meta.url));
 
-/** Runs the gate in a repo made of `files`; docs/README.md links the docs, so none of them is an orphan. */
-function check(files) {
+/**
+ * Runs the gate in a repo made of `files`; docs/README.md links the docs, so none of them is an orphan.
+ * `symlinks` maps a path in the repo to what the link says.
+ */
+function check(files, symlinks = {}) {
   const parent = mkdtempSync(join(tmpdir(), 'check-docs-'));
   const root = join(parent, 'repo');
   try {
@@ -120,6 +123,7 @@ function check(files) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), text);
     }
+    for (const [path, to] of Object.entries(symlinks)) symlinkSync(to, join(root, path));
     // Not in scripts/, which the gate scans: its own source names docs this repo does not have.
     mkdirSync(join(root, 'gate'));
     copyFileSync(SCRIPT, join(root, 'gate/check-docs.mjs'));
@@ -159,6 +163,7 @@ test('links: every way of writing a link is checked', () => {
     '[`code`](gone.md)',
     '[![x](https://example.com/i.png)](gone.md)',
     '[x][ref]\n\n[ref]: gone.md',
+    '[x][ref]\n\n[ref]:\n  gone.md\n  "Title"',
     '<a href="gone.md">x</a>',
     "<img alt='' src='gone.md'>",
     '- item\n\n    [x](gone.md) continues the item',
@@ -181,9 +186,12 @@ test('links: documents outside docs/ are checked too', () => {
     '.github/PULL_REQUEST_TEMPLATE.md',
     '.claude/commands/x.md',
     'containers/x/README.md',
+    'misc/README.md',
+    '.claude/agents/x/y.md',
     'apps/web/README.md',
   ])
     assertBroken({ [file]: '[x](gone.md)' }, [`gone.md (in ${file}:1): ${NO_FILE}`]);
+  assertOk({ 'misc/node_modules/x/README.md': '[x](gone.md)', 'apps/web/build/x.md': '[x](y.md)' });
 });
 
 test('links: other files and directories must exist as well', () => {
@@ -306,4 +314,50 @@ test('links: a fence closes where it should, so a link after the example is stil
   assertBroken({ 'docs/a.md': '````md\n```\n[x](one.md)\n````\n\n[y](two.md)\n' }, [
     `two.md (in docs/a.md:6): ${NO_FILE}`,
   ]);
+});
+
+test('links: a fence is not closed by one indented four or more, nor by one behind a quote marker', () => {
+  const link = '[x](gone.md)';
+  for (const example of [
+    `\`\`\`md\n    \`\`\`\n${link}\n\`\`\``,
+    `- a\n\n  \`\`\`md\n      \`\`\`\n  ${link}\n  \`\`\``,
+    `\`\`\`md\n> \`\`\`\n${link}\n\`\`\``,
+    `> \`\`\`md\n> ${link}\n> \`\`\``,
+  ])
+    assert.deepEqual(check({ 'docs/a.md': example }), { status: 0, errors: [] }, example);
+});
+
+test('links: an unclosed fence ends with its quote or list item, so the links after it are checked', () => {
+  const link = '[x](gone.md)';
+  for (const text of [
+    `> \`\`\`md\n> code\n\n${link}`,
+    `> \`\`\`md\n> code\n${link}`,
+    `- \`\`\`md\n  code\n\n${link}`,
+    `text\n    \`\`\`\n${link}`,
+  ]) {
+    const { status, errors } = check({ 'docs/a.md': text });
+    assert.equal(status, 1, text);
+    assert.equal(errors.length, 1, text);
+  }
+});
+
+test('anchors: a heading in an HTML comment has none and does not move the numbers', () => {
+  const text = '<!--\n## Част\n\n```\n-->\n\n## Част\n\n## Част\n';
+  assertOk({ 'docs/a.md': `[1](#част) [2](#част-1)\n\n${text}` });
+  assertBroken({ 'docs/a.md': `[3](#част-2)\n\n${text}\n<!--\n## Скрито\n-->\n\n[4](#скрито)\n` }, [
+    '#част-2 (in docs/a.md:1): no anchor #част-2',
+    '#скрито (in docs/a.md:17): no anchor #скрито',
+  ]);
+});
+
+test('links: a rule or an underline after a bracketed line is not the target of a definition', () => {
+  assertOk({ 'docs/a.md': '[Бележка]:\n---\n\n[Бележка]:\n***\n' });
+});
+
+test('links: a symlink that leads out of the repo is outside it', () => {
+  const files = { 'docs/a.md': '[in](in.md) [out](out)', 'docs/b.md': '' };
+  assert.deepEqual(check(files, { 'docs/in.md': 'b.md', 'docs/out': '../..' }), {
+    status: 1,
+    errors: ['broken link: out (in docs/a.md:1): points outside the repository'],
+  });
 });
