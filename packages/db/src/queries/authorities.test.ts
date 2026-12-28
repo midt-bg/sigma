@@ -211,17 +211,19 @@ describe('listAuthorities — base-source and entity-where branches', () => {
     expect(page).toContain('search_index MATCH');
   });
 
-  it.each(['normalize-raw.sql', 'refresh-slice.sql'])(
-    'knows exactly the kinds that %s files institutions under',
-    (script) => {
-      const sql = readFileSync(resolve(import.meta.dirname, '../../../../scripts', script), 'utf8');
-      const start = sql.indexOf('UPDATE authorities SET type_group = CASE');
-      expect(start).toBeGreaterThan(-1);
-      const step = sql.slice(start, sql.indexOf('\nEND', start));
-      const kinds = [...step.matchAll(/(?:THEN|ELSE) '([^']+)'/g)].map((match) => match[1]!);
-      expect([...new Set(kinds)].sort()).toEqual(Object.keys(AUTHORITY_TYPES).sort());
-    },
-  );
+  it('knows exactly the kinds that a load and a refresh file institutions under', () => {
+    const script = (name: string) =>
+      readFileSync(resolve(import.meta.dirname, '../../../../scripts', name), 'utf8');
+    for (const name of ['normalize-raw.sql', 'refresh-slice.sql'])
+      expect(script(name)).toMatch(
+        /SELECT authority_id, type_group FROM raw_authority_categories\b/,
+      );
+    const rule = script('work-staging-schema.sql')
+      .split('CREATE VIEW IF NOT EXISTS raw_authority_categories AS')[1]!
+      .split('END AS type_group')[0]!;
+    const kinds = [...rule.matchAll(/(?:THEN|ELSE) '([^']+)'/g)].map((match) => match[1]!);
+    expect([...new Set(kinds)].sort()).toEqual(Object.keys(AUTHORITY_TYPES).sort());
+  });
 
   it('does not filter by type when all 7 buckets are selected', async () => {
     const { db, sql } = spyDb();
