@@ -52,7 +52,7 @@ function buildModel(env: AgentEnv) {
     // Here, and not around the turn: every request to the provider passes through, so a step, a retry and
     // any model added later all draw on the shared budget.
     fetch: async (input, init) => {
-      await takeModelCall(env);
+      await takeModelCall(env, { signal: init?.signal ?? undefined });
       return fetch(input, init);
     },
   });

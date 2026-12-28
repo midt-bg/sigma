@@ -523,6 +523,27 @@ describe('the shared budget of model calls (issue #135)', () => {
     ]);
   });
 
+  it('spends nothing for a visitor who leaves while the call is being counted', async () => {
+    const { bucket, objects } = memoryBucket();
+    const client = new AbortController();
+    const reading = vi.fn();
+    const get = (key: string) =>
+      new Promise((resolve) => {
+        reading();
+        setTimeout(() => resolve(bucket.get(key)), 100);
+      });
+    const fetchMock = answerWith(text);
+    const response = await send({ REPORTS: { ...bucket, get } }, '/assistant/chat', client.signal);
+    const body = response.text().catch(() => '');
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    client.abort();
+    await body;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(objects.size).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(safeLines()).toEqual([]);
+  });
+
   it('refuses the retry over the cap', async () => {
     const fetchMock = answerWith(busy, text);
     expect((await post({ BGGPT_DAILY_CALLS: '1' })).text).toContain(DAY_SPENT);

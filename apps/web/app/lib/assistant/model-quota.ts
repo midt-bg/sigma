@@ -22,6 +22,7 @@ export interface ModelQuotaEnv {
 const DEFAULT_RPM = 120;
 const MAX_ATTEMPTS = 6;
 const FIRST_WAIT_MS = 100;
+const BUCKET_TIMEOUT_MS = 2_000; // for each read or write; R2 sets no deadline of its own
 
 /** The reasons are also log codes (log-safety.ts). */
 type Refusal = 'quota_unset' | 'quota_day_spent' | 'quota_minute_spent' | 'quota_unavailable';
@@ -68,10 +69,44 @@ function parseCount(text: string, day: string): Count {
 /** The current UTC minute, which begins with the day: "2031-02-03T04:05". */
 const currentMinute = () => new Date().toISOString().slice(0, 16);
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Resolves after `ms`; rejects as soon as `signal` aborts. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 
-/** Takes one model call from the shared budget, or throws a ModelQuotaError. */
-export async function takeModelCall(env: ModelQuotaEnv, wait = sleep): Promise<void> {
+/** What `work` gives, unless its time runs out or `signal` aborts first. */
+async function inTime<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  const settled = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, settled.signal]) : settled.signal;
+  const deadline = sleep(BUCKET_TIMEOUT_MS, stop).then((): never => {
+    throw new Error('model quota: timed out');
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    settled.abort();
+  }
+}
+
+/**
+ * Takes one model call from the shared budget, or throws a ModelQuotaError. When `signal` aborts it throws
+ * the reason and starts nothing more, so a visitor who has left does not go on spending the budget.
+ */
+export async function takeModelCall(
+  env: ModelQuotaEnv,
+  { signal, wait = sleep }: { signal?: AbortSignal; wait?: typeof sleep } = {},
+): Promise<void> {
   const daily = positiveInteger(env.BGGPT_DAILY_CALLS);
   const bucket = env.REPORTS;
   if (!daily || !bucket) throw new ModelQuotaError('quota_unset');
@@ -81,14 +116,15 @@ export async function takeModelCall(env: ModelQuotaEnv, wait = sleep): Promise<v
   let countedDay = ''; // the day that has already counted this call
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     // Random, so that the clients that collided do not collide again.
-    if (attempt > 0) await wait(FIRST_WAIT_MS * 2 ** attempt * (0.5 + Math.random() / 2));
+    if (attempt > 0) await wait(FIRST_WAIT_MS * 2 ** attempt * (0.5 + Math.random() / 2), signal);
+    signal?.throwIfAborted();
     try {
       const now = currentMinute();
       const day = now.slice(0, 10);
       const key = `model-quota/${day}.json`;
-      const stored = await bucket.get(key);
+      const stored = await inTime(bucket.get(key), signal);
       const count = stored
-        ? parseCount(await stored.text(), day)
+        ? parseCount(await inTime(stored.text(), signal), day)
         : { calls: 0, minute: '', minuteCalls: 0 };
       const calls = countedDay === day ? count.calls : count.calls + 1;
       if (calls > daily) throw new ModelQuotaError('quota_day_spent');
@@ -98,15 +134,14 @@ export async function takeModelCall(env: ModelQuotaEnv, wait = sleep): Promise<v
       if (minuteCalls >= perMinute) throw new ModelQuotaError('quota_minute_spent');
 
       const next: Count = { calls, minute, minuteCalls: minuteCalls + 1 };
-      const written = await bucket.put(key, JSON.stringify(next), {
-        onlyIf: stored ? { etagMatches: stored.etag } : { etagDoesNotMatch: '*' },
-      });
+      const onlyIf = stored ? { etagMatches: stored.etag } : { etagDoesNotMatch: '*' };
+      const written = await inTime(bucket.put(key, JSON.stringify(next), { onlyIf }), signal);
       if (!written) continue;
       // The call is made now, so it must be counted in the period that is running now.
       if (currentMinute() <= minute) return;
       countedDay = day;
     } catch (error) {
-      if (error instanceof ModelQuotaError) throw error;
+      if (signal?.aborted || error instanceof ModelQuotaError) throw error;
       failure = error;
     }
   }

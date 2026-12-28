@@ -23,7 +23,8 @@ const outcomes = (calls: Promise<void>[]) =>
       ),
     ),
   );
-const take = async (env: ModelQuotaEnv) => (await outcomes([takeModelCall(env, noWait)]))[0];
+const take = async (env: ModelQuotaEnv) =>
+  (await outcomes([takeModelCall(env, { wait: noWait })]))[0];
 
 describe('the shared budget of model calls (issue #135)', () => {
   it('refuses without a daily cap that is a positive whole number', async () => {
@@ -44,7 +45,7 @@ describe('the shared budget of model calls (issue #135)', () => {
   it('shares one cap among clients that call at the same time', async () => {
     const { bucket, objects } = memoryBucket();
     const clients = Array.from({ length: 5 }, () => ({ REPORTS: bucket, BGGPT_DAILY_CALLS: '3' }));
-    const got = await outcomes(clients.map((env) => takeModelCall(env, noWait)));
+    const got = await outcomes(clients.map((env) => takeModelCall(env, { wait: noWait })));
     expect(got.filter((outcome) => outcome === 'ok')).toHaveLength(3);
     expect(got.filter((outcome) => outcome === 'quota_day_spent')).toHaveLength(2);
     expect(JSON.parse(objects.get(DAY)!).calls).toBe(3);
@@ -53,7 +54,9 @@ describe('the shared budget of model calls (issue #135)', () => {
   it('never grants more than it has recorded, however many collide', async () => {
     const { bucket, objects } = memoryBucket();
     const env = { REPORTS: bucket, BGGPT_DAILY_CALLS: '1000' };
-    const got = await outcomes(Array.from({ length: 40 }, () => takeModelCall(env, noWait)));
+    const got = await outcomes(
+      Array.from({ length: 40 }, () => takeModelCall(env, { wait: noWait })),
+    );
     const granted = got.filter((outcome) => outcome === 'ok').length;
     expect(granted).toBeGreaterThan(0);
     expect(new Set(got)).toEqual(new Set(['ok', 'quota_unavailable']));
@@ -67,7 +70,7 @@ describe('the shared budget of model calls (issue #135)', () => {
     vi.resetModules(); // a new isolate: nothing is left in memory but what the bucket holds
     const restarted = await import('./model-quota');
     const env = { REPORTS: memoryBucket(objects).bucket, BGGPT_DAILY_CALLS: '1' };
-    await expect(restarted.takeModelCall(env, noWait)).rejects.toMatchObject({
+    await expect(restarted.takeModelCall(env, { wait: noWait })).rejects.toMatchObject({
       reason: 'quota_day_spent',
     });
 
@@ -96,10 +99,9 @@ describe('the shared budget of model calls (issue #135)', () => {
   it('refuses when the count cannot be read or written, after a bounded number of longer waits', async () => {
     const down = { REPORTS: { get: vi.fn().mockRejectedValue(new Error('R2 is down')) } };
     const waits: number[] = [];
-    const call = takeModelCall(
-      { ...down, BGGPT_DAILY_CALLS: '5' } as unknown as ModelQuotaEnv,
-      async (ms) => void waits.push(ms),
-    );
+    const call = takeModelCall({ ...down, BGGPT_DAILY_CALLS: '5' } as unknown as ModelQuotaEnv, {
+      wait: async (ms) => void waits.push(ms),
+    });
     expect(await outcomes([call])).toEqual(['quota_unavailable']);
     expect(down.REPORTS.get).toHaveBeenCalledTimes(6);
     expect(waits).toHaveLength(5);
@@ -107,6 +109,48 @@ describe('the shared budget of model calls (issue #135)', () => {
       expect(ms).toBeGreaterThanOrEqual(100 * 2 ** i);
       expect(ms).toBeLessThanOrEqual(200 * 2 ** i);
     });
+  });
+
+  it('gives each read and each write a deadline', async () => {
+    const never = () => new Promise<never>(() => {});
+    const { bucket } = memoryBucket();
+    for (const stuck of [
+      { ...bucket, get: never },
+      { ...bucket, get: async () => ({ etag: 'e', text: never }) },
+      { ...bucket, put: never },
+    ]) {
+      const env = { REPORTS: stuck as unknown as typeof bucket, BGGPT_DAILY_CALLS: '5' };
+      const call = takeModelCall(env, { wait: noWait }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(6 * 2_000);
+      const cause = new Error('model quota: timed out');
+      expect(await call).toMatchObject({ reason: 'quota_unavailable', cause });
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('stops with the request, in a read or in a wait, and spends nothing more', async () => {
+    const gone = new Error('the visitor left');
+    const abortDuring = async (get: () => Promise<null>) => {
+      const { bucket, objects } = memoryBucket();
+      const reads = vi.fn(get);
+      const client = new AbortController();
+      const env = { REPORTS: { ...bucket, get: reads } as typeof bucket, BGGPT_DAILY_CALLS: '5' };
+      const call = takeModelCall(env, { signal: client.signal }).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(50);
+      client.abort(gone);
+      expect(await call).toBe(gone);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(objects.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    };
+    await abortDuring(() => new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000)));
+    await abortDuring(() => Promise.reject(new Error('R2 is down')));
+
+    const { bucket, objects } = memoryBucket();
+    const env = { REPORTS: bucket, BGGPT_DAILY_CALLS: '5' };
+    await expect(takeModelCall(env, { signal: AbortSignal.abort(gone) })).rejects.toBe(gone);
+    expect(objects.size).toBe(0);
   });
 
   it('refuses on a damaged count instead of starting anew', async () => {
