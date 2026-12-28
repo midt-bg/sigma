@@ -9,8 +9,8 @@ const ids = CONTRACTS.map((contract) => contract.id).sort();
 describe('pages of /contracts', () => {
   const contractIds = (html: string) =>
     links(html)
-      .filter((link) => link.href.startsWith('/contracts/'))
-      .map((link) => link.href.slice('/contracts/'.length));
+      .filter((link) => link.href?.startsWith('/contracts/'))
+      .map((link) => link.href!.slice('/contracts/'.length));
 
   /** Follows the page's own links in one direction until there is no further one. */
   async function walk(from: string, rel: 'next' | 'prev') {

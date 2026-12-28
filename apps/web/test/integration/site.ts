@@ -87,12 +87,33 @@ const plain = (html: string) =>
     .replace(/&quot;/g, '"')
     .replace(/&amp;/g, '&');
 
+export interface Element {
+  /** By their full name: `data-href` is not `href`. The first of two equal names counts, as in a browser. */
+  attributes: ReadonlyMap<string, string>;
+  content: string;
+}
+
+/** The elements of one kind that a page holds. For `a` and `script`, which are never nested. */
+export function elements(html: string, tag: 'a' | 'script'): Element[] {
+  const found = html.matchAll(new RegExp(`<${tag}(\\s[^>]*)?>([^]*?)</${tag}>`, 'gi'));
+  return [...found].map(([, list = '', content]) => {
+    const attributes = new Map<string, string>();
+    for (const [, name, quoted, single, bare] of list.matchAll(
+      /([^\s=/"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?/g,
+    )) {
+      const key = name!.toLowerCase();
+      if (!attributes.has(key)) attributes.set(key, plain(quoted ?? single ?? bare ?? ''));
+    }
+    return { attributes, content: content! };
+  });
+}
+
 /** The links a page renders. Scripts are left out: they carry the loader data whether it is shown or not. */
-export function links(html: string): { href: string; rel?: string; text: string }[] {
-  const shown = html.replace(/<script\b[\s\S]*?<\/script>/g, '');
-  return [...shown.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map(([, attributes, text]) => ({
-    href: plain(/\bhref="([^"]*)"/.exec(attributes!)?.[1] ?? ''),
-    rel: /\brel="([^"]*)"/.exec(attributes!)?.[1],
-    text: plain(text!).trim(),
+export function links(html: string): { href?: string; rel?: string; text: string }[] {
+  const shown = html.replace(/<script\b[^]*?<\/script>/gi, '');
+  return elements(shown, 'a').map(({ attributes, content }) => ({
+    href: attributes.get('href'),
+    rel: attributes.get('rel'),
+    text: plain(content).trim(),
   }));
 }
