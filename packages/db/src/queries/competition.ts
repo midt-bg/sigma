@@ -92,7 +92,8 @@ export async function competitionTotals(
       .all<{ key: string; value_eur: number; contracts: number }>();
     const one = stored.results?.find((r) => r.key === 'one');
     const known = stored.results?.find((r) => r.key === 'known');
-    if (one && known) {
+    // Contracts that add up to zero are counted below: only they tell a value of zero from none.
+    if (one && known && (known.value_eur > 0 || known.contracts === 0)) {
       const { contracts, value_eur } = known;
       return shares(contracts, one.contracts, value_eur, one.value_eur, value_eur > 0);
     }

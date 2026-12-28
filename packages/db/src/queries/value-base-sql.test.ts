@@ -104,10 +104,17 @@ describe('canonical contract value base', () => {
   it('tells a known total of zero from an unknown one in the single-offer share', async () => {
     const { sqlite, db } = realDb();
     const ofFirst = () => competitionTotals(db, { authorityId: 'auth:100000001' });
-    sqlite.exec('UPDATE contracts SET amount_eur = 0');
+    const national = () => competitionTotals(db, {});
+    const refreshed = (set: string) => {
+      sqlite.exec(`UPDATE contracts SET ${set}`);
+      sqlite.exec(precompute);
+    };
+    refreshed('amount_eur = 0');
     expect(await ofFirst()).toMatchObject({ contracts: 3, valueEur: 0, valueKnown: true });
-    sqlite.exec('UPDATE contracts SET amount_eur = NULL');
+    expect(await national()).toMatchObject({ contracts: 6, valueEur: 0, valueKnown: true });
+    refreshed('amount_eur = NULL');
     expect(await ofFirst()).toMatchObject({ contracts: 3, valueEur: 0, valueKnown: false });
+    expect(await national()).toMatchObject({ contracts: 6, valueEur: 0, valueKnown: false });
   });
 
   it('gives the home page the national single-offer share /competition gives, on its base', async () => {

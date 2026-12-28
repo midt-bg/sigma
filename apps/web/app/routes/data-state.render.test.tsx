@@ -12,6 +12,7 @@ import Authorities, { loader as authorities } from './authorities';
 import Companies, { loader as companies } from './companies';
 import Contracts, { loader as contracts } from './contracts';
 import Home, { loader as home } from './home';
+import Methodology, { loader as methodology } from './methodology';
 import { emptyDatabase, listDatabase } from './fixtures/lists';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,6 +22,7 @@ const pages: Record<string, { Component: unknown; loader: unknown }> = {
   '/contracts': { Component: Contracts, loader: contracts },
   '/companies': { Component: Companies, loader: companies },
   '/authorities': { Component: Authorities, loader: authorities },
+  '/methodology': { Component: Methodology, loader: methodology },
 };
 const CHECK = 'EXISTS (SELECT 1 FROM contracts)';
 const UNPRICED = 'UPDATE contracts SET amount_eur = NULL';
@@ -78,6 +80,43 @@ const headings = () => [...container.querySelectorAll('h2')].map((h) => h.id);
 const EMPTY = 'Базата е празна';
 const UNKNOWN = 'Не успяхме да проверим';
 const NO_MATCH = 'Няма резултати за избраните филтри.';
+
+describe('the methodology', () => {
+  const page = () => text('main') ?? container.textContent!.replace(/\s+/g, ' ');
+  const MISSING_SECTORS = 'Броят на разделите липсва или се обновява в момента.';
+  const MISSING_TOTALS = 'Обобщените числа липсват или се обновяват в момента.';
+
+  it.each([
+    ['no contract with a CPV code', "UPDATE tenders SET cpv_code = ''"],
+    ['no contract with a value', UNPRICED],
+  ])('writes the zero divisions of %s', async (_, changes) => {
+    await render('/methodology', listDatabase({ changes }));
+    expect(page()).toContain('налични са 0 раздела на CPV.');
+    expect(page()).toContain('9 договора и обособени позиции');
+    expect(markDegraded).not.toHaveBeenCalled();
+  });
+
+  it('says that the divisions are missing while a contract would make one', async () => {
+    const database = listDatabase();
+    database.exec('DELETE FROM sector_totals');
+    await render('/methodology', database);
+    expect(page()).toContain(MISSING_SECTORS);
+    expect(page()).toContain('9 договора и обособени позиции');
+    expect(markDegraded).toHaveBeenCalledWith('data');
+  });
+
+  it.each([
+    ['have no row', 'DELETE FROM home_totals'],
+    ['count none of the contracts held', 'UPDATE home_totals SET contracts = 0, value_eur = 0'],
+  ])('says that the totals are missing when they %s', async (_, change) => {
+    const database = listDatabase();
+    database.exec(change);
+    await render('/methodology', database);
+    expect(page()).toContain(MISSING_TOTALS);
+    expect(page()).toMatch(/налични са всичките [1-9]\d* раздела на CPV\./);
+    expect(markDegraded).toHaveBeenCalledWith('data');
+  });
+});
 
 describe('the home page', () => {
   const SECTIONS = ['find-yours', 'top-bene', 'single-offer', 'analytics', 'how'];

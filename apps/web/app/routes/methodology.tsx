@@ -29,7 +29,7 @@ export async function loader({ context }: Route.LoaderArgs) {
     getPartialStartYear(db),
   ]);
   // Without the totals of a refresh the page is whole but for them, and is kept at the edge only briefly.
-  if (!stats.totals.refreshedAt || !stats.sectors) context.markDegraded?.('data');
+  if (stats.totalsMissing || stats.sectors === null) context.markDegraded?.('data');
   return { ...stats, partialStartYear };
 }
 
@@ -271,15 +271,17 @@ export default function Methodology({ loaderData }: Route.ComponentProps) {
                   <dd>
                     <strong>Всички сектори.</strong> Секторът се определя еднозначно от{' '}
                     <Abbr>CPV</Abbr> кода (раздел = първите две цифри)
-                    {loaderData.sectors
-                      ? `; налични са всичките ${loaderData.sectors} раздела на CPV.`
-                      : '. Броят на разделите липсва или се обновява в момента.'}
+                    {loaderData.sectors === null
+                      ? '. Броят на разделите липсва или се обновява в момента.'
+                      : loaderData.sectors > 0
+                        ? `; налични са всичките ${loaderData.sectors} раздела на CPV.`
+                        : '; налични са 0 раздела на CPV.'}
                   </dd>
                 </div>
                 <div className="row">
                   <dt>Брой записи</dt>
                   <dd>
-                    {t.refreshedAt ? (
+                    {t.refreshedAt && !loaderData.totalsMissing ? (
                       <>
                         {count(t.contracts)} {plural(t.contracts, 'договор', 'договора')} и
                         обособени позиции, {count(t.authorities)}{' '}

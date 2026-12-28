@@ -53,7 +53,10 @@ export interface MethodologyStats {
     duration: number;
     lot: number;
   };
-  sectors: number;
+  /** The CPV divisions with a summed contract; null while there is such a contract and they are not counted. */
+  sectors: number | null;
+  /** The totals of a refresh are not there yet: no row of them, or one that counts none of the contracts held. */
+  totalsMissing: boolean;
   /** Contracts per value verdict, counted in the same pass as the coverage. */
   valueVerdicts: Record<ValueVerdict, number>;
 }
@@ -75,7 +78,18 @@ export async function getMethodologyStats(db: D1Database): Promise<MethodologySt
          FROM contracts`,
       )
       .first<ContractCoverageRow>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM sector_totals`).first<{ n: number }>(),
+    // No division is a zero of its own when no contract would make one (precompute.sql, sector_totals); the
+    // contracts are looked at only then.
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                CASE WHEN EXISTS (SELECT 1 FROM sector_totals) THEN 0
+                     ELSE EXISTS (SELECT 1 FROM contracts c JOIN tenders t ON t.id = c.tender_id
+                                  WHERE c.amount_eur IS NOT NULL AND t.cpv_code <> '')
+                END AS missing
+         FROM sector_totals`,
+      )
+      .first<{ n: number; missing: number }>(),
   ]);
 
   const totals = toHomeTotals(totalsRow);
@@ -93,7 +107,8 @@ export async function getMethodologyStats(db: D1Database): Promise<MethodologySt
       duration: ratio(coverageRow?.dur),
       lot: ratio(coverageRow?.lot),
     },
-    sectors: sectorsRow?.n ?? 0,
+    sectors: sectorsRow?.missing ? null : (sectorsRow?.n ?? 0),
+    totalsMissing: !totals.refreshedAt || (totals.contracts === 0 && total > 0),
     valueVerdicts: Object.fromEntries(
       Object.keys(VALUE_VERDICTS).map((key) => [key, coverageRow?.[key as ValueVerdict] ?? 0]),
     ) as Record<ValueVerdict, number>,
