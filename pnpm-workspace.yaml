@@ -61,6 +61,9 @@ overrides:
   #                 range already admitted 1.2.2; the lockfile had not moved, so the audit gate went red
   #                 on main. The pin is the floor.
   source-map-js: '^1.2.2'
+  #   parse5 <8.1.1 — one HIGH advisory (GHSA-wp8c-jm64-5g84, CVE-2026-133245), via jsdom → test-only,
+  #                 never ships to the Worker. jsdom's range (^8.0.1) already admits the fix.
+  parse5: '^8.1.1'
 # One version for the deps declared in more than one workspace. Referenced as "catalog:" from each
 # package.json, so a workspace cannot drift from the others without editing THIS file (review ydimitrof,
 # #339 series): before this, typescript 5.9/6.0, @types/node 22/25 and wrangler 4.75/4.93 coexisted.
@@ -75,7 +78,7 @@ catalog:
   # OPTIONAL peer; the repo's 4.x is not a supported peer but only wrangler's exported declarations import
   # it — CLI use and `wrangler types --check` are unaffected. workers-types 5 is a major, deferred past the
   # release; revisit with it.
-  'wrangler': '^4.151.0'
+  'wrangler': '^4.173.1'
   # matches the one Node runtime (build/node-24); 22 (web) and 25 (root) both drop out of the lockfile
   '@types/node': '^24.0.0'
   # root already; apps/web sat on 5.9 only because two scaffold commits picked different versions
