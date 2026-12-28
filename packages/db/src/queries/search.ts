@@ -138,9 +138,15 @@ interface RankedRow extends HitRow {
 // then rows with a valid ЕИК, then bm25.
 const COMPANY_POOL = 50;
 
-// How many ranked rows each kind brings back: the group's own limit, the wider pool for companies.
+// bm25 also rewards a word for every time it occurs, so an authority whose name lists several institutions
+// („детска градина …, детска градина …") could come before the kindergartens themselves. Authorities are drawn
+// from a wider pool too, and re-ordered by rankAuthorities.
+const AUTHORITY_POOL = 50;
+
+// How many ranked rows each kind brings back: the group's own limit, the wider pool for the two kinds that are
+// re-ordered after the read.
 const poolSize = (g: (typeof GROUPS)[number]): number =>
-  g.kind === 'company' ? COMPANY_POOL : g.limit;
+  g.kind === 'company' ? COMPANY_POOL : g.kind === 'authority' ? AUTHORITY_POOL : g.limit;
 
 // The свързани-лица badge on a company row: a published self OR family stake on the winner's ЕИК (= the
 // company row's `ident`), backed by a Trade Register evidence SEAL, AND the winner must have LIVE contracts
@@ -201,6 +207,39 @@ function rankCompanies(rows: HitRow[], query: string): HitRow[] {
   return [...rows].sort((a, b) => key(a) - key(b)); // stable: bm25 order within a tier
 }
 
+// Prepositions and conjunctions come twice in many a single name („Дирекция на … на …"): no sign of a list.
+const FUNCTION_WORDS = new Set('и или на за по от до с със в във към при'.split(' '));
+
+/** As the index folds a word: lower case, without diacritics. */
+function foldWord(word: string): string {
+  return word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+/** Whether a word the query asks for occurs in the name more than once. */
+function repeatsQuery(title: string, terms: string[]): boolean {
+  const seen = new Set<string>();
+  for (const word of foldWord(title).match(/[\p{L}\p{N}]+/gu) ?? []) {
+    if (FUNCTION_WORDS.has(word) || !terms.some((t) => word.startsWith(t))) continue;
+    if (seen.has(word)) return true;
+    seen.add(word);
+  }
+  return false;
+}
+
+// The name equal to the query first, then the names that say the searched words once, then those that repeat
+// them. Length alone costs nothing: a long name with one match keeps its bm25 place among the others.
+function rankAuthorities(rows: HitRow[], query: string, match: string): HitRow[] {
+  const stem = companyNameStem(query);
+  const terms = match.split(' ').map((term) => foldWord(term.slice(0, -1)));
+  const tier = new Map(
+    rows.map((r) => [
+      r,
+      stem && companyNameStem(r.title) === stem ? 0 : repeatsQuery(r.title, terms) ? 2 : 1,
+    ]),
+  );
+  return [...rows].sort((a, b) => tier.get(a)! - tier.get(b)!); // stable: bm25 order within a tier
+}
+
 export const SEARCH_RANKED_SQL = rankedSql(true);
 export const SEARCH_RANKED_SQL_NO_CONFLICT = rankedSql(false);
 
@@ -251,8 +290,13 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
         refs: [] as string[],
       };
     }
-    const isCompanyGroup = g.kind === 'company';
-    const results = isCompanyGroup ? rankCompanies(pool, query).slice(0, g.limit) : pool;
+    const ordered =
+      g.kind === 'company'
+        ? rankCompanies(pool, query)
+        : g.kind === 'authority'
+          ? rankAuthorities(pool, query, match)
+          : pool;
+    const results = ordered.slice(0, g.limit);
     const hits: SearchHit[] = results.map((r) => {
       const href = hrefForEntity(g.kind, r.ref);
       const isCompany = g.kind === 'company';
@@ -290,7 +334,8 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
         hits,
         moreHref: total > hits.length && g.path ? searchMoreHref(g.kind, query) : null,
       },
-      // Best (lowest bm25) rank in the group = its top row, for the relevance gate below.
+      // Best (lowest bm25) rank in the group = the read's top row, whatever the order shown, for the
+      // relevance gate below.
       bestRank: pool[0]!.rank,
     };
   });
