@@ -17,8 +17,9 @@ import { buildSystemPrompt } from './system-prompt';
 import { EMIT_REPORT_JSON_SCHEMA } from './emit-report-schema';
 import { ASSISTANT_TOOLS, finalizeReport, type ToolContext } from './tools';
 import { logAssistantError, withSafeBody } from './log-safety';
+import { quotaMessage, takeModelCall, type ModelQuotaEnv } from './model-quota';
 
-export interface AgentEnv {
+export interface AgentEnv extends ModelQuotaEnv {
   BGGPT_API_KEY: string;
   AI_GATEWAY_BASE_URL?: string; // OpenAI-compatible AI Gateway passthrough; empty → api.bggpt.ai (§9.5)
   BGGPT_MODEL?: string;
@@ -48,6 +49,12 @@ function buildModel(env: AgentEnv) {
   const provider = createOpenAI({
     baseURL: env.AI_GATEWAY_BASE_URL || DEFAULT_BASE_URL,
     apiKey: env.BGGPT_API_KEY,
+    // Here, and not around the turn: every request to the provider passes through, so a step, a retry and
+    // any model added later all draw on the shared budget.
+    fetch: async (input, init) => {
+      await takeModelCall(env, { signal: init?.signal ?? undefined });
+      return fetch(input, init);
+    },
   });
   return provider.chat(env.BGGPT_MODEL || DEFAULT_MODEL);
 }
@@ -119,7 +126,8 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
     tools: buildToolSet(opts.ctx),
     stopWhen: stepCountIs(maxSteps),
     // Bound worst-case resource use (review #80): cancel on client disconnect; one explicit retry
-    // (the SDK default of 2 silently multiplies the per-step call count beyond the visible step cap);
+    // (the SDK default of 2 silently multiplies the per-step call count beyond the visible step cap), made
+    // by the SDK after a pause of two seconds or of the provider's Retry-After;
     // a per-step output backstop (the model emits block structure + refs, not the bound data values).
     abortSignal: opts.abortSignal,
     maxRetries: 1,
@@ -132,11 +140,14 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
     // Graceful degradation (§7): a BgGPT outage / rate-limit / timeout surfaces mid-stream as a
     // readable Bulgarian line instead of a broken connection. The SDK default redacts the error to
     // "An error occurred." to avoid leaking server details — we log what kind of
-    // failure it was (log-safety.ts) and show our own message. A full rate-limit + circuit-breaker is the
-    // launch gate (README).
+    // failure it was (log-safety.ts) and show our own message. What the turn has already streamed, a
+    // finished report included, stays.
     onError: (error) => {
       logStreamError(error);
-      return 'Асистентът временно не е достъпен. Опитай отново след малко.';
+      return (
+        quotaMessage(error, opts.ctx.reportReady ?? false) ??
+        'Асистентът временно не е достъпен. Опитай отново след малко.'
+      );
     },
   });
   return withSafeBody(response, (error) => {

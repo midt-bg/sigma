@@ -8,23 +8,25 @@
 
 ## Какво има (имплементирано)
 
-| Файл                        | Роля                                                           | Спец.        | Проверка  |
-| --------------------------- | -------------------------------------------------------------- | ------------ | --------- |
-| `report-schema.ts`          | Block речник + **сървърно обвързване на стойностите**          | §4, §9.1, §7 | unit      |
-| `sql-guard.ts`              | Read-only структурен guard + LIMIT + byte cap                  | §7, §9.4     | unit      |
-| `sql-ast-guard.ts`          | AST guard: read-only + table allowlist + no-cross-join + LIMIT | §9.4         | unit      |
-| `describe-schema.ts`        | Куриран речник на данните с капаните                           | §9.2         | unit      |
-| `rag.ts`                    | Vectorize + Workers AI RAG (grounding + semantic search)       | _добавка_    | unit      |
-| `system-prompt.ts`          | emit-report политика, values-by-reference, data-trust, скелет  | §4/§7/§9.10  | unit      |
-| `tool-results.ts`           | D1 редове → хендълнат `QueryResult`                            | §7           | unit      |
-| `eop-fetch.ts`              | `eop_fetch` — валидация + fixed base (no SSRF) + cap           | §9.7         | unit      |
-| `source-link.ts`            | Официални линкове (ЦАИС ЕОП) за цитиране                       | §3           | unit      |
-| `emit-report-schema.ts`     | Структурна валидация + model-facing JSON Schema                | §4           | unit      |
-| `render-format.ts`          | format-by-hint + entity-ref линкове                            | §4           | unit      |
-| `tools.ts`                  | Tool registry (SDK-агностичен) + `finalizeReport`              | §2/§3        | unit      |
-| `log-safety.ts`             | Ред в журнала при грешка: само числа и константи, без текст    | §7           | unit      |
-| `agent.ts`                  | Vercel AI SDK glue: BgGPT през AI Gateway + `streamText`       | §2/§9.5      | typecheck |
-| `routes/assistant.chat.tsx` | Stateless chat ресурс route                                    | §2/§5        | typecheck |
+| Файл                        | Роля                                                          | Спец.        | Проверка  |
+| --------------------------- | ------------------------------------------------------------- | ------------ | --------- |
+| `report-schema.ts`          | Block речник + **сървърно обвързване на стойностите**         | §4, §9.1, §7 | unit      |
+| `sql-guard.ts`              | Read-only структурен guard + LIMIT + byte cap                 | §7, §9.4     | unit      |
+| `sql-ast-guard.ts`          | AST guard: read-only, таблици и функции по списък, LIMIT      | §9.4         | unit      |
+| `describe-schema.ts`        | Куриран речник на данните с капаните                          | §9.2         | unit      |
+| `rag.ts`                    | Vectorize + Workers AI RAG (grounding + semantic search)      | _добавка_    | unit      |
+| `bindings.ts`               | Workers AI → `EmbeddingRunner` без преобразуване на типа      | _добавка_    | unit      |
+| `system-prompt.ts`          | emit-report политика, values-by-reference, data-trust, скелет | §4/§7/§9.10  | unit      |
+| `tool-results.ts`           | D1 редове → хендълнат `QueryResult`                           | §7           | unit      |
+| `eop-fetch.ts`              | `eop_fetch` — валидация + fixed base (no SSRF) + cap          | §9.7         | unit      |
+| `source-link.ts`            | Официални линкове (ЦАИС ЕОП) за цитиране                      | §3           | unit      |
+| `emit-report-schema.ts`     | Структурна валидация + model-facing JSON Schema               | §4           | unit      |
+| `render-format.ts`          | format-by-hint + entity-ref линкове                           | §4           | unit      |
+| `tools.ts`                  | Tool registry (SDK-агностичен) + `finalizeReport`             | §2/§3        | unit      |
+| `log-safety.ts`             | Ред в журнала при грешка: само числа и константи, без текст   | §7           | unit      |
+| `model-quota.ts`            | Общ бюджет на обръщенията към модела: дневен и минутен        | §7           | unit      |
+| `agent.ts`                  | Vercel AI SDK glue: BgGPT през AI Gateway + `streamText`      | §2/§9.5      | typecheck |
+| `routes/assistant.chat.tsx` | Stateless chat ресурс route                                   | §2/§5        | typecheck |
 
 **Проверено:** `pnpm --filter web typecheck` → 0; **150 теста** преминават; `pnpm audit --audit-level=high`
 чист; Prettier чист. Чистите модули са unit-тествани и deploy-независими; agent loop-ът и route-ът са
@@ -71,11 +73,46 @@ wrangler secret put BGGPT_API_KEY                                            # �
 Докато бекендът не е напълно осигурен, `/assistant/chat` връща контролирано **503**, а грешка по време на
 streaming се показва като четим текст — не като счупена връзка или 500 (graceful degradation, §7).
 
-**Блокиращо преди прод ключ:** route-ът изпълнява `run_sql` в момента, в който `BGGPT_API_KEY` е наличен,
-а D1 binding-ът все още е read-write. Затова НЕ задавайте прод `BGGPT_API_KEY`, докато (1) `run_sql` не
-работи срещу read-only D1 binding/реплика и (2) не е наложен глобален budget/circuit-breaker
-(`BGGPT_RATE_LIMIT_RPM` е деклариран, но още не се чете). Двуслойният SQL guard е defense-in-depth, не
-единствената бариера пред write достъп (ревю на #80). Самите две мерки остават launch-gate follow-up.
+**Блокиращо преди прод ключ:** само ключът не пуска асистента. Маршрутът връща 503, докато няма и работещ
+`ASSISTANT_RATE_LIMITER`, дневен таван `BGGPT_DAILY_CALLS` и кофа `REPORTS`. Когато ги има, `run_sql` се
+изпълнява, а D1 binding-ът все още е read-write. Затова НЕ задавайте прод `BGGPT_API_KEY`, докато:
+
+1. `run_sql` не работи срещу read-only D1 binding/реплика. Двуслойният SQL guard е defense-in-depth, не
+   единствената бариера пред write достъп (ревю на #80).
+2. Собственикът не е избрал дневен таван.
+3. Общият брояч не е преместен в Durable Object (виж „Предел“ по-долу).
+
+## Общ бюджет на модела
+
+Всяка заявка към доставчика (стъпка, повторен опит, друг модел) първо взима едно обръщение от общия бюджет
+(`model-quota.ts`), който важи за всички посетители заедно:
+
+- `BGGPT_DAILY_CALLS` е таванът за ден по UTC. Нарочно няма стойност: решава я собственикът. Докато липсва
+  или не е цяло положително число, маршрутът връща 503 и с ключ.
+- `BGGPT_RATE_LIMIT_RPM` е таванът за минута (120, ако не е зададен).
+
+Броят стои в кофата `REPORTS`, по един малък обект на ден (`model-quota/2031-02-03.json`), и се сменя само с
+условен запис. Затова преживява deploy и рестарт и не иска нов ресурс. Цената е поне едно четене и един запис в
+R2 на обръщение. Кофата не бива да се чисти през деня, иначе броенето започва отначало.
+
+**Предел.** R2 приема около един запис в секунда на обект. Това стига за около 60 обръщения в минута за целия
+сайт, и то само при равномерен поток, а не за 120-те от `BGGPT_RATE_LIMIT_RPM`. По-бърз запис R2
+връща с грешка 429 и обръщението се отказва веднага. По локална симулация с този предел от обръщения в един и
+същи миг минава само едно: отказите са 1 от 2, 4 от 5, 9 от 10 и 19 от 20. При едно обръщение на половин
+секунда се отказват около 6 от 10. Преди всяко публично включване броячът трябва първо да се премести в
+Durable Object, което е нов binding.
+
+**Неясен запис.** Когато записът даде грешка или не се потвърди до 2 секунди, не се знае дали е отчетен.
+Затова не се повтаря: обръщението се отказва и хаби най-много едно място на период. Нов опит, до шест общо,
+има само когато друг посетител е записал пръв, когато четенето е неуспешно и когато денят или минутата са се
+сменили.
+
+**Кофата е обща със справките.** Бъдещ маршрут, който чете `REPORTS` (`/reports/:id`), трябва да допуска само
+собствен префикс и сам да го добавя към проверено id. Иначе `model-quota/` става публичен.
+
+При изчерпан бюджет посетителят вижда кратко съобщение, а готовата справка от същия ход остава. При грешка от
+доставчика SDK-то прави един повторен опит с изчакване и той също се брои. Когато посетителят се откаже,
+чакането за брояча спира.
 
 ## Журнал при грешка
 
@@ -118,10 +155,8 @@ embed cap + проверка за брой, без raw D1 грешка към м
   `dangerouslySetInnerHTML` за проза/data-cells. `sanitizeProse` е само defense-in-depth и нарочно
   непълна (не хваща whitespace-разделени схеми, напр. `java<TAB>script:`) — allowlist-ът е
   **авторитетната** бариера (ревю #80).
-- **Фаза 2 — устойчивост:** глобален budget + circuit-breaker / exponential backoff пред BgGPT
-  (per-IP rate-limit и graceful degradation вече са налице — остава глобалният таван).
 - **Фаза 3:** глас (`/assistant/transcribe` → Whisper).
-- **`semantic_search` — `ns: 'entity'` е празен** докато не се добави entity indexer (ETL pipeline,
+- **`semantic_search` — пространството `ENTITY_NS` е празно** докато не се добави entity indexer (ETL pipeline,
   Фаза 2). Инструментът е регистриран и работи, но ще връща 0 попадения за всяко запитване, докато
   pipeline-ът не напълни Vectorize с имена на компании/договори/възложители.
 - **`eop_fetch` връща само БРОЙ редове на ден, не самите данни** (днес): инструментът сваля, капва и

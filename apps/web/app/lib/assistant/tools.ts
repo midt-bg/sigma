@@ -35,6 +35,14 @@ export function resolveRowsReadBudget(raw: string | undefined): number {
   return Math.min(Math.floor(n), MAX_ROWS_READ_BUDGET);
 }
 
+/**
+ * Per-turn budget shared by the tools that call another service (eop_fetch, semantic_search). The step cap
+ * does not bound them: the model may ask for many calls in one step (issue #155).
+ */
+export const MAX_SERVICE_CALLS = 5;
+const SERVICE_CALLS_SPENT =
+  'Лимитът за външни справки в този ход е изчерпан. Отговори с наличните данни и посочи, че са непълни.';
+
 export interface ToolContext {
   db: D1Database;
   ai?: EmbeddingRunner;
@@ -48,6 +56,12 @@ export interface ToolContext {
   // DEFAULT_ROWS_READ_BUDGET). The orchestrator resets both per chat turn, alongside `results`.
   rowsRead?: number;
   rowsReadBudget?: number;
+  // Calls made so far against MAX_SERVICE_CALLS.
+  serviceCalls?: number;
+  // Set once the turn has a finished report, which the visitor keeps if the turn then fails.
+  reportReady?: boolean;
+  // Aborted when the client goes away, so that a download stops with the turn.
+  abortSignal?: AbortSignal;
   // The actual latest user message text, set by the chat route. bindReport uses it as the
   // server-authoritative report question instead of the model's echo — see BindOptions (review #80).
   userQuestion?: string;
@@ -60,6 +74,14 @@ export interface AssistantTool {
   description: string;
   parameters: Record<string, unknown>; // JSON schema handed to the model
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
+}
+
+/** Takes one call from the turn's budget; false when none is left. Synchronous, as calls run in parallel. */
+function takeServiceCall(ctx: ToolContext): boolean {
+  const used = ctx.serviceCalls ?? 0;
+  if (used >= MAX_SERVICE_CALLS) return false;
+  ctx.serviceCalls = used + 1;
+  return true;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -137,6 +159,7 @@ const semanticSearchTool: AssistantTool = {
   },
   async execute(args, ctx) {
     if (!ctx.ai || !ctx.vectorize) return 'Семантичното търсене не е налично в момента.';
+    if (!takeServiceCall(ctx)) return SERVICE_CALLS_SPENT;
     try {
       const hits = await semanticSearch(ctx.ai, ctx.vectorize, str(args.query));
       if (hits.length === 0) return 'Няма семантични съвпадения.';
@@ -165,7 +188,13 @@ const eopFetchTool: AssistantTool = {
   async execute(args, ctx) {
     const v = validateEopDate(str(args.date));
     if (!v.ok) return `Невалидна дата: ${v.reason}.`;
-    const files = await fetchEopDay(v.day, ctx.fetchImpl ?? ((u) => fetch(u)));
+    if (!takeServiceCall(ctx)) return SERVICE_CALLS_SPENT;
+    const files = await fetchEopDay(
+      v.day,
+      ctx.fetchImpl ?? ((url, init) => fetch(url, init)),
+      undefined,
+      { signal: ctx.abortSignal },
+    );
     const summary = files
       .map((f) =>
         // Presence, not truthiness: a failure must never be reported to the model as „0 реда".
@@ -230,5 +259,7 @@ export function finalizeReport(input: unknown, ctx: ToolContext): BindResult {
   if (!shape.ok) return { ok: false, errors: shape.errors };
   // The route sets ctx.userQuestion to the real user message — it owns the displayed question so the
   // model's echo cannot smuggle an unbound number into the question slot (§9.1, review #80).
-  return bindReport(shape.value, ctx.results, { question: ctx.userQuestion });
+  const bound = bindReport(shape.value, ctx.results, { question: ctx.userQuestion });
+  if (bound.ok) ctx.reportReady = true;
+  return bound;
 }

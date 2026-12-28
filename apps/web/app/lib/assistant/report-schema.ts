@@ -226,7 +226,6 @@ const PROSE_NUMBER_PATTERNS: RegExp[] = [
   /(?:€|eur)\s*\d[\d.,\s]{0,40}/giu, // €1234, EUR 1 234 (currency-first)
   /\d[\d.,\s]{0,40}(?:€|лв\.?|eur|евро|лева)/giu, // 1 234 лв, 1234 евро
   /\d[\d.,\s]{0,40}(?:млн|млрд|хил)\.?/giu, // 12 млрд, 1,2 млн
-  /\d{1,3}(?:[.,\s'’٫٬]\d{3})+/gu, // grouped: 1 234, 1,234,567, 12'000'000, 2٬500٬000 (Arabic sep)
   /\d(?:[.,]\d+)?[eE][+-]?\d+/gu, // scientific notation: 1.2e10, 12E9
   /\d{5,}/gu, // 10000+ (years are ≤4 digits)
   // Spelled-out magnitudes / percentages / ratios bypassed the digit-only patterns above — a model could
@@ -235,13 +234,21 @@ const PROSE_NUMBER_PATTERNS: RegExp[] = [
   // NB: no `\b` adjacent to Cyrillic — JS `\b` is ASCII-`\w`-only, so `\bмилиард` never matches after a
   // space. Match the distinctive stem (covers all inflections: милиард/милиарда/милиарди, …).
   /милиард|милион|хиляд/giu, // spelled magnitudes (incl. word-only "два милиарда", "триста хиляди")
-  /%|процент|(?<!\p{L})на\s+сто/giu, // percentages (%, процент-stem, or the phrase "на сто")
+  // Percentages: %, процент-stem, or the phrase "на сто" as whole words, which „на стойност" and „на
+  // стоките" are not (issue #137).
+  /%|процент|(?<!\p{L})на\s+сто(?!\p{L})/giu,
   /\d[\d.,]*\s*пъти/giu, // numeric ratios (3,5 пъти)
   // Non-€/лв currency units the suffix pattern above omits — a sub-5-digit dollar amount ("5000 долара",
   // "9999 USD", "$1 000") otherwise slips every digit pattern (review #80, follow-up).
   /\d[\d.,\s]{0,40}(?:долар|usd|\$)/giu, // 5000 долара, 9999 USD (currency-after)
   /(?:\$|usd)\s*\d[\d.,\s]{0,40}/giu, // $1234, USD 1 234 (currency-first)
 ];
+// Grouped: 1 234, 1,234,567, 12'000'000, 2٬500٬000 (Arabic sep). A longer group („12 3456") is a badly
+// written number and still one, so the only digits set aside are those of a date with a dot before the year:
+// „01.2026", „01.02.2026 г." (issue #137).
+const GROUPED_NUMBER = /\d{1,3}(?:[.,\s'’٫٬]\d{3})+/gu;
+const DOTTED_DATE =
+  /(?<![\d.,])(?:(?:0?[1-9]|[12]\d|3[01])\.)?(?:0?[1-9]|1[0-2])\.(?:19|20)\d{2}(?!\d|[.,]\d)/gu;
 
 const codePoint = (n: number, fallback: string): string =>
   Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : fallback;
@@ -311,6 +318,8 @@ export function findProseNumbers(text: string): string[] {
     for (const re of PROSE_NUMBER_PATTERNS) {
       for (const m of scan.matchAll(re)) hits.push(m[0].trim());
     }
+    const undated = scan.replace(DOTTED_DATE, '_');
+    for (const m of undated.matchAll(GROUPED_NUMBER)) hits.push(m[0].trim());
   }
   return [...new Set(hits)].filter(Boolean);
 }

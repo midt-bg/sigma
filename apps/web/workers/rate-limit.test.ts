@@ -36,20 +36,12 @@ describe('rateLimitRequest', () => {
     await expect(rateLimitRequest(req(), throwing(), true, 'body', 'L')).resolves.toBeNull();
   });
 
-  // failClosed (the assistant) — reject with 503 in PRODUCTION when the limiter is unusable.
-  it('fails CLOSED with 503 in prod on a missing binding when failClosed', async () => {
-    const r = await rateLimitRequest(req(), undefined, true, 'body', 'L', { failClosed: true });
-    expect(r?.status).toBe(503);
-  });
-  it('fails CLOSED with 503 in prod when the limiter throws and failClosed', async () => {
-    const r = await rateLimitRequest(req(), throwing(), true, 'body', 'L', { failClosed: true });
-    expect(r?.status).toBe(503);
-  });
-  // …but NOT in dev/preview, where the binding is routinely absent.
-  it('still fails OPEN in non-prod even when failClosed', async () => {
-    await expect(
-      rateLimitRequest(req(), undefined, false, 'body', 'L', { failClosed: true }),
-    ).resolves.toBeNull();
+  // failClosed (the assistant) — reject with 503 when the limiter is unusable, whatever the build.
+  it.each([true, false])('fails CLOSED with 503 when failClosed (production: %s)', async (prod) => {
+    for (const unusable of [undefined, throwing()]) {
+      const r = await rateLimitRequest(req(), unusable, prod, 'body', 'L', { failClosed: true });
+      expect(r?.status).toBe(503);
+    }
   });
 });
 

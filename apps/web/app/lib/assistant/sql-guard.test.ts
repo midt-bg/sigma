@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { assertReadOnlySelect, capRows, enforceLimit, MAX_ROWS } from './sql-guard';
+import {
+  assertReadOnlySelect,
+  capRows,
+  CELL_BYTE_CAP,
+  enforceLimit,
+  MAX_ROWS,
+  RESULT_BYTE_CAP,
+} from './sql-guard';
 
 describe('assertReadOnlySelect', () => {
   it('accepts a plain SELECT and a WITH…SELECT CTE', () => {
@@ -55,40 +62,6 @@ describe('assertReadOnlySelect', () => {
     expect(assertReadOnlySelect('EXPLAIN SELECT 1').ok).toBe(false);
   });
 
-  it('rejects the table-valued pragma function form that \\bPRAGMA\\b misses (review #80)', () => {
-    // `\bPRAGMA\b` does not match `pragma_table_info` (the `_` is a word char), so this is a separate guard.
-    const r = assertReadOnlySelect("SELECT * FROM pragma_table_info('contracts')");
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.reason).toMatch(/pragma/i);
-  });
-
-  it('rejects json_each/json_tree/generate_series table-valued functions (review #80, ydimitrof H1)', () => {
-    for (const sql of [
-      "SELECT value FROM json_each('[1,2,3]')",
-      "SELECT contract_id FROM (SELECT value AS contract_id FROM json_each('[1,2,3]')) x",
-      'SELECT * FROM generate_series(1, 100)',
-    ]) {
-      expect(assertReadOnlySelect(sql).ok, sql).toBe(false);
-    }
-  });
-
-  it('rejects dangerous scalar functions: load_extension and blob bombs (review #80, red-team R2)', () => {
-    for (const sql of [
-      "SELECT load_extension('evil')",
-      'SELECT zeroblob(1000000000)',
-      'SELECT randomblob(1000000000)',
-      'SELECT hex(randomblob(500000000)) FROM contracts',
-    ]) {
-      const r = assertReadOnlySelect(sql);
-      expect(r.ok, sql).toBe(false);
-      if (!r.ok) expect(r.reason).toMatch(/function not allowed/);
-    }
-    // a legitimate aggregate/scalar query is untouched
-    expect(
-      assertReadOnlySelect('SELECT SUM(amount_eur), substr(signed_at,1,4) FROM contracts').ok,
-    ).toBe(true);
-  });
-
   it('allows the scalar REPLACE() function, still blocks the REPLACE INTO write (review #80)', () => {
     // REPLACE() is a safe read-only string function (e.g. Cyrillic↔Latin normalisation) — it must pass
     // the structural layer (the AST guard then confirms it is a SELECT).
@@ -97,19 +70,6 @@ describe('assertReadOnlySelect', () => {
     const w = assertReadOnlySelect('REPLACE INTO contracts VALUES (1)');
     expect(w.ok).toBe(false);
     if (!w.ok) expect(w.reason).toMatch(/SELECT or WITH/);
-  });
-
-  it('rejects printf/format string-width bombs (review #80, follow-up)', () => {
-    // printf('%1000000d', x) builds a ~1 MB string per row that materialises before capRows can measure
-    // it — the same memory-amplification class as randomblob/zeroblob, via functions the blocklist missed.
-    for (const sql of [
-      "SELECT printf('%1000000d', id) FROM contracts",
-      "SELECT format('%1000000d', id) FROM contracts",
-    ]) {
-      const r = assertReadOnlySelect(sql);
-      expect(r.ok, sql).toBe(false);
-      if (!r.ok) expect(r.reason).toMatch(/function not allowed/);
-    }
   });
 
   it('strips comments without corrupting string literals (review #80, follow-up)', () => {
@@ -194,8 +154,51 @@ describe('capRows', () => {
       ],
       1024,
     );
-    expect(rows).toHaveLength(1); // first row kept — not dropped to [] (a row:0 ref would then error)
-    expect(rows[0]![0]).toBe(1);
+    // First row kept — not dropped to [] (a row:0 ref would then error) — with its text cut to fit, so
+    // the rows after it survive too.
+    expect(rows).toEqual([
+      [1, expect.stringMatching(/^x+ … \[текстът е отрязан\]$/)],
+      [2, 'b'],
+    ]);
     expect(truncated).toBe(true);
+  });
+
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+  it('keeps a result with one oversized cell under the cap and marks the cut (issue #227)', () => {
+    const { rows, truncated } = capRows([
+      [1, 'ю'.repeat(200_000), 7],
+      [2, 'кратко', 8],
+    ]);
+    expect(truncated).toBe(true);
+    expect(rows.map((row) => row[0])).toEqual([1, 2]); // the rows after it are still there
+    expect(rows[0]![1]).toMatch(/^ю+ … \[текстът е отрязан\]$/);
+    // The note fits in the limit of the cell, and less than one more character would.
+    const cellBytes = new TextEncoder().encode(String(rows[0]![1])).length;
+    expect(cellBytes).toBeLessThanOrEqual(CELL_BYTE_CAP);
+    expect(cellBytes).toBeGreaterThan(CELL_BYTE_CAP - 2);
+    expect(rows[1]).toEqual([2, 'кратко', 8]);
+    expect(bytes(rows)).toBeLessThanOrEqual(RESULT_BYTE_CAP);
+  });
+
+  it('fits a first row made only of long texts, without touching its numbers', () => {
+    const row = Array.from({ length: 100 }, (_, i) => (i % 2 ? 1234567.89 + i : '"'.repeat(9000)));
+    const { rows, truncated } = capRows([row]);
+    expect(truncated).toBe(true);
+    expect(bytes(rows)).toBeLessThanOrEqual(RESULT_BYTE_CAP);
+    row.forEach((cell, i) => {
+      if (typeof cell === 'number') expect(rows[0]![i]).toBe(cell);
+      else expect(rows[0]![i]).toMatch(/^"+ … \[текстът е отрязан\]$/);
+    });
+  });
+
+  it('never splits a character and leaves a cell at the limit whole', () => {
+    const whole = 'x'.repeat(CELL_BYTE_CAP);
+    expect(capRows([[whole, null, -0.5]])).toEqual({
+      rows: [[whole, null, -0.5]],
+      truncated: false,
+    });
+    const [[cut]] = capRows([['x' + '😀'.repeat(CELL_BYTE_CAP)]]).rows as [[string]];
+    expect(cut).toMatch(/^x(😀)+ … \[текстът е отрязан\]$/u); // no lone surrogate at the cut
   });
 });

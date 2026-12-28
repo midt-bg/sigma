@@ -6,13 +6,11 @@ import type { UIMessage } from 'ai';
 import { getDb } from '@sigma/db';
 import type { Route } from './+types/assistant.chat';
 import { runAssistant, type AgentEnv } from '../lib/assistant/agent';
-import {
-  retrieveSchemaContext,
-  type EmbeddingRunner,
-  type VectorIndex,
-} from '../lib/assistant/rag';
+import { embeddingRunnerFor } from '../lib/assistant/bindings';
+import { retrieveSchemaContext, type VectorIndex } from '../lib/assistant/rag';
 import { resolveRowsReadBudget, type ToolContext } from '../lib/assistant/tools';
 import { selectClientMessages } from '../lib/assistant/chat-input';
+import { hasModelQuota } from '../lib/assistant/model-quota';
 import { firstPartyRejection } from '../lib/assistant/request-guard';
 import { logAssistantError, requestIdOf } from '../lib/assistant/log-safety';
 
@@ -103,8 +101,14 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
     console.error('[assistant] BGGPT_API_KEY is not set — endpoint not provisioned');
     return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
   }
-  const ai = env.AI as unknown as EmbeddingRunner | undefined;
-  const vectorize = env.VECTORIZE as unknown as VectorIndex | undefined;
+  // Nor without a shared budget to count the calls against (issue #135).
+  if (!hasModelQuota(env as unknown as AgentEnv)) {
+    console.error('[assistant] BGGPT_DAILY_CALLS or REPORTS is not set — endpoint not provisioned');
+    return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
+  }
+  // The types say both are bound; a local or half-provisioned Worker lacks them.
+  const ai = env.AI ? embeddingRunnerFor(env.AI) : undefined;
+  const vectorize: VectorIndex | undefined = env.VECTORIZE;
   // The latest user message text — used both to RAG-ground the prompt and as the server-authoritative
   // report question, so the model's echo can never smuggle an unbound number into the question slot
   // (review #80).
@@ -120,6 +124,7 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
     results: [],
     userQuestion: question,
     requestId,
+    abortSignal: request.signal,
     // Per-turn Denial-of-Wallet guard (issue #122): bound the D1 rows-read cost of this turn's run_sql
     // calls. `LIMIT` caps only returned rows; D1 bills on rows scanned.
     rowsRead: 0,

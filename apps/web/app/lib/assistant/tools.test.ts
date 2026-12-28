@@ -1,12 +1,13 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { d1FromSqlite, fakeD1, throwingD1 } from '@sigma/test-support';
 import {
   ASSISTANT_TOOLS,
   DEFAULT_ROWS_READ_BUDGET,
   finalizeReport,
+  MAX_SERVICE_CALLS,
   resolveRowsReadBudget,
   runTool,
   type ToolContext,
@@ -438,5 +439,39 @@ describe('source_link', () => {
 
   it('reports no links when the input yields none', async () => {
     expect(await runTool('source_link', {}, ctx())).toMatch(/Няма налични официални линкове/);
+  });
+});
+
+describe('the budget shared by eop_fetch and semantic_search (issue #155)', () => {
+  it('refuses the call over the budget without touching the network', async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: false, status: 403, text: async () => '' }));
+    const run = vi.fn(async () => ({ data: [[0.1]] }));
+    const query = vi.fn(async () => ({ matches: [] }));
+    const c: ToolContext = {
+      ...ctx(),
+      fetchImpl,
+      ai: { run },
+      vectorize: { upsert: async () => ({}), query },
+    };
+    // One step may ask for them all at once.
+    const answers = await Promise.all(
+      Array.from({ length: MAX_SERVICE_CALLS + 2 }, (_, i) =>
+        i % 2
+          ? runTool('eop_fetch', { date: '2024-01-15' }, c)
+          : runTool('semantic_search', { query: 'детски градини' }, c),
+      ),
+    );
+    const refused = answers.map((answer) => /Лимитът за външни справки.*непълни/.test(answer));
+    expect(refused).toEqual(answers.map((_, i) => i >= MAX_SERVICE_CALLS));
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(fetchImpl).toHaveBeenCalledTimes(2 * 3); // three files a day
+  });
+
+  it('does not charge a refused date, and leaves run_sql alone', async () => {
+    const c = { ...ctx([{ n: 1 }]), serviceCalls: MAX_SERVICE_CALLS };
+    expect(await runTool('eop_fetch', { date: 'вчера' }, c)).toMatch(/Невалидна дата/);
+    expect(await runTool('run_sql', { sql: 'SELECT n FROM contracts' }, c)).toContain('R1');
+    expect(c.serviceCalls).toBe(MAX_SERVICE_CALLS);
   });
 });

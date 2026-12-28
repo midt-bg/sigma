@@ -1,6 +1,8 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { guardSelect, ALLOWED_TABLES } from './sql-ast-guard';
-import { assertReadOnlySelect } from './sql-guard';
+import { DATA_TRAPS } from './describe-schema';
+import { ALLOWED_FUNCTIONS, ALLOWED_TABLES, guardSelect } from './sql-ast-guard';
+import { assertReadOnlySelect, type GuardResult } from './sql-guard';
 import { CANONICAL_QUERIES } from './describe-schema';
 
 describe('guardSelect', () => {
@@ -380,4 +382,157 @@ it('reaches the published search index, and no table behind what the site publis
     expect(verdict.ok, table).toBe(false);
     expect(verdict.ok === false && verdict.reason, table).toMatch(/table not allowed/);
   }
+});
+
+// Both layers in the order run_sql composes them.
+function guard(sql: string): GuardResult {
+  const structural = assertReadOnlySelect(sql);
+  return structural.ok ? guardSelect(structural.sql) : structural;
+}
+
+describe('the function allowlist (issue #227)', () => {
+  it('refuses a function outside the list in every part of a statement', () => {
+    for (const sql of [
+      'SELECT hex(name) FROM bidders',
+      'SELECT "hex"(name) FROM bidders',
+      'SELECT `hex`(name) FROM bidders',
+      'SELECT HeX/* */(name) FROM bidders',
+      'SELECT upper(lower(hex(name))) FROM bidders',
+      'SELECT id FROM bidders WHERE length(hex(name)) > 3',
+      'SELECT id FROM bidders WHERE id IN (hex(1), 2)',
+      'SELECT id FROM bidders ORDER BY hex(name)',
+      'SELECT kind FROM bidders GROUP BY kind HAVING max(hex(name)) > 1',
+      'SELECT CASE WHEN hex(name) = 1 THEN 1 END AS n FROM bidders',
+      'SELECT CAST(hex(name) AS TEXT) AS n FROM bidders',
+      'SELECT sum(amount_eur) OVER (PARTITION BY hex(id)) AS n FROM contracts',
+      'SELECT b.id FROM bidders b JOIN contracts c ON c.bidder_id = b.id AND hex(b.id) = c.id',
+      'SELECT x.n FROM (SELECT hex(name) AS n FROM bidders) x',
+      'WITH x AS (SELECT hex(name) AS n FROM bidders) SELECT n FROM x',
+      'SELECT id FROM bidders WHERE id IN (SELECT hex(id) FROM contracts)',
+      'SELECT id FROM bidders WHERE EXISTS (SELECT hex(id) FROM contracts)',
+      'SELECT (SELECT hex(id) FROM contracts) AS n FROM bidders',
+      'SELECT id FROM bidders UNION SELECT hex(id) FROM contracts',
+    ]) {
+      expect(guard(sql), sql).toEqual({ ok: false, reason: 'function not allowed: hex' });
+    }
+  });
+
+  it('refuses what the old blocklist named, what it missed, and names nobody has heard of', () => {
+    for (const call of [
+      "load_extension('x')",
+      'randomblob(9)',
+      'zeroblob(9)',
+      "printf('%9d', id)",
+      "format('%9d', id)",
+      'group_concat(id)',
+      'string_agg(id, 1)',
+      'json_group_array(id)',
+      'quote(id)',
+      'concat(id, id)',
+      'made_up(id)',
+    ]) {
+      expect(guard(`SELECT ${call} AS n FROM contracts`), call).toEqual({
+        ok: false,
+        reason: `function not allowed: ${call.slice(0, call.indexOf('('))}`,
+      });
+    }
+  });
+
+  it('tells the model about the functions it is likely to try', () => {
+    const rule = DATA_TRAPS.find((trap) => trap.includes('`group_concat`')) ?? '';
+    const named = [...rule.matchAll(/`([a-z_]+)`/g)].map(([, name]) => name!);
+    const functions = named.filter((name) => name !== 'run_sql');
+    expect(functions.length).toBeGreaterThan(5);
+    expect(functions.filter((name) => ALLOWED_FUNCTIONS.has(name))).toEqual([]);
+    expect(rule).toContain('`json_*`');
+    expect([...ALLOWED_FUNCTIONS].filter((name) => name.startsWith('json_'))).toEqual([]);
+  });
+
+  it('refuses table-valued functions through the FROM check', () => {
+    for (const sql of [
+      "SELECT * FROM pragma_table_info('contracts')",
+      "SELECT value FROM json_each('[1,2,3]')",
+      "SELECT x.id FROM (SELECT value AS id FROM json_each('[1,2,3]')) x",
+      'SELECT * FROM generate_series(1, 100)',
+    ]) {
+      expect(guard(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('accepts the same names as text, as an alias or as a column', () => {
+    for (const sql of [
+      "SELECT id FROM contracts WHERE contract_subject LIKE '%printf(%'",
+      "SELECT id FROM contracts WHERE contract_subject = 'format (A4), hex(1), json_each(x)'",
+      "SELECT 'pragma_table_info' AS hex, id AS quote FROM contracts",
+    ]) {
+      expect(guard(sql).ok, sql).toBe(true);
+    }
+  });
+
+  it('accepts the usual sums, dates, text and window functions, and SQLite knows every one', () => {
+    for (const expression of [
+      'count(*)',
+      'COUNT(DISTINCT bidder_id)',
+      'round(sum(amount_eur) / 1000.0, 2)',
+      'round(avg(amount_eur))',
+      'max(signed_at)',
+      'total(amount_eur)',
+      'coalesce(nullif(amount_eur, 0), ifnull(signing_value_eur, 1))',
+      "strftime('%Y', signed_at)",
+      "date('now', '-1 year')",
+      "CAST(julianday('now') - julianday(signed_at) AS INTEGER)",
+      'CURRENT_DATE',
+      "timediff('now', signed_at)",
+      'octet_length(contract_subject)',
+      "replace(lower(trim(contract_subject)), 'а', 'a')",
+      "instr(upper(contract_subject), 'X') > 0",
+      'rank() OVER (PARTITION BY currency ORDER BY amount_eur)',
+      'lag(amount_eur) OVER (PARTITION BY currency ORDER BY signed_at)',
+      'EXISTS (SELECT 1 FROM bidders)',
+    ]) {
+      const r = guard(`SELECT ${expression} AS n FROM contracts`);
+      expect(r.ok, expression).toBe(true);
+    }
+    const db = new DatabaseSync(':memory:');
+    const known = db.prepare('SELECT DISTINCT name FROM pragma_function_list').all();
+    db.close();
+    const names = new Set(known.map((row) => String(row.name)));
+    // Syntax, not a function of its own.
+    expect([...ALLOWED_FUNCTIONS].filter((name) => !names.has(name))).toEqual(['exists']);
+  });
+});
+
+// The AST layer vouches for a statement only if its parser reads what SQLite will run (issue #155).
+describe('text the two layers would read differently', () => {
+  it('refuses "#", which hides the rest of the line from the parser but not from SQLite', () => {
+    for (const sql of [
+      'SELECT id # 1 FROM persons',
+      'SELECT id FROM contracts # hex(1)',
+      'SELECT id FROM contracts\n#\nLIMIT 1',
+    ]) {
+      expect(guard(sql), sql).toEqual({ ok: false, reason: '"#" is not allowed outside quotes' });
+    }
+  });
+
+  it('refuses a backslash before a closing quote, which hides a table or a call in a text', () => {
+    for (const sql of [
+      "SELECT 'a\\', hex(id), '-- ' FROM persons",
+      "SELECT id FROM contracts WHERE id = 'a\\' OR id = hex(1) OR id = '-- '",
+      'SELECT "a\\", hex(id), "-- " FROM persons',
+    ]) {
+      expect(guard(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('accepts the same characters as data', () => {
+    for (const sql of [
+      "SELECT id FROM contracts WHERE contract_number = 'Д#12 -- /* a */'",
+      'SELECT id AS "№ # -- it\'s" FROM contracts',
+      "SELECT id FROM contracts WHERE contract_subject LIKE '%C:\\temp%' -- бележка # 1",
+    ]) {
+      expect(guard(sql).ok, sql).toBe(true);
+    }
+    const kept = guard('SELECT id AS "it\'s -- x" FROM contracts /* край */');
+    expect(kept).toEqual({ ok: true, sql: expect.stringContaining('AS "it\'s -- x" FROM') });
+  });
 });

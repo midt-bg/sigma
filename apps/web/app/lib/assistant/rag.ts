@@ -16,7 +16,8 @@
 //
 // Bindings required at runtime (add to wrangler.jsonc; see assistant/README.md): `AI` (Workers AI)
 // and `VECTORIZE` (a 1024-dim, cosine Vectorize index). Typed structurally below so this module is
-// deploy-independent and unit-testable; `env.AI` / `env.VECTORIZE` satisfy these interfaces.
+// deploy-independent and unit-testable; `env.VECTORIZE` satisfies VectorIndex as it is and `env.AI`
+// becomes an EmbeddingRunner in bindings.ts, so the compiler checks both against the real bindings.
 
 import { CANONICAL_QUERIES, DATA_TRAPS, TABLES } from './describe-schema';
 
@@ -26,14 +27,23 @@ export const EMBED_DIM = 1024;
 // model/user string (review #80).
 export const MAX_EMBED_CHARS = 2048;
 
+// The two parts of the index. A vector is found only in the namespace it was written to, so whoever writes
+// takes the name from here, as the queries below do (issue #317). A namespace, unlike a metadata `filter`,
+// needs no metadata index and cannot silently match nothing for want of one. A new embedding
+// model takes a new version. Entities have no writer yet.
+export const SCHEMA_NS = 'schema-v1';
+export const ENTITY_NS = 'entity-v1';
+
 export interface EmbeddingRunner {
-  run(model: string, inputs: { text: string[] }): Promise<{ data: number[][] }>;
+  run(model: typeof EMBED_MODEL, inputs: { text: string[] }): Promise<{ data: number[][] }>;
 }
 export interface VectorRecord {
   id: string;
   values: number[];
-  metadata?: Record<string, unknown>;
+  namespace?: string;
+  metadata?: Record<string, string | number | boolean | string[]>;
 }
+/** What the assistant uses of Vectorize. No `filter`: it matches nothing without a metadata index. */
 export interface VectorIndex {
   upsert(vectors: VectorRecord[]): Promise<unknown>;
   query(
@@ -41,7 +51,7 @@ export interface VectorIndex {
     opts: {
       topK: number;
       returnMetadata?: boolean | 'all' | 'indexed';
-      filter?: Record<string, unknown>;
+      namespace?: string;
     },
   ): Promise<{ matches: { id: string; score: number; metadata?: Record<string, unknown> }[] }>;
 }
@@ -85,7 +95,7 @@ export function buildSchemaChunks(): SchemaChunk[] {
   ];
 }
 
-/** One-time / on-deploy: embed the schema chunks and upsert them into the `schema` namespace. */
+/** One-time / on-deploy: embed the schema chunks and upsert them into SCHEMA_NS. */
 export async function indexSchemaCorpus(ai: EmbeddingRunner, index: VectorIndex): Promise<number> {
   const chunks = buildSchemaChunks();
   const vectors = await embed(
@@ -96,7 +106,8 @@ export async function indexSchemaCorpus(ai: EmbeddingRunner, index: VectorIndex)
     chunks.map((c, i) => ({
       id: `schema:${c.id}`,
       values: vectors[i]!,
-      metadata: { ns: 'schema', kind: c.kind, text: c.text },
+      namespace: SCHEMA_NS,
+      metadata: { kind: c.kind, text: c.text },
     })),
   );
   return chunks.length;
@@ -114,7 +125,7 @@ export async function retrieveSchemaContext(
   const { matches } = await index.query(vec, {
     topK,
     returnMetadata: 'all',
-    filter: { ns: 'schema' },
+    namespace: SCHEMA_NS,
   });
   return matches.map((m) => String(m.metadata?.text ?? '')).filter(Boolean);
 }
@@ -140,7 +151,7 @@ export async function semanticSearch(
   const { matches } = await index.query(vec, {
     topK,
     returnMetadata: 'all',
-    filter: { ns: 'entity' },
+    namespace: ENTITY_NS,
   });
   return matches.map((m) => ({
     kind: String(m.metadata?.kind ?? ''),

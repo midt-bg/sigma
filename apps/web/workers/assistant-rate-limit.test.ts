@@ -101,8 +101,21 @@ describe('rateLimitAssistantRoute', () => {
     expect(limit).not.toHaveBeenCalled();
   });
 
-  it('fails open in non-prod when the binding is missing (dev/preview)', async () => {
+  it('fails open in non-prod when the binding is missing and there is no key (dev/preview)', async () => {
     await expect(rateLimitAssistantRoute(post(), {}, false)).resolves.toBeNull();
+    await expect(rateLimitAssistantRoute(post(), { BGGPT_API_KEY: '' }, false)).resolves.toBeNull();
+  });
+
+  it('fails CLOSED with a 503 in any build once there is a key (issue #155)', async () => {
+    const broken = {
+      limit: vi.fn(async () => {
+        throw new Error('limiter down');
+      }),
+    } as unknown as RateLimit;
+    for (const ASSISTANT_RATE_LIMITER of [undefined, broken]) {
+      const env = { BGGPT_API_KEY: 'test', ASSISTANT_RATE_LIMITER };
+      expect((await rateLimitAssistantRoute(post(), env, false))?.status).toBe(503);
+    }
   });
 
   it('fails CLOSED with a 503 in production when the binding is missing (review #80)', async () => {

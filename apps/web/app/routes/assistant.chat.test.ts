@@ -20,6 +20,8 @@ vi.mock('@ai-sdk/openai', async (importActual) => {
 });
 
 import * as route from './assistant.chat';
+import { EMBED_DIM } from '../lib/assistant/rag';
+import { memoryBucket } from '../lib/assistant/fixtures/memory-bucket';
 
 type DoStream = NonNullable<ConstructorParameters<typeof MockLanguageModelV3>[0]>['doStream'];
 
@@ -70,7 +72,12 @@ async function send(env: Record<string, unknown>, path: string, signal?: AbortSi
   });
   // Descriptors, not a spread: a getter that throws must do so where the route reads it.
   const bindings = Object.defineProperties(
-    { BGGPT_API_KEY: 'test', DB: throwingD1().db },
+    {
+      BGGPT_API_KEY: 'test',
+      BGGPT_DAILY_CALLS: '100',
+      REPORTS: memoryBucket().bucket,
+      DB: throwingD1().db,
+    },
     Object.getOwnPropertyDescriptors(env),
   );
   return createRequestHandler(build, 'production')(request, {
@@ -426,4 +433,157 @@ describe('a stream that breaks off keeps the conversation from whoever reads it'
       expect(written).toEqual([]);
     },
   );
+});
+
+describe('a failing AI or Vectorize binding (issue #316)', () => {
+  const answer = (data: unknown) => ({ run: async () => ({ data }) });
+  const vectors = answer([Array.from({ length: EMBED_DIM }, () => 0.1)]);
+  const broken = { ...vectorize, query: vi.fn().mockRejectedValue(new Error(`bad: ${LATEST}`)) };
+
+  it.each([
+    ['answers in text', { run: async () => LATEST }, vectorize, 'embedding_unexpected_response'],
+    ['answers with no vector', answer([null]), vectorize, 'embedding_unexpected_response'],
+    ['answers with a short vector', answer([[0.1]]), vectorize, 'embedding_unexpected_response'],
+    [
+      'answers with nothing',
+      { run: async () => ({ data: [] }) },
+      vectorize,
+      'embedding_count_mismatch',
+    ],
+    ['cannot search', vectors, broken, undefined],
+  ])('that %s leaves one line, and the turn goes on', async (_case, AI, VECTORIZE, code) => {
+    provider.model = answering([finish('stop')]);
+    const { status, text } = await post({ AI, VECTORIZE });
+    expect(status).toBe(200);
+    expect(text).not.toContain(UNAVAILABLE);
+    const line = { evt: 'assistant.error', step: 'schema_context', requestId: RAY, type: 'Error' };
+    expect(safeLines()).toEqual([code ? { ...line, code } : line]);
+  });
+});
+
+describe('the shared budget of model calls (issue #135)', () => {
+  const DAY_SPENT = 'Дневният лимит на асистента е изчерпан.';
+  const REPORT_STAYS = 'Готовите справки остават.';
+  const sse = (...deltas: object[]) => {
+    const chunks = deltas.map((choice) => ({ id: 'c', object: 'chunk', choices: [choice] }));
+    const body = [...chunks.map((chunk) => JSON.stringify(chunk)), '[DONE]'];
+    return new Response(body.map((data) => `data: ${data}\n\n`).join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  const report = () => {
+    const input = {
+      title: 'Първа справка',
+      question: 'q',
+      blocks: [{ type: 'text', md: 'Готово.' }],
+    };
+    const call = { name: 'emit_report', arguments: JSON.stringify(input) };
+    const tool_calls = [{ index: 0, id: 't1', type: 'function', function: call }];
+    return sse(
+      { index: 0, delta: { role: 'assistant', tool_calls } },
+      { index: 0, delta: {}, finish_reason: 'tool_calls' },
+    );
+  };
+  const text = () => sse({ index: 0, delta: { content: 'Край.' }, finish_reason: 'stop' });
+  const busy = () => new Response('{}', { status: 429, headers: { 'retry-after-ms': '1' } });
+  const answerWith = (...answers: (() => Response)[]) => {
+    const fetchMock = vi.fn(async () => answers.shift()!());
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+  const recorded = (objects: Map<string, string>) =>
+    [...objects.values()].map((value) => JSON.parse(value).calls);
+
+  it('never starts a turn without a cap or without a place to count', async () => {
+    const fetchMock = answerWith(text, text);
+    const AI = { run: vi.fn() };
+    for (const missing of [{ BGGPT_DAILY_CALLS: undefined }, { REPORTS: undefined }]) {
+      const { status, text: body } = await post({ ...missing, AI, VECTORIZE: vectorize });
+      expect(status).toBe(503);
+      expect(body).toContain('Асистентът все още не е конфигуриран.');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(AI.run).not.toHaveBeenCalled();
+  });
+
+  it('counts every step and every retry', async () => {
+    const { bucket, objects } = memoryBucket();
+    const fetchMock = answerWith(busy, report, busy, text);
+    expect((await post({ REPORTS: bucket })).text).toContain('Край.');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(recorded(objects)).toEqual([4]);
+  });
+
+  it('refuses the step over the cap and leaves the finished report', async () => {
+    const { bucket, objects } = memoryBucket();
+    const fetchMock = answerWith(report, text);
+    const { status, text: body } = await post({ REPORTS: bucket, BGGPT_DAILY_CALLS: '1' });
+    expect(status).toBe(200);
+    expect(body).toContain('"ok":true,"report":{"title":"Първа справка"');
+    expect(body).toContain(`${DAY_SPENT} ${REPORT_STAYS}`);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(recorded(objects)).toEqual([1]);
+    expect(safeLines()).toEqual([
+      expect.objectContaining({ type: 'ModelQuotaError', code: 'quota_day_spent' }),
+    ]);
+  });
+
+  it.each([
+    ['late', () => new Promise<void>((resolve) => setTimeout(resolve, 2_500))],
+    ['with an error', () => Promise.reject(new Error(`загуба: ${EARLIER}`))],
+  ])(
+    'refuses the step whose count is confirmed %s, once, and leaves the finished report',
+    async (_, acknowledge) => {
+      const { bucket, objects } = memoryBucket();
+      let puts = 0;
+      const put = async (...args: Parameters<typeof bucket.put>) => {
+        const written = await bucket.put(...args);
+        puts += 1;
+        if (puts === 2) await acknowledge();
+        return written;
+      };
+      const fetchMock = answerWith(report, text);
+      const { status, text: body } = await post({ REPORTS: { ...bucket, put } });
+      expect(status).toBe(200);
+      expect(body).toContain('"ok":true,"report":{"title":"Първа справка"');
+      expect(body).toContain(UNAVAILABLE);
+      expect(body).not.toContain('загуба');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(puts).toBe(2);
+      expect(recorded(objects)).toEqual([2]);
+      expect(safeLines()).toEqual([
+        expect.objectContaining({ type: 'ModelQuotaError', code: 'quota_unavailable' }),
+      ]);
+    },
+    15_000,
+  );
+
+  it('spends nothing for a visitor who leaves while the call is being counted', async () => {
+    const { bucket, objects } = memoryBucket();
+    const client = new AbortController();
+    const reading = vi.fn();
+    const get = (key: string) =>
+      new Promise((resolve) => {
+        reading();
+        setTimeout(() => resolve(bucket.get(key)), 100);
+      });
+    const fetchMock = answerWith(text);
+    const response = await send({ REPORTS: { ...bucket, get } }, '/assistant/chat', client.signal);
+    const body = response.text().catch(() => '');
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    client.abort();
+    await body;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(objects.size).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(safeLines()).toEqual([]);
+  });
+
+  it('refuses the retry over the cap', async () => {
+    const fetchMock = answerWith(busy, text);
+    const { text: body } = await post({ BGGPT_DAILY_CALLS: '1' });
+    expect(body).toContain(DAY_SPENT);
+    expect(body).not.toContain(REPORT_STAYS); // there is none
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
