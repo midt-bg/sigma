@@ -282,6 +282,11 @@ describe('what a profile does not know', () => {
     sqlite.exec('UPDATE company_totals SET eu_eur = 0; UPDATE authority_totals SET eu_eur = 0');
     expect(await both()).toEqual([null, null]);
     expect(await known(MIXED)).toEqual([false, false]);
+    // The share is of the contracts with a value: what one without says is no answer about them.
+    sqlite.exec('UPDATE contracts SET eu_funded = 1 WHERE amount_eur IS NULL');
+    expect(await both()).toEqual([null, null]);
+    expect(await known(MIXED)).toEqual([false, false]);
+    expect(await known(UNPRICED)).toEqual([false, false]);
     // One contract that says „no“ is an answer: a true zero.
     sqlite.exec(`UPDATE contracts SET eu_funded = 0 WHERE id = 'c:m1'`);
     expect(await both()).toEqual([0, 0]);

@@ -132,7 +132,7 @@ export interface CompanyDetail {
   sector: SectorRef | null;
   sectorSharePct: number | null; // primary sector's share of won €
   euSharePct: number | null; // share of won € on EU-funded contracts; null when unknown or of no sum above zero
-  euFundingKnown: boolean; // at least one contract says whether the EU funds it
+  euFundingKnown: boolean; // at least one contract with a value says whether the EU funds it
   avgBids: number | null;
   periodFirst: string | null;
   periodLast: string | null;

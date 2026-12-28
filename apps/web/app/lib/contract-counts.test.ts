@@ -87,7 +87,7 @@ describe('the notes beside the other numbers of a profile', () => {
     const note = (euSharePct: number | null, euFundingKnown: boolean) =>
       euShareNote({ euSharePct, euFundingKnown });
     expect(note(0, true)).toBeUndefined();
-    expect(note(null, false)).toBe('няма данни за финансирането');
+    expect(note(null, false)).toBe('няма данни за финансирането на договорите със стойност');
     expect(note(null, true)).toBe('не се изчислява без обща стойност над 0\u00a0€');
   });
 

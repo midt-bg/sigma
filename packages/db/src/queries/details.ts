@@ -242,8 +242,8 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
     { contracts: row.contracts, eur: row.won_eur },
     { contracts: pricedNow, eur: wonNow },
   );
-  // Zero is contracts with a value none of which says; an older total can still hold funded ones.
-  const euFundingKnown = bidsRow?.eu_known !== 0 || row.eu_eur !== 0;
+  // Of the contracts with a value, which the share is of; an older total can still hold funded ones.
+  const euFundingKnown = bidsRow?.eu_known === 1 || row.eu_eur !== 0;
   const topAuthorities: AuthorityShare[] = topAuth.results.map((a) => ({
     slug: authoritySlug(a.authority_id),
     name: cleanName(a.name),
@@ -517,8 +517,8 @@ export async function getAuthority(
     { contracts: row.contracts, eur: row.spent_eur },
     { contracts: pricedNow, eur: spentNow },
   );
-  // Zero is contracts with a value none of which says; an older total can still hold funded ones.
-  const euFundingKnown = bidsRow?.eu_known !== 0 || row.eu_eur !== 0;
+  // Of the contracts with a value, which the share is of; an older total can still hold funded ones.
+  const euFundingKnown = bidsRow?.eu_known === 1 || row.eu_eur !== 0;
   const topContractors: CompanyShare[] = topComp.results.map((c) => ({
     slug: companySlug(c.bidder_id),
     name: cleanName(c.name),

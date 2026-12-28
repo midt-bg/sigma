@@ -55,7 +55,7 @@ export function euShareNote(p: {
   euSharePct: number | null;
   euFundingKnown: boolean;
 }): string | undefined {
-  if (!p.euFundingKnown) return 'няма данни за финансирането';
+  if (!p.euFundingKnown) return 'няма данни за финансирането на договорите със стойност';
   return p.euSharePct == null ? 'не се изчислява без обща стойност над 0\u00a0€' : undefined;
 }
 

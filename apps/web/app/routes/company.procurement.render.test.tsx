@@ -762,7 +762,9 @@ describe('/companies/:eik — procurement profile', () => {
         listedContracts: 9,
       },
     });
-    expect(fact('Дял с финансиране от ЕС')!.textContent).toBe('—няма данни за финансирането');
+    expect(fact('Дял с финансиране от ЕС')!.textContent).toBe(
+      '—няма данни за финансирането на договорите със стойност',
+    );
     expect(section('from')!.querySelector('.share-num')?.textContent).toBe('—');
     expect(fact('Рамкови споразумения')!.textContent).toMatch(/^1 · таванът не е известен/);
     expect(fact('Рамкови споразумения')!.textContent).not.toContain('€');
