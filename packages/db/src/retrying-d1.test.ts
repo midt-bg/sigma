@@ -104,6 +104,21 @@ it('logs a non-Error rejection as it is and keeps retrying', async () => {
   warn.mockRestore();
 });
 
+// D1 quotes the SQL in its message, so a caller whose SQL is private takes over the line altogether.
+it('hands each failed attempt to the caller instead of warning, bound or not', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const seen: [string, number][] = [];
+  const { db } = flaky(2);
+  const reader = getDb({ DB: db }, (error, attempt) => seen.push([String(error), attempt]));
+  await expect(reader.prepare('SELECT n FROM t WHERE id=?').bind(1).all()).resolves.toBeDefined();
+  expect(seen).toEqual([
+    ['Error: D1_ERROR: network connection lost', 1],
+    ['Error: D1_ERROR: network connection lost', 2],
+  ]);
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
+});
+
 // D1's back-pressure is not a blip: repeating the scan lengthens the queue that caused it. The request
 // ends on the first refusal, as the 503 the router renders — on every attempt, the last one included.
 it('turns an overloaded D1 into a 503 at once instead of asking again', async () => {

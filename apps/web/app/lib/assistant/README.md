@@ -22,6 +22,7 @@
 | `emit-report-schema.ts`     | Структурна валидация + model-facing JSON Schema                | §4           | unit      |
 | `render-format.ts`          | format-by-hint + entity-ref линкове                            | §4           | unit      |
 | `tools.ts`                  | Tool registry (SDK-агностичен) + `finalizeReport`              | §2/§3        | unit      |
+| `log-safety.ts`             | Ред в журнала при грешка: само числа и константи, без текст    | §7           | unit      |
 | `agent.ts`                  | Vercel AI SDK glue: BgGPT през AI Gateway + `streamText`       | §2/§9.5      | typecheck |
 | `routes/assistant.chat.tsx` | Stateless chat ресурс route                                    | §2/§5        | typecheck |
 
@@ -75,6 +76,23 @@ streaming се показва като четим текст — не като �
 работи срещу read-only D1 binding/реплика и (2) не е наложен глобален budget/circuit-breaker
 (`BGGPT_RATE_LIMIT_RPM` е деклариран, но още не се чете). Двуслойният SQL guard е defense-in-depth, не
 единствената бариера пред write достъп (ревю на #80). Самите две мерки остават launch-gate follow-up.
+
+## Журнал при грешка
+
+Всяка грешка в хода на асистента, и прекъснатият поток, минава през `logAssistantError` (`log-safety.ts`) и
+оставя един ред JSON. Повторен опит към D1 добавя по едно предупреждение с `attempt`. Когато клиентът се
+откаже, прекъсването на потока не се записва.
+
+```text
+{"evt":"assistant.error","step":"stream","requestId":"…","type":"AI_APICallError","code":"rate_limit_exceeded","status":429,"retryable":true}
+```
+
+Обектът на грешката носи целия разговор и отговора на доставчика, а съобщението му може да ги цитира.
+Затова от него не се преписва текст: `type` и `code` са константи от списъците в модула, а непознатото се
+записва като `unrecognised` или без `code`. За нов вид грешка добави константа, не текста ѝ. `requestId` е
+`CF-Ray` на заявката. Не ползвай `console.*` за грешки другаде в асистента: `streamText` и React Router
+сами записват суровия обект, ако `onError` липсва или маршрутът хвърли. Прекъснат поток заобикаля `onError`,
+затова тялото на отговора минава през `withSafeBody`: четящият получава грешка с постоянен текст.
 
 ## Сигурност — затворено по ред-тийма на #80
 

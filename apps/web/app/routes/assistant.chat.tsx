@@ -14,6 +14,7 @@ import {
 import { resolveRowsReadBudget, type ToolContext } from '../lib/assistant/tools';
 import { selectClientMessages } from '../lib/assistant/chat-input';
 import { firstPartyRejection } from '../lib/assistant/request-guard';
+import { logAssistantError, requestIdOf } from '../lib/assistant/log-safety';
 
 function latestUserText(messages: UIMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -39,7 +40,22 @@ function messageTextChars(m: UIMessage): number {
     .reduce((n, p) => n + p.text.length, 0);
 }
 
-export async function action({ request, context }: Route.ActionArgs) {
+export async function action(args: Route.ActionArgs) {
+  try {
+    return await startTurn(args);
+  } catch (error) {
+    // A thrown Response is an answer, not a failure.
+    if (error instanceof Response) throw error;
+    // React Router logs whatever else a route throws, whole. The caller gets the same 500 either way, so the
+    // framework is handed an error that says nothing about the request.
+    if (!args.request.signal.aborted) {
+      logAssistantError({ step: 'request', requestId: requestIdOf(args.request) }, error);
+    }
+    throw new Error('assistant turn failed');
+  }
+}
+
+async function startTurn({ request, context }: Route.ActionArgs): Promise<Response> {
   // First-party guard BEFORE buffering the body: a cross-site page must not be able to start a paid BgGPT
   // turn from a victim's browser (CSRF → denial-of-wallet). Requiring application/json forces a preflight
   // on any cross-origin fetch (never green-lit) and blocks <form> CSRF (review #80, lyubomir-bozhinov).
@@ -93,12 +109,17 @@ export async function action({ request, context }: Route.ActionArgs) {
   // report question, so the model's echo can never smuggle an unbound number into the question slot
   // (review #80).
   const question = latestUserText(messages);
+  const requestId = requestIdOf(request);
   const ctx: ToolContext = {
-    db: getDb(env),
+    // The default retry line quotes D1's message, which here quotes SQL built from the question.
+    db: getDb(env, (error, attempt) =>
+      logAssistantError({ step: 'run_sql', requestId, attempt }, error),
+    ),
     ai,
     vectorize,
     results: [],
     userQuestion: question,
+    requestId,
     // Per-turn Denial-of-Wallet guard (issue #122): bound the D1 rows-read cost of this turn's run_sql
     // calls. `LIMIT` caps only returned rows; D1 bills on rows scanned.
     rowsRead: 0,
@@ -111,7 +132,8 @@ export async function action({ request, context }: Route.ActionArgs) {
   if (ai && vectorize && question) {
     try {
       schemaContext = await retrieveSchemaContext(ai, vectorize, question);
-    } catch {
+    } catch (error) {
+      logAssistantError({ step: 'schema_context', requestId }, error);
       schemaContext = undefined;
     }
   }
@@ -127,7 +149,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   } catch (error) {
     // Setup-time failure (missing key, bad config, malformed history) — degrade to a readable 503
     // rather than an unhandled 500. Mid-stream BgGPT errors are handled by the stream's onError.
-    console.error('[assistant] turn failed to start', error);
+    logAssistantError({ step: 'start', requestId }, error);
     return Response.json(
       { error: 'Асистентът временно не е достъпен. Опитай отново след малко.' },
       { status: 503 },

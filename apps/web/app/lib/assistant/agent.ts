@@ -16,6 +16,7 @@ import {
 import { buildSystemPrompt } from './system-prompt';
 import { EMIT_REPORT_JSON_SCHEMA } from './emit-report-schema';
 import { ASSISTANT_TOOLS, finalizeReport, type ToolContext } from './tools';
+import { logAssistantError, withSafeBody } from './log-safety';
 
 export interface AgentEnv {
   BGGPT_API_KEY: string;
@@ -87,6 +88,22 @@ export interface RunAssistantOptions {
 }
 
 /**
+ * One log line per stream failure. A model failure reaches both `onError` hooks below with the same
+ * value; a rejected tool call reaches only the second one, first as the error and then as its bare
+ * message; a stream that breaks off reaches neither (see withSafeBody).
+ */
+function streamErrorLogger(requestId: string | undefined): (error: unknown) => void {
+  const logged = new Set<unknown>();
+  return (error) => {
+    for (const earlier of logged) {
+      if (error === earlier || (earlier instanceof Error && error === earlier.message)) return;
+    }
+    logged.add(error);
+    logAssistantError({ step: 'stream', requestId }, error);
+  };
+}
+
+/**
  * Run one assistant turn: BgGPT (via AI Gateway) + the bounded tool loop, returned as the streamed
  * UI-message Response the chat route hands back to the dock. (Returns a `Response` rather than the
  * SDK result so no internal SDK type leaks across the module boundary.)
@@ -94,6 +111,7 @@ export interface RunAssistantOptions {
 export async function runAssistant(opts: RunAssistantOptions): Promise<Response> {
   const maxSteps = resolveMaxSteps(opts.env.MAX_STEPS);
   const messages = await convertToModelMessages(opts.messages);
+  const logStreamError = streamErrorLogger(opts.ctx.requestId);
   const result = streamText({
     model: buildModel(opts.env),
     system: buildSystemPrompt({ schemaContext: opts.schemaContext, freshness: opts.freshness }),
@@ -106,15 +124,23 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
     abortSignal: opts.abortSignal,
     maxRetries: 1,
     maxOutputTokens: 4096,
+    // The SDK's own default is `console.error(error)`: the raw APICallError, with the whole prompt and
+    // the provider's response body in its properties.
+    onError: ({ error }) => logStreamError(error),
   });
-  return result.toUIMessageStreamResponse({
+  const response = result.toUIMessageStreamResponse({
     // Graceful degradation (§7): a BgGPT outage / rate-limit / timeout surfaces mid-stream as a
     // readable Bulgarian line instead of a broken connection. The SDK default redacts the error to
-    // "An error occurred." to avoid leaking server details — we log it server-side (Workers tail)
-    // and show our own message. A full rate-limit + circuit-breaker is the launch gate (README).
+    // "An error occurred." to avoid leaking server details — we log what kind of
+    // failure it was (log-safety.ts) and show our own message. A full rate-limit + circuit-breaker is the
+    // launch gate (README).
     onError: (error) => {
-      console.error('[assistant] stream error', error);
+      logStreamError(error);
       return 'Асистентът временно не е достъпен. Опитай отново след малко.';
     },
+  });
+  return withSafeBody(response, (error) => {
+    // A client that went away is not a failure.
+    if (!opts.abortSignal?.aborted) logStreamError(error);
   });
 }
