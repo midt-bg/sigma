@@ -60,7 +60,7 @@ function runSetup(t, { failOn = '', symlinked = false } = {}) {
     `const args = process.argv.slice(2);
 require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
 if (${JSON.stringify(failOn)} && args.includes(${JSON.stringify(failOn)})) process.exit(1);
-if (args.includes('--json')) console.log(JSON.stringify([{ results: [{ old_samples: 0, other_contracts: 0 }] }]));\n`,
+if (args.includes('--json')) console.log(JSON.stringify([{ results: [{ old_samples: 0, other_records: 0 }] }]));\n`,
   );
   const link = join(checkout, '../link');
   if (symlinked) symlinkSync(checkout, link);

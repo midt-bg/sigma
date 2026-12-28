@@ -84,6 +84,20 @@ it('changes neither the count nor the sum when it runs again', async () => {
   expect((await listContracts(d1FromSqlite(db), {})).total).toBe(3);
 });
 
+/** Every row of the tables that setup or an import fills, so an added or a deleted one shows. */
+const rows = () =>
+  [
+    'authorities',
+    'tenders',
+    'bidders',
+    'contracts',
+    'persons',
+    'declarations',
+    'interest_links',
+    'amendments',
+    'home_totals',
+  ].map((table) => db.prepare(`SELECT * FROM ${table}`).all());
+
 const contractIds = () =>
   db
     .prepare('SELECT id FROM contracts ORDER BY id')
@@ -106,15 +120,52 @@ it('warns on a database with the unprefixed samples of an older setup, and leave
   expect(warnings[0]).toMatch(/erases ALL local state/);
 });
 
-it('keeps the invented contracts out of a database with an imported corpus', () => {
+const AUTHORITY = `INSERT INTO authorities (id, name) VALUES ('auth:999000001', 'Община Тест');`;
+// Each shape an import can leave when it stops halfway, and the finished one. Foreign keys are off for the
+// single rows, as the import defers them.
+it.each([
+  ['an authority', AUTHORITY],
+  [
+    'the authority a sample shares its key with, under its published name',
+    `INSERT INTO authorities (id, name) VALUES ('auth:000696327', 'ОБЩИНА ТЕСТ');`,
+  ],
+  [
+    'a tender',
+    `INSERT INTO tenders (id, source_id, title, authority_id, procedure_type, status)
+      VALUES ('t:1', 'TEST-1', 'Тест', 'auth:999000155', 'открита процедура', 'closed');`,
+  ],
+  ['a bidder', `INSERT INTO bidders (id, name) VALUES ('eik:999000002', 'ТЕСТ ГРУП ЕООД');`],
+  ['a person', `INSERT INTO persons (id, name) VALUES ('person:ТЕСТ|ТЕСТ', 'Тест');`],
+  ['an annex', `INSERT INTO amendments (id, natural_key, source) VALUES ('am:1', 'am:1', 'test');`],
+  [
+    'a contract',
+    `INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, amount_eur)
+      VALUES ('c:1', 't-conflict-01', 'eik:999000120', 1000, 'EUR', 1000);`,
+  ],
+])('keeps the samples out of a database where an import left %s', (_, sql) => {
   migrate();
-  db.exec(`INSERT INTO authorities (id, name) VALUES ('auth:999000155', 'Община Тест');
-    INSERT INTO tenders (id, source_id, title, authority_id, procedure_type, status)
-      VALUES ('t:1', 'TEST-1', 'Тест', 'auth:999000155', 'открита процедура', 'closed');
-    INSERT INTO bidders (id, name) VALUES ('eik:999000120', 'ТЕСТ ГРУП ЕООД');
-    INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, amount_eur)
-      VALUES ('c:1', 't:1', 'eik:999000120', 1000, 'EUR', 1000);`);
+  db.exec(`PRAGMA foreign_keys = OFF; ${sql}`);
+  const before = rows();
   runSetup();
-  expect(contractIds()).toEqual(['c:1']);
-  expect(warnings).toEqual([expect.stringMatching(/the sample data was left out/)]);
+  expect(rows()).toEqual(before);
+  expect(warnings).toEqual([
+    expect.stringMatching(/Nothing was deleted.*sample data was left out/s),
+  ]);
+});
+
+it('finishes a setup of its own that stopped anywhere in the sample data or before the rollups', async () => {
+  const statements = readFileSync(
+    resolve(migrationsDir, '../../../scripts/seed.sql'),
+    'utf8',
+  ).split(/;\n(?=\n|INSERT)/);
+  expect(statements.length).toBeGreaterThan(10);
+  for (let done = 1; done <= statements.length; done++) {
+    db.close();
+    db = new DatabaseSync(':memory:');
+    migrate();
+    for (const statement of statements.slice(0, done)) db.exec(statement);
+    runSetup();
+    expect(warnings, `after ${done} statements`).toEqual([]);
+    expect(await totals()).toMatchObject(SAMPLES);
+  }
 });

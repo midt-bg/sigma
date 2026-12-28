@@ -34,7 +34,10 @@ const OLD_SAMPLES = `This local database holds sample records from an earlier se
    Nothing was deleted, and today's samples were left out: beside the old ones they would be counted twice.
    For a clean start: pnpm teardown, then pnpm run setup. Teardown erases ALL local state of the web and ETL
    workers (D1, KV, R2), a corpus loaded with \`pnpm run import\` included.`;
-const OTHER_CONTRACTS = `This local database already holds contracts that are not samples, so the sample data was left out.`;
+const OTHER_RECORDS = `This local database already holds records that are not samples, from an import that finished or stopped
+   halfway. Nothing was deleted, and the sample data was left out: it would be counted together with them.
+   To finish an import, run it again. For the samples instead: pnpm teardown, then pnpm run setup. Teardown
+   erases ALL local state of the web and ETL workers (D1, KV, R2).`;
 
 /**
  * The setup steps. `pnpm(args, cwd, { capture })` runs pnpm and, with `capture`, returns what it printed;
@@ -55,7 +58,7 @@ export function setup(pnpm, warn) {
   const answer = execute('setup-state.sql', ['--json'], { capture: true });
   const [state] = JSON.parse(answer.slice(answer.indexOf('['))).at(-1).results;
   if (state.old_samples) return warn(OLD_SAMPLES);
-  if (state.other_contracts) return warn(OTHER_CONTRACTS);
+  if (state.other_records) return warn(OTHER_RECORDS);
   execute('seed.sql');
   // The pages read rollups, not the base tables, and the import builds them with the same file.
   execute('precompute.sql');
