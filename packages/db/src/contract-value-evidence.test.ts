@@ -21,6 +21,7 @@ function freshDb(legacy = false) {
     if (legacy && migration.startsWith('0029')) continue;
     db.exec(read(`${migrationDir}/${migration}`));
   }
+  db.exec(read('scripts/seed-authority-registers.sql'));
   return db;
 }
 

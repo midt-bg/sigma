@@ -43,6 +43,9 @@ const WORK_SCHEMA = [
   migration('0018_person_entities.sql'),
   migration('0006_amendment_restated.sql'),
   migration('0007_amendment_value_suspect.sql'),
+  // The derives read the authority registers (ADR-0053) and refuse to run without them.
+  migration('0037_authority_registers.sql'),
+  migration('../../../scripts/seed-authority-registers.sql'),
 ];
 const script = (name: string) => resolve(root, 'scripts', name);
 const workStagingSchema = script('work-staging-schema.sql');
@@ -407,6 +410,8 @@ describe('technical source values across full build and daily refresh', () => {
       'SELECT id, document_number FROM ocds_legacy_contract_ids',
     );
     expect(reservations).toEqual([{ id: legacyId, document_number: 'TEST-SIGNING' }]);
+    readScript(dailyDb, migration('0037_authority_registers.sql'));
+    readScript(dailyDb, script('seed-authority-registers.sql'));
 
     const first = ocdsSigning(9000);
     const second = ocdsSigning(8000, { day: '2026-11-26', document: 'TEST-SECOND-SIGNING' });

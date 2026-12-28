@@ -31,6 +31,7 @@ function freshServedDb(): DatabaseSync {
   for (const file of readdirSync(migrationsDir).sort()) {
     if (file.endsWith('.sql')) db.exec(readFileSync(resolve(migrationsDir, file), 'utf8'));
   }
+  db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
   return db;
 }
 

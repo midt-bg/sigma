@@ -30,6 +30,24 @@
 --     11k+ УНП appear only in contracts (no tenders row) → a synthetic 'неизвестна' tender so
 --     every contract has a parent. bids stays empty (the data has a bid COUNT, not bids).
 
+-- @authority-registers start
+-- The registers behind the categories (ADR-0053) must be the ones this code expects, before anything served
+-- changes: the first statement that fails stops the run and names the reason. Same block in refresh-slice.sql.
+DROP TABLE IF EXISTS authority_registers_guard;
+CREATE TABLE authority_registers_guard (
+  absent INTEGER CONSTRAINT "authority registers are missing, apply migration 0037" CHECK (absent = 0),
+  unknown INTEGER CONSTRAINT "authority registers of an unknown version, load scripts/seed-authority-registers.sql" CHECK (unknown = 0),
+  incomplete INTEGER CONSTRAINT "authority registers are incomplete, load scripts/seed-authority-registers.sql" CHECK (incomplete = 0),
+  altered INTEGER CONSTRAINT "authority registers are altered, load scripts/seed-authority-registers.sql" CHECK (altered = 0)
+);
+INSERT INTO authority_registers_guard (absent)
+SELECT COUNT(*) <> 2 FROM sqlite_master
+WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik');
+INSERT INTO authority_registers_guard (unknown, incomplete, altered)
+SELECT unknown, incomplete, altered FROM raw_authority_register_check;
+DROP TABLE authority_registers_guard;
+-- @authority-registers end
+
 -- Full clear in child→parent order (D1 enforces FKs).
 -- @full-clear — everything emptied between this marker and the blank line below is rebuilt from
 -- staging alone, so a full derive driven by a partial window loses whatever the window misses.
@@ -380,29 +398,14 @@ WITH standalone_observations AS (
 INSERT INTO joint_tender_leads (unp, authority_id)
 SELECT unp, authority_id FROM ranked WHERE rn = 1;
 
--- 1b) Friendly authority type buckets — heuristic from name + ЗОП type (non-critical display field;
---     name patterns cover Title- and UPPER-case Cyrillic since SQLite LIKE is case-sensitive for it).
-UPDATE authorities SET type_group = CASE
-  WHEN name LIKE 'Община%' OR name LIKE 'ОБЩИНА%' OR name LIKE '%Столична община%' OR name LIKE '%СТОЛИЧНА ОБЩИНА%' THEN 'община'
-  WHEN name LIKE 'Министерство%' OR name LIKE 'МИНИСТЕРСТВО%' THEN 'министерство'
-  WHEN name LIKE '%болница%' OR name LIKE '%БОЛНИЦА%' OR name LIKE 'МБАЛ%' OR name LIKE '%МБАЛ%' OR name LIKE '%СБАЛ%' OR name LIKE '%ДКЦ%' OR name LIKE '%лечебно заведение%' THEN 'болница'
-  WHEN name LIKE '%университет%' OR name LIKE '%УНИВЕРСИТЕТ%' OR name LIKE '%училище%' OR name LIKE '%УЧИЛИЩЕ%' OR name LIKE '%гимназия%' OR name LIKE '%ГИМНАЗИЯ%' OR name LIKE '%детска градина%' OR name LIKE '%ДЕТСКА ГРАДИНА%' OR name LIKE '%академия%' THEN 'образование'
-  WHEN name LIKE '%агенция%' OR name LIKE '%Агенция%' OR name LIKE '%АГЕНЦИЯ%' THEN 'агенция'
-  WHEN EXISTS (
-    SELECT 1
-    FROM (
-      SELECT authority_eik, authority_type FROM raw_serving_contract_authorities
-      UNION ALL
-      SELECT authority_eik, authority_type FROM raw_tenders
-    ) raw_authority_types
-    WHERE raw_authority_types.authority_eik = authorities.bulstat
-      AND (
-        raw_authority_types.authority_type LIKE 'Публично предприятие%'
-        OR raw_authority_types.authority_type LIKE 'Комунални услуги%'
-      )
-  ) THEN 'държавна компания'
-  ELSE 'друго'
-END;
+-- 1b) Authority categories: the official registers, then the name, then the ЗОП type (ADR-0053). The rule is
+--     raw_authority_categories in work-staging-schema.sql, the same one refresh-slice.sql applies.
+UPDATE authorities SET source_public_enterprise = 1
+WHERE source_public_enterprise = 0
+  AND bulstat IN (SELECT authority_eik FROM raw_public_enterprise_notices);
+UPDATE authorities SET type_group = c.type_group
+FROM raw_authority_categories c
+WHERE c.authority_id = authorities.id AND authorities.type_group IS NOT c.type_group;
 
 -- 2a) Tenders — the header row of each procurement (lot_id IS NULL): one per УНП, carrying
 --     procedure type, CPV, the procurement-level estimated value, lot count and authority.

@@ -108,6 +108,9 @@ const TRANSIENT_STAGING_VIEWS = [
   'raw_open_synthetic_buyers',
   'raw_contract_buyer_candidates',
   'raw_ocds_tender_candidates', // from the previous staging shape
+  'raw_authority_categories',
+  'raw_public_enterprise_notices',
+  'raw_authority_register_check',
   'raw_serving_contract_authorities',
   'raw_serving_ocds_parties',
   'raw_ocds_party_retirements',

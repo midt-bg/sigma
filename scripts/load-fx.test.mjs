@@ -38,6 +38,7 @@ test('the CLI prices resolved pairs and retains earlier rates in metadata-only s
   for (const migration of readdirSync(resolve(root, pathToMigrations)).sort()) {
     if (migration.endsWith('.sql')) db.exec(read(`${pathToMigrations}/${migration}`));
   }
+  db.exec(read('scripts/seed-authority-registers.sql'));
   db.exec(stagingSql);
   const applyGroups = (groups) => db.exec(groups.flatMap((g) => g.statements).join(';\n'));
   const mock = join(dir, 'fetch.mjs');

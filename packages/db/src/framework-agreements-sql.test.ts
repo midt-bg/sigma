@@ -25,6 +25,9 @@ const migrations = [
   'packages/db/migrations/0015_person_observations.sql',
   'packages/db/migrations/0017_registry_identity_observations.sql',
   'packages/db/migrations/0018_person_entities.sql',
+  // The derives read the authority registers (ADR-0053) and refuse to run without them.
+  'packages/db/migrations/0037_authority_registers.sql',
+  'scripts/seed-authority-registers.sql',
   'packages/db/migrations/0006_amendment_restated.sql',
   'packages/db/migrations/0007_amendment_value_suspect.sql',
   'packages/db/migrations/0008_amendment_provenance.sql',

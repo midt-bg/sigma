@@ -44,6 +44,7 @@ function freshServedDb(): DatabaseSync {
   for (const file of readdirSync(migrationsDir).sort()) {
     if (file.endsWith('.sql')) db.exec(readFileSync(resolve(migrationsDir, file), 'utf8'));
   }
+  db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
   return db;
 }
 
@@ -1043,6 +1044,36 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
     ).rejects.toThrow(/SQLITE_NOMEM/);
     expect(served(db)).toMatchObject({ asOf: CONTRACT_DATE, generation: STAMP, contracts: 2 });
     expectDateMatchesServedContracts(db);
+  });
+
+  it('a run that outruns the load of the authority registers changes nothing served, and the next one finishes it', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    // A stored category of another version, to see that it stays as it is until the registers are there.
+    db.exec(`UPDATE authorities SET type_group = 'агенция'; UPDATE authority_totals SET type_group = 'агенция';
+      DELETE FROM authority_register_eik; DELETE FROM authority_registers;`);
+    const categories = () =>
+      db
+        .prepare(
+          `SELECT DISTINCT a.type_group stored, t.type_group total
+           FROM authorities a JOIN authority_totals t ON t.authority_id = a.id`,
+        )
+        .all()
+        .map((r) => ({ ...r }));
+
+    await expect(makeWorkflow(db).run(eventFor(NEXT_TODAY), runner())).rejects.toThrow(
+      /authority registers of an unknown version, load scripts\/seed-authority-registers\.sql/,
+    );
+    expect(served(db)).toMatchObject({ asOf: CONTRACT_DATE, generation: STAMP, contracts: 2 });
+    expect(categories()).toEqual([{ stored: 'агенция', total: 'агенция' }]);
+    expect(pending(db)).toBe(1);
+
+    db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+    const next = await makeWorkflow(db).run(eventFor(NEXT_TODAY), runner());
+    expect(next.integrity).toBe('ok');
+    expect(served(db)).toMatchObject({ asOf: NEXT_CONTRACT_DATE, contracts: 3 });
+    expect(categories()).toEqual([{ stored: 'друго', total: 'друго' }]);
   });
 
   it('a run that dies right before `contracts` keeps the previous date, never NULL, and moves the generation', async () => {
