@@ -1,7 +1,7 @@
 import type { KnownDefect } from './axe';
 
 // As packages/db/src/queries/identity.ts builds it. The person is invented, from scripts/seed.sql.
-const person = Buffer.from('ИВАН ПЕТРОВ ТЕСТОВ|ОБЩИНА ПРИМЕР').toString('base64url');
+export const PERSON_PATH = `/persons/${Buffer.from('ИВАН ПЕТРОВ ТЕСТОВ|ОБЩИНА ПРИМЕР').toString('base64url')}`;
 
 export interface SitePage {
   path: string;
@@ -29,20 +29,7 @@ export const PAGES: SitePage[] = [
   { path: '/conflicts?include=outside' },
   { path: '/conflicts/methodology' },
   { path: '/conflicts/company/999000113' },
-  {
-    path: `/persons/${person}`,
-    // WCAG 2.2, 2.5.8: a contract on the time line is a link 2 px high (`.time-procurement` in
-    // app/styles/consistency.css), and on a phone neighbouring contracts are closer than 24 px.
-    axe: {
-      375: [
-        {
-          rule: 'target-size',
-          element: 'a.time-procurement',
-          names: ['/contracts/e2e-06', '/contracts/e2e-12'],
-        },
-      ],
-    },
-  },
+  { path: PERSON_PATH },
   { path: '/plans' },
   { path: '/analytics' },
   { path: '/competition' },

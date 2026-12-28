@@ -148,12 +148,18 @@ export function officeSpans(docs: PersonDeclaration[]): OfficeSpan[] {
 }
 
 /**
+ * The days that keep two links in one row apart. Each reaches 16 px before its span and 8 px after it
+ * (`.time-procurement`, styles/consistency.css), and a year is at least 76 px wide (`.person-time`).
+ */
+const LANE_GAP_DAYS = Math.ceil((24 / 76) * 366);
+
+/**
  * Procurements stacked into as few rows as they fit, earliest first: a row takes the next span that starts
- * after its last one ends, with room for the signing mark between them.
+ * after its last one ends, with room for both links between them.
  */
 export function packLanes<T extends { announcedAt: string | null; signedAt: string }>(
   items: T[],
-  gapDays = 20,
+  gapDays = LANE_GAP_DAYS,
 ): T[][] {
   const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 864e5;
   const lanes: { end: number; items: T[] }[] = [];

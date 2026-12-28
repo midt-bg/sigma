@@ -333,13 +333,23 @@ describe('packLanes', () => {
     signedAt,
   });
   it('puts a procurement in the first row it fits after the previous one ends', () => {
-    const lanes = packLanes([
-      pr('b', '2020-03-01', '2020-05-01'),
-      pr('a', '2020-01-01', '2020-02-01'),
-      pr('c', '2020-02-10', '2020-04-01'),
-      pr('d', null, '2020-06-15'),
-    ]);
+    const lanes = packLanes(
+      [
+        pr('b', '2020-03-01', '2020-05-01'),
+        pr('a', '2020-01-01', '2020-02-01'),
+        pr('c', '2020-02-10', '2020-04-01'),
+        pr('d', null, '2020-06-15'),
+      ],
+      20,
+    );
     expect(lanes.map((l) => l.map((p) => p.id))).toEqual([['a', 'b', 'd'], ['c']]);
+  });
+  // A year is at least 76 px wide, so 24 px are 116 days: closer links would overlap in one row.
+  it('shares a row only between links that are 24 px apart', () => {
+    const rows = (next: string) =>
+      packLanes([pr('a', '2021-01-01', '2021-02-01'), pr('b', next, '2021-12-01')]).length;
+    expect(rows('2021-05-28')).toBe(2);
+    expect(rows('2021-05-29')).toBe(1);
   });
 });
 

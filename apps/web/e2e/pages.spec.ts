@@ -1,5 +1,5 @@
 import { expectAccessible } from './axe';
-import { PAGES } from './pages';
+import { PAGES, PERSON_PATH } from './pages';
 import { expect, open, test } from './visitor';
 
 // 1280 is the computer; the others are phones and both sides of the two breakpoints most styles change at.
@@ -35,6 +35,7 @@ test('the pages are drawn in the fonts of e2e/fonts.conf', async ({ page }) => {
 // axe lets a smaller target pass when nothing is near it, so with other records these could fail again.
 for (const [path, target] of [
   ['/conflicts?include=outside', '.conflicts-people-table :is(button.chip, .entity-list > li > a)'],
+  [PERSON_PATH, '.time-procurement'],
 ] as const)
   test(`${target} is at least 24 px and apart from the next one`, async ({ page }) => {
     await open(page, path);

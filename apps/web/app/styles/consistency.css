@@ -760,45 +760,58 @@ td .chip {
   background: repeating-linear-gradient(135deg, rgba(183, 25, 22, 0.28) 0 2px, transparent 2px 5px);
 }
 .person-time-row.time-lane {
-  min-height: 14px;
+  min-height: 24px;
 }
 .time-lane .person-time-label {
   padding-block: 0;
 }
 .time-lane .person-time-track {
-  min-height: 14px;
+  min-height: 24px;
 }
+/* The link is at least 24 px both ways (WCAG 2.5.8); the thin line and its signing mark are drawn inside it.
+   The padding reaches past the dates on both sides and the margin takes it back, so the line still runs from
+   the announcement to the signing. packLanes (lib/person-timeline.ts) keeps links in one row apart. */
 .time-procurement {
   position: absolute;
-  top: 6px;
-  height: 2px;
+  box-sizing: content-box;
+  top: 0;
+  height: 24px;
   min-width: 1px;
+  padding-inline: 16px 8px;
+  margin-inline-start: -16px;
+}
+.time-procurement::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 8px;
+  top: 11px;
+  height: 2px;
   background: #8a847b;
 }
 .time-procurement::after {
   content: '';
   position: absolute;
-  right: -3px;
-  top: -2px;
+  right: 5px;
+  top: 9px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   border: 1px solid #8a847b;
   background: var(--paper, #faf8f2);
 }
-.time-procurement.tied {
+.time-procurement.tied::before {
   background: #b71916;
 }
 .time-procurement.tied::after {
   border-color: #b71916;
   background: #b71916;
 }
-.time-procurement.announced {
+.time-procurement.announced::before {
   background: repeating-linear-gradient(to right, #b71916 0 3px, transparent 3px 5px);
 }
 .time-procurement:focus-visible {
   outline: 2px solid #b71916;
-  outline-offset: 3px;
 }
 .time-symbol.band {
   width: 18px;
@@ -853,33 +866,18 @@ td .chip {
 /* A procurement whose buyer is one of the person's own institutions: a heavier line, ending just before
    the building mark of the legend, which stands at the signing on whatever lies beneath — no box of its
    own, so it sits on the band as cleanly as on the paper. */
-.time-procurement.own {
-  top: 5px;
-  height: 4px;
-  background: none;
-}
 .time-procurement.own::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 7px;
-  top: 0;
-  bottom: 0;
-  background: #8a847b;
-}
-.time-procurement.own.tied::before {
-  background: #b71916;
-}
-.time-procurement.own.announced::before {
-  background: repeating-linear-gradient(to right, #b71916 0 3px, transparent 3px 5px);
+  right: 15px;
+  top: 10px;
+  height: 4px;
 }
 .time-procurement.own::after {
   display: none;
 }
 .time-procurement.own svg {
   position: absolute;
-  right: -8px;
-  top: -6px;
+  right: 0;
+  top: 4px;
   width: 16px;
   height: 16px;
   color: var(--ink, #171511);
@@ -900,7 +898,7 @@ td .chip {
    period is not established its contour is broken, as for a disputed declaration. */
 /* A short or undated span still shows enough line, before the signing, for its pattern to read. */
 .time-procurement.own[class*='period-']::before {
-  left: min(0px, calc(100% - 22px));
+  left: min(16px, calc(100% - 30px));
   box-sizing: border-box;
 }
 .time-procurement.own.period-overlap svg,
