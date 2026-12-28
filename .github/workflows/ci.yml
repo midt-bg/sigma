@@ -93,6 +93,12 @@ jobs:
       - name: Test
         if: ${{ !cancelled() }}
         run: pnpm test -- --coverage
+      # The production build of the Worker in local workerd, on a D1 with every migration and invented records
+      # (#94). Apart from the step above: it is not in the coverage figures, so it cannot raise or lower them.
+      - name: Integration tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: pnpm --filter @sigma/web exec vitest run --config vitest.integration.config.ts
       # Coverage ratchet (#93): per-workspace lines/branches may not drop below
       # coverage-baseline.json (0.5pp tolerance). The checker self-tests first,
       # so the gate is itself gated — same pattern as the docs check below.
