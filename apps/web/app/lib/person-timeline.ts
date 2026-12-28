@@ -147,33 +147,49 @@ export function officeSpans(docs: PersonDeclaration[]): OfficeSpan[] {
   });
 }
 
-/**
- * The days that keep two links in one row apart. Each reaches 16 px before its span and 8 px after it
- * (`.time-procurement`, styles/consistency.css), and a year is at least 76 px wide (`.person-time`).
- */
-const LANE_GAP_DAYS = Math.ceil((24 / 76) * 366);
+/** The narrowest a year is drawn, in px: the same number as in `.person-time` (styles/consistency.css). */
+const YEAR_PX = 76;
+/** The shortest span the axis draws, in percent of its width: a single day would not be seen. */
+const MIN_SPAN = 0.15;
+
+/** The years as one axis: where a day falls on it and what a span of days takes, both in percent. */
+export function timelineAxis(years: number[]) {
+  const first = Date.UTC(years[0] ?? 1970, 0, 1);
+  const length = Date.UTC((years.at(-1) ?? 1970) + 1, 0, 1) - first;
+  const x = (day: string) => Math.max(0, Math.min(100, ((Date.parse(day) - first) / length) * 100));
+  return {
+    x,
+    span: (from: string, to: string) => {
+      const width = Math.max(MIN_SPAN, x(to) - x(from));
+      return { left: Math.min(x(from), 100 - width), width };
+    },
+    minWidth: years.length * YEAR_PX,
+  };
+}
+export type TimelineAxis = ReturnType<typeof timelineAxis>;
 
 /**
- * Procurements stacked into as few rows as they fit, earliest first: a row takes the next span that starts
- * after its last one ends, with room for both links between them.
+ * Procurements stacked into as few rows as their links fit without overlapping, earliest first. A link is the
+ * box `.time-procurement` draws (styles/consistency.css): the span, or 16 px before its end where it is shorter,
+ * and 8 px after it. Measured on the narrowest axis; on a wider one the links only move apart.
  */
 export function packLanes<T extends { announcedAt: string | null; signedAt: string }>(
   items: T[],
-  gapDays = LANE_GAP_DAYS,
+  axis: TimelineAxis,
 ): T[][] {
-  const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 864e5;
   const lanes: { end: number; items: T[] }[] = [];
-  for (const item of [...items].sort(
-    (a, b) =>
-      (a.announcedAt ?? a.signedAt).localeCompare(b.announcedAt ?? b.signedAt) ||
-      a.signedAt.localeCompare(b.signedAt),
-  )) {
-    const start = day(item.announcedAt ?? item.signedAt);
-    const lane = lanes.find((l) => l.end + gapDays < start);
+  const boxes = items.map((item) => {
+    const { left, width } = axis.span(item.announcedAt ?? item.signedAt, item.signedAt);
+    const start = (left / 100) * axis.minWidth;
+    const end = ((left + width) / 100) * axis.minWidth;
+    return { item, start: Math.min(start, end - 16), end: end + 8 };
+  });
+  for (const { item, start, end } of boxes.sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const lane = lanes.find((l) => l.end <= start);
     if (lane) {
       lane.items.push(item);
-      lane.end = day(item.signedAt);
-    } else lanes.push({ end: day(item.signedAt), items: [item] });
+      lane.end = end;
+    } else lanes.push({ end, items: [item] });
   }
   return lanes.map((l) => l.items);
 }

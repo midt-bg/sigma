@@ -2,7 +2,7 @@
 -- every record there, and tied to its invented authorities and companies. Never loaded into the local dev
 -- database: `pnpm run setup` does not know this file.
 --
--- 17 contracts of 2024 beside the three of 2022 in scripts/seed.sql: 20 in all, so /contracts has a second
+-- 17 contracts, 16 of them of 2024, beside the three of 2022 in scripts/seed.sql: 20 in all, so /contracts has a second
 -- page (15 a page, app/lib/filters.ts) and the year filter has something to leave out.
 
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 17)
@@ -33,7 +33,7 @@ SELECT
   date('2024-01-08', '+' || (n * 14) || ' days')
 FROM seq;
 
--- Contract 17 has the newest date, so contract 1 is not on the first page of the list. Contract 5 has a value
+-- Contract 1 is older than 15 others, so it is not on the first page of the list. Contract 5 has a value
 -- the site shows as being checked instead of a sum.
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 17)
 INSERT INTO contracts
@@ -56,6 +56,20 @@ SELECT
   CASE n WHEN 5 THEN NULL ELSE round((100000 + n * 10000) / 1.95583, 2) END,
   CASE n WHEN 5 THEN NULL ELSE round((100000 + n * 10000) / 1.95583, 2) END
 FROM seq;
+
+-- The ends of the time line on the person page: a contract on the first day of its first year and one on the last
+-- day of its last year, 15 years in all. And two contracts 117 days apart, each announced and signed in one day:
+-- they share a row, and with this many years, each at its narrowest, there is hardly 24 px between them.
+WITH moved(contract, day) AS (VALUES
+  ('c:e2e-03', '2010-01-01'),
+  ('c:e2e-06', '2024-03-18'),
+  ('c:e2e-09', '2024-07-13'),
+  ('c:e2e-15', '2024-12-31'))
+UPDATE contracts SET signed_at = moved.day FROM moved WHERE contracts.id = moved.contract;
+UPDATE tenders SET published_at = contracts.signed_at
+FROM contracts
+WHERE contracts.tender_id = tenders.id
+  AND contracts.id IN ('c:e2e-03', 'c:e2e-06', 'c:e2e-09', 'c:e2e-15');
 
 -- One annex, so the detail page shows its table of amendments.
 INSERT INTO amendments

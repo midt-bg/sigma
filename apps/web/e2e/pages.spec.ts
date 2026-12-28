@@ -64,6 +64,49 @@ for (const [path, target] of [
       });
   });
 
+// Another element over a link takes its clicks, and its own box does not show that.
+test('every contract on the time line takes a click on all of its area', async ({ page }) => {
+  await open(page, PERSON_PATH);
+  for (const width of [320, 375, 760, 1280])
+    await test.step(`${width} px`, async () => {
+      await page.setViewportSize({ width, height: 800 });
+      const marks = await page.locator('.time-procurement').evaluateAll((all) =>
+        all.map((element) => {
+          element.scrollIntoView({ block: 'center', inline: 'center' });
+          const box = element.getBoundingClientRect();
+          const track = element.closest('.person-time-track')!.getBoundingClientRect();
+          const hit = (x: number, y: number) => element.contains(document.elementFromPoint(x, y));
+          const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          // elementFromPoint looks at whole pixels, and a box between two of them can touch one more.
+          const clickable = (from: number, to: number, at: (n: number) => boolean) => {
+            let pixels = 0;
+            for (let n = Math.floor(from); n < to; n++) if (at(n)) pixels++;
+            return { pixels, whole: Math.floor(to - from + 0.02) };
+          };
+          return {
+            atStart: box.x < track.x,
+            atEnd: box.right > track.right,
+            centre: hit(middle.x, middle.y),
+            across: clickable(box.x, box.right, (x) => hit(x, middle.y)),
+            down: clickable(box.y, box.bottom, (y) => hit(middle.x, y)),
+          };
+        }),
+      );
+      // The records have one on the first day of the axis and one on the last.
+      expect(marks.filter((mark) => mark.atStart)).toHaveLength(1);
+      expect(marks.filter((mark) => mark.atEnd)).toHaveLength(1);
+      for (const [i, { centre, across, down }] of marks.entries()) {
+        expect(centre, `centre of number ${i + 1}`).toBe(true);
+        for (const { pixels, whole } of [across, down]) {
+          expect(pixels, `clickable px of number ${i + 1}`).toBeGreaterThanOrEqual(24);
+          expect(pixels, `clickable px of number ${i + 1}, whole box`).toBeGreaterThanOrEqual(
+            whole,
+          );
+        }
+      }
+    });
+});
+
 for (const { path, axe = {}, wide = {} } of PAGES) {
   test(`${path} has no serious accessibility defects`, async ({ page }) => {
     await open(page, path);

@@ -4,7 +4,7 @@ import { expectAccessible } from './axe';
 import { expect, open, test } from './visitor';
 
 // The paths of a citizen through the records of scripts/seed.sql (three contracts of 2022) and e2e/seed.sql
-// (seventeen of 2024), all invented.
+// (sixteen of 2024), all invented.
 const MICROSCOPES = 'Доставка на микроскопи за училищна лаборатория';
 // Newest first, as the list orders them.
 const CONTRACTS_2022 = [
