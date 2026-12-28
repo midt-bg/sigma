@@ -172,15 +172,18 @@ export function enforceLimit(sql: string, max = MAX_ROWS): string {
 type Row = (string | number | null)[];
 
 const encoder = new TextEncoder();
+const CELL_CUT_NOTE_BYTES = encoder.encode(CELL_CUT_NOTE).length;
 const jsonBytes = (row: Row): number => encoder.encode(JSON.stringify(row)).length + 1;
 
-/** The row with every longer text cut at `limit` bytes and marked as cut. Numbers are never touched. */
+/** The row with every text over `limit` bytes cut to fit it, note included. Numbers are never touched. */
 function cutCells(row: Row, limit: number): Row {
   const buffer = new Uint8Array(limit);
+  const room = buffer.subarray(0, Math.max(0, limit - CELL_CUT_NOTE_BYTES));
   return row.map((cell) => {
     if (typeof cell !== 'string') return cell;
-    const { read } = encoder.encodeInto(cell, buffer); // stops at a whole character
-    return read < cell.length ? cell.slice(0, read) + CELL_CUT_NOTE : cell;
+    if (encoder.encodeInto(cell, buffer).read === cell.length) return cell;
+    const { read } = encoder.encodeInto(cell, room); // stops at a whole character
+    return cell.slice(0, read) + CELL_CUT_NOTE;
   });
 }
 

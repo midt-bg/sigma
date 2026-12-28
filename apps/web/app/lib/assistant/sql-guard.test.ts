@@ -3,7 +3,6 @@ import {
   assertReadOnlySelect,
   capRows,
   CELL_BYTE_CAP,
-  CELL_CUT_NOTE,
   enforceLimit,
   MAX_ROWS,
   RESULT_BYTE_CAP,
@@ -173,7 +172,11 @@ describe('capRows', () => {
     ]);
     expect(truncated).toBe(true);
     expect(rows.map((row) => row[0])).toEqual([1, 2]); // the rows after it are still there
-    expect(rows[0]![1]).toBe('ю'.repeat(CELL_BYTE_CAP / 2) + CELL_CUT_NOTE);
+    expect(rows[0]![1]).toMatch(/^ю+ … \[текстът е отрязан\]$/);
+    // The note fits in the limit of the cell, and less than one more character would.
+    const cellBytes = new TextEncoder().encode(String(rows[0]![1])).length;
+    expect(cellBytes).toBeLessThanOrEqual(CELL_BYTE_CAP);
+    expect(cellBytes).toBeGreaterThan(CELL_BYTE_CAP - 2);
     expect(rows[1]).toEqual([2, 'кратко', 8]);
     expect(bytes(rows)).toBeLessThanOrEqual(RESULT_BYTE_CAP);
   });
