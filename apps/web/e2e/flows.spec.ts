@@ -96,6 +96,29 @@ test.describe('the address of a filtered list', () => {
   });
 });
 
+test.describe('the address of a filtered list with the known cause taken away', () => {
+  // `route.fetch` checks the certificate of the local server itself.
+  test.use({ ignoreHTTPSErrors: true });
+
+  // The answer of the server, changed only in the order of the hidden fields before React sees it. Any error left
+  // has another cause, which the known error above would hide: the browser reports only the first difference.
+  test('opens without an error', async ({ page }) => {
+    await page.route(`**/contracts?${FILTERED}`, async (route) => {
+      const response = await route.fetch();
+      const html = await response.text();
+      const form = html.slice(html.indexOf('class="table-search"')).split('</form>')[0];
+      const fields = form.match(/<input[^>]*type="hidden"[^>]*>/g) ?? [];
+      const body = html.replace(
+        form,
+        form.replace(fields.join(''), [...fields].reverse().join('')),
+      );
+      await route.fulfill({ response, body });
+    });
+    const html = await openFiltered(page, `/contracts?${FILTERED}`);
+    expect(await hiddenFields(page, html), 'fields as sent to React').toBe(FILTERED);
+  });
+});
+
 // The same list without the cause, so without any error: a difference between the server and the browser that has
 // another cause fails here.
 test('the address of a filtered list in alphabetical order opens it without an error', async ({
