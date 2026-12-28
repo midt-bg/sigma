@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { errorCopy } from './error-copy';
 
 // React Router hands the boundary a Response a loader threw as an ErrorResponse: this shape.
-const thrown = (status: number) => ({ status, statusText: '', internal: false, data: null });
+const thrown = (status: number, data: unknown = null) => ({
+  status,
+  statusText: '',
+  internal: false,
+  data,
+});
 
 describe('errorCopy', () => {
   it('names a missing record as such', () => {
@@ -17,6 +22,31 @@ describe('errorCopy', () => {
     const copy = errorCopy(thrown(503));
     expect(copy.title).toBe('Сайтът е зает в момента');
     expect(copy.lede).toContain('Опитай пак след малко');
+  });
+
+  it('says there were too many requests and when to try again on a 429', () => {
+    const message = 'Твърде много търсения за кратко време. Опитай пак след минута.';
+    expect(errorCopy(thrown(429, message))).toEqual({
+      kicker: 'Грешка',
+      title: 'Твърде много заявки',
+      lede: message,
+      documentTitle: 'Твърде много заявки — СИГМА',
+    });
+  });
+
+  it.each([
+    null,
+    '',
+    { message: 'Твърде много' },
+    'error code: 1015',
+    'Твърде много <b>заявки</b>',
+    `Твърде много ${'а'.repeat(500)}`,
+  ])('names no time when the 429 did not come from the worker: %j', (data) => {
+    const copy = errorCopy(thrown(429, data));
+    expect(copy.title).toBe('Твърде много заявки');
+    expect(copy.lede).toBe(
+      'Твърде много отворени страници за кратко време. Опитай пак след малко.',
+    );
   });
 
   it('keeps the general message for any other failure', () => {
