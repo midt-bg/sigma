@@ -50,7 +50,7 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 const joint = async (bidder: string) =>
-  (await getParticipantContracts(d1FromSqlite(db), bidder)).map((c) => [c.id, c.valueEur]);
+  (await getParticipantContracts(d1FromSqlite(db), bidder)).items.map((c) => [c.id, c.valueEur]);
 
 describe('joint contracts of a company', () => {
   it('lists them apart from its own, whose count and sum they do not enter', async () => {
@@ -62,16 +62,79 @@ describe('joint contracts of a company', () => {
     // Without contracts of its own the company has the same list, and still no sum.
     expect(await joint(BETA)).toHaveLength(2);
     expect(await getCompany(d1FromSqlite(db), BETA)).toMatchObject({ contracts: 0, wonEur: 0 });
-    expect(await joint(DELTA)).toEqual([]);
+    expect(await getParticipantContracts(d1FromSqlite(db), DELTA)).toMatchObject({
+      items: [],
+      joint: 0,
+      agreements: 0,
+      page: 1,
+      pageCount: 1,
+    });
   });
 
-  it('leaves out a group the daily refresh has since recognised as parties to an agreement', async () => {
-    // As refresh-slice.sql does it: the kind changes, and consortium_members waits for the next precompute.
-    db.exec(`UPDATE bidders SET kind = 'framework_parties' WHERE id = '${GROUP}'`);
+  it('keeps the agreement of a group in the list, marked, and out of the number of joint contracts', async () => {
+    // The group also signs a framework agreement, so its kind stays 'consortium'.
+    db.exec(`INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, value_flag, amount_eur, signing_value_eur, framework)
+      VALUES ('group-agreement', 't:1', '${GROUP}', 0, 'EUR', '2025-06-10', 'ok', NULL, 500000, 2),
+             ('group-order', 't:1', '${GROUP}', 300, 'EUR', '2025-07-10', 'ok', 300, 300, 1)`);
+    const list = await getParticipantContracts(d1FromSqlite(db), ALPHA);
+    expect(list).toMatchObject({ joint: 3, agreements: 1 });
     expect(
-      db.prepare('SELECT COUNT(*) AS n FROM consortium_members WHERE bidder_id = ?').get(ALPHA),
-    ).toEqual({ n: 1 });
-    expect(await joint(ALPHA)).toEqual([]);
+      list.items.map((c) => [c.id, c.frameworkAgreement, c.valueEur, c.frameworkCeilingEur]),
+    ).toEqual([
+      ['group-order', false, 300, null], // an order under an agreement is performed like any contract
+      ['group-agreement', true, null, 500000],
+      ['joint-2', false, null, null],
+      ['joint-1', false, 70000, null],
+    ]);
+  });
+
+  it('keeps the rows of a group the daily refresh has since recognised as parties to an agreement', async () => {
+    // As refresh-slice.sql does it: the contracts are agreements now, the kind changes, and consortium_members
+    // waits for the next precompute.
+    db.exec(`UPDATE contracts SET framework = 2, amount_eur = NULL, signing_value_eur = 70000 WHERE bidder_id = '${GROUP}';
+      UPDATE bidders SET kind = 'framework_parties' WHERE id = '${GROUP}'`);
+    const list = await getParticipantContracts(d1FromSqlite(db), BETA);
+    expect(list).toMatchObject({ joint: 0, agreements: 2 });
+    expect(list.items.map((c) => [c.id, c.authorityId, c.frameworkCeilingEur])).toEqual([
+      ['joint-2', 'auth:1', 70000],
+      ['joint-1', 'auth:1', 70000],
+    ]);
+  });
+
+  it('says which values are not the ones submitted', async () => {
+    const marks = async (flag: string) => {
+      db.exec(`UPDATE contracts SET value_flag = '${flag}' WHERE id = 'joint-1'`);
+      const { items } = await getParticipantContracts(d1FromSqlite(db), ALPHA);
+      const { valueReplaced, valueUnverified } = items.find((c) => c.id === 'joint-1')!;
+      return { valueReplaced, valueUnverified };
+    };
+    expect(await marks('ok')).toEqual({ valueReplaced: false, valueUnverified: false });
+    expect(await marks('value_suspect')).toEqual({ valueReplaced: true, valueUnverified: false });
+    expect(await marks('value_low')).toEqual({ valueReplaced: false, valueUnverified: true });
+  });
+
+  it('gives a long list in pages that together hold every contract once', async () => {
+    // With the two already there: 250 contracts, several of them on the same day.
+    db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 248)
+      INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, value_flag, amount_eur)
+      SELECT 'many-' || n, 't:1', '${GROUP}', n, 'EUR', date('2024-01-01', '+' || (n / 7) || ' days'), 'ok', n FROM seq`);
+    const at = (page?: number) => getParticipantContracts(d1FromSqlite(db), ALPHA, page);
+    const pages = [await at(), await at(2), await at(3)];
+    expect(pages.map((p) => [p.page, p.items.length])).toEqual([
+      [1, 100],
+      [2, 100],
+      [3, 50],
+    ]);
+    for (const p of pages) expect(p).toMatchObject({ joint: 250, pageCount: 3, pageSize: 100 });
+    const items = pages.flatMap((p) => p.items);
+    expect(new Set(items.map((c) => c.id)).size).toBe(250);
+    const dates = items.map((c) => c.signedAt!);
+    expect(dates).toEqual([...dates].sort().reverse());
+    // A page after the last is the last one, as in the other lists.
+    expect(await at(99)).toEqual(pages[2]);
+    // A list that ends exactly with a page has no empty page after it.
+    db.exec("DELETE FROM contracts WHERE id LIKE 'many-%' AND CAST(substr(id, 6) AS INTEGER) > 98");
+    expect(await at(2)).toMatchObject({ page: 1, pageCount: 1, joint: 100 });
   });
 
   it('starts from the index on the company, so a company in no group costs no rows', async () => {

@@ -14,6 +14,8 @@ const q = vi.hoisted(() => ({
   getSpendingTrend: vi.fn(),
   getPartialStartYear: vi.fn(async () => null),
   getDb: vi.fn((env: { DB: unknown }) => env.DB),
+  isD1Overloaded: (error: unknown) => /overloaded/.test(String(error)),
+  d1OverloadedResponse: () => new Response(null, { status: 503 }),
 }));
 vi.mock('@sigma/db', () => q);
 
@@ -24,7 +26,16 @@ const DB = {
     first: vi.fn(async () => ({ as_of: '2026-09-01', refreshed_at: '2026-09-02' })),
   })),
 };
-const context = { cloudflare: { env: { DB } } };
+const markDegraded = vi.fn();
+const context = { cloudflare: { env: { DB } }, markDegraded };
+const jointList = (items: unknown[] = []) => ({
+  items,
+  joint: items.length,
+  agreements: 0,
+  page: 1,
+  pageCount: 1,
+  pageSize: 100,
+});
 const ties = { center: null, nodes: [], edges: [], omitted: 0 };
 const people = { roles: [], asOf: null };
 const trend = {
@@ -69,8 +80,12 @@ const company = {
   membershipNote: null,
 };
 
-const call = (eik: string | undefined) =>
-  (loader as (args: unknown) => Promise<unknown>)({ params: { eik }, context });
+const call = (eik: string | undefined, search = '') =>
+  (loader as (args: unknown) => Promise<unknown>)({
+    params: { eik },
+    request: new Request(`https://example.invalid/companies/${eik}${search}`),
+    context,
+  });
 
 async function expectStatus(promise: Promise<unknown>, status: number) {
   try {
@@ -86,7 +101,7 @@ async function expectStatus(promise: Promise<unknown>, status: number) {
 beforeEach(() => {
   q.getCompany.mockResolvedValue(company);
   q.getCompanyDeclarants.mockResolvedValue([]);
-  q.getParticipantContracts.mockResolvedValue([]);
+  q.getParticipantContracts.mockResolvedValue(jointList());
   q.getCompanyPeople.mockResolvedValue(people);
   q.getCompanyTies.mockResolvedValue(ties);
   q.getRegistryCompany.mockResolvedValue(null);
@@ -94,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -142,29 +158,31 @@ describe('company loader', () => {
       center: { conflictsHref: '/conflicts/company/123456789' },
     });
     q.getCompanyDeclarants.mockResolvedValue([{ official: 'ИВАН ПЕТРОВ ТЕСТОВ' }]);
-    q.getParticipantContracts.mockResolvedValue([{ id: 'contract-test-1' }]);
+    q.getParticipantContracts.mockResolvedValue(jointList([{ id: 'contract-test-1' }]));
 
     const response = (await call('123456789')) as {
-      data: { declarants: unknown[]; jointContracts: unknown[] };
+      data: { declarants: unknown[]; jointContracts: { items: unknown[] } };
       init: { headers: Record<string, string> };
     };
     expect(q.getCompanyDeclarants).toHaveBeenCalledWith(DB, '123456789');
-    expect(q.getParticipantContracts).toHaveBeenCalledWith(DB, 'eik:123456789');
+    expect(q.getParticipantContracts).toHaveBeenCalledWith(DB, 'eik:123456789', 1);
     expect(response.data.declarants).toHaveLength(1);
-    expect(response.data.jointContracts).toHaveLength(1);
+    expect(response.data.jointContracts.items).toHaveLength(1);
+    expect(markDegraded).not.toHaveBeenCalled();
     expect(response.init.headers).toEqual({ 'X-Robots-Tag': 'noindex' });
   });
 
   it('loads joint contracts beside the ones the company won alone, whose totals stay as they are', async () => {
     q.getCompany.mockResolvedValue({ ...company, contracts: 2, wonEur: 3000 });
-    q.getParticipantContracts.mockResolvedValue([{ id: 'contract-test-1', valueEur: 70_000 }]);
+    const joint = jointList([{ id: 'contract-test-1', valueEur: 70_000 }]);
+    q.getParticipantContracts.mockResolvedValue(joint);
 
     const response = (await call('123456789')) as {
-      data: { company: unknown; declarants: unknown[]; jointContracts: unknown[] };
+      data: { company: unknown; declarants: unknown[]; jointContracts: unknown };
       init: { headers: Record<string, string> };
     };
-    expect(q.getParticipantContracts).toHaveBeenCalledExactlyOnceWith(DB, 'eik:123456789');
-    expect(response.data.jointContracts).toEqual([{ id: 'contract-test-1', valueEur: 70_000 }]);
+    expect(q.getParticipantContracts).toHaveBeenCalledExactlyOnceWith(DB, 'eik:123456789', 1);
+    expect(response.data.jointContracts).toEqual(joint);
     expect(response.data.company).toMatchObject({ contracts: 2, wonEur: 3000 });
     expect(response.data.declarants).toEqual([]);
     expect(response.init.headers).toEqual({});
@@ -175,11 +193,57 @@ describe('company loader', () => {
     'does not look for joint contracts of a %s, which no group can name',
     async (kind) => {
       q.getCompany.mockResolvedValue({ ...company, kind, contracts: 2, eik: null, hasEik: false });
-      const response = (await call('123456789')) as { data: { jointContracts: unknown[] } };
-      expect(response.data.jointContracts).toEqual([]);
+      const response = (await call('123456789')) as {
+        data: { jointContracts: unknown };
+      };
+      expect(response.data.jointContracts).toMatchObject({ items: [], joint: 0, agreements: 0 });
       expect(q.getParticipantContracts).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ['', 1],
+    ['?page=3', 3],
+    ['?page=0', 1],
+    ['?page=-2', 1],
+    ['?page=1.5', 1],
+    ['?page=abc', 1],
+  ])('reads the page of the joint contracts from the address (%s)', async (search, page) => {
+    await call('123456789', search);
+    expect(q.getParticipantContracts).toHaveBeenCalledExactlyOnceWith(DB, 'eik:123456789', page);
+  });
+
+  it.each([
+    ['a lasting fault', () => new Error('D1_ERROR: synthetic lasting fault'), 3],
+    ['a refusal', () => new Error('D1_ERROR: D1 DB is overloaded.'), 1],
+  ])(
+    'shows the profile without the joint contracts on %s of their read alone',
+    async (_, error, attempts) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      q.getCompany.mockResolvedValue({ ...company, contracts: 2, wonEur: 3000 });
+      q.getParticipantContracts.mockImplementation(async () => {
+        throw error();
+      });
+      const response = (await call('123456789')) as {
+        data: { company: unknown; jointContracts: unknown };
+      };
+      expect(response.data.company).toMatchObject({ contracts: 2, wonEur: 3000 });
+      // Null, not an empty list: the page must not read as „no joint contracts“.
+      expect(response.data.jointContracts).toBeNull();
+      expect(markDegraded).toHaveBeenCalledExactlyOnceWith('joint-contracts');
+      expect(q.getParticipantContracts).toHaveBeenCalledTimes(attempts);
+      expect(q.getCompany).toHaveBeenCalledTimes(1);
+      expect(logged).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('still fails when the company itself cannot be read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    q.getCompany.mockRejectedValue(new Error('D1_ERROR: synthetic lasting fault'));
+    await expect(call('123456789')).rejects.toThrow('synthetic lasting fault');
+    expect(markDegraded).not.toHaveBeenCalled();
+  });
 });
 
 it('preserves loader headers and applies the public one-hour cache policy', () => {

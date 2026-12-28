@@ -24,6 +24,9 @@ export const UNVERIFIED_HINT = 'стойността в източника из�
 export const FRAMEWORK_HINT =
   'рамково споразумение: таван, а не изразходвана сума; не влиза в сумите';
 
+/** The sums and the lists hold the procedure's estimate instead of the value submitted (`value_suspect`). */
+export const REPLACED_BADGE = 'заменена с прогнозната';
+
 export interface UnverifiedValueNote {
   /** Heading for the explanation block. Varies with the verdict: most cases are a source defect, but
    *  the catch-all ones are honestly ours („does not pass our checks"), so the title must not claim
@@ -121,7 +124,7 @@ export function unverifiedValueNote(v: ContractValueTimeline): UnverifiedValueNo
   if (v.flag === 'value_suspect') {
     return {
       title: 'Стойността е заменена с прогнозната',
-      badge: 'заменена с прогнозната',
+      badge: REPLACED_BADGE,
       scope: 'both',
       headline: `Подадената стойност е неправдоподобно висока спрямо прогнозата на процедурата — над 2 млрд. €, над 200 пъти прогнозата или почти точно 100 пъти (пропусната десетична запетая). ${
         v.procedureEstimatedEur != null

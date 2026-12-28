@@ -258,19 +258,56 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
   };
 }
 
+/** Contracts on one page of a company's joint contracts: enough that only an exceptional company has a second. */
+const PARTICIPANT_PAGE_SIZE = 100;
+
+export interface ParticipantContract {
+  id: string;
+  subject: string;
+  signedAt: string | null;
+  valueEur: number | null;
+  /** The sums hold the procedure's estimate instead of the value submitted. */
+  valueReplaced: boolean;
+  /** As ContractListItem.valueUnverified. */
+  valueUnverified: boolean;
+  frameworkAgreement: boolean;
+  frameworkCeilingEur: number | null;
+  authority: string;
+  authorityId: string;
+  groupName: string;
+}
+
+export interface ParticipantContracts {
+  items: ParticipantContract[];
+  /** Contracts performed jointly, on all pages. */
+  joint: number;
+  /** Records of framework agreements in the same list: their parties do not perform a contract together. */
+  agreements: number;
+  page: number;
+  pageCount: number;
+  pageSize: number;
+}
+
 /**
- * Source contracts of groups naming this participant; the amount belongs to the whole group. The parties to a
- * framework agreement are not a group. The daily refresh can turn a group into such parties, while its members
- * stay in consortium_members until the next full precompute, so the kind is read here.
+ * Source contracts of groups naming this participant, newest first; the amount belongs to the whole group.
+ * Whether a row is a joint contract or the record of a framework agreement is read from the contract, not from
+ * the kind of the group: one group can have both, and the daily refresh changes the kind while the members stay
+ * in consortium_members until the next full precompute. A page after the last one is the last one. The page is
+ * cut here and not in SQL: counting the whole list there reads more rows, for a company in no group as well.
  */
-export async function getParticipantContracts(db: D1Database, bidderId: string) {
-  const result = await db
+export async function getParticipantContracts(
+  db: D1Database,
+  bidderId: string,
+  page = 1,
+): Promise<ParticipantContracts> {
+  const { results } = await db
     .prepare(
       `SELECT DISTINCT c.id,COALESCE(c.contract_subject,t.title) subject,c.signed_at signedAt,
-    c.amount_eur valueEur,a.name authority,a.id authorityId,b.name groupName
+    c.amount_eur valueEur,c.value_flag flag,c.framework,c.signing_value_eur ceilingEur,
+    a.name authority,a.id authorityId,b.name groupName
     FROM consortium_members m JOIN contracts c ON c.bidder_id=m.consortium_id
     JOIN bidders b ON b.id=c.bidder_id JOIN tenders t ON t.id=c.tender_id JOIN authorities a ON a.id=t.authority_id
-    WHERE m.bidder_id=? AND b.kind='consortium' ORDER BY c.signed_at DESC,c.id`,
+    WHERE m.bidder_id=? ORDER BY c.signed_at DESC,c.id`,
     )
     .bind(bidderId)
     .all<{
@@ -278,11 +315,35 @@ export async function getParticipantContracts(db: D1Database, bidderId: string) 
       subject: string;
       signedAt: string | null;
       valueEur: number | null;
+      flag: string | null;
+      framework: number | null;
+      ceilingEur: number | null;
       authority: string;
       authorityId: string;
       groupName: string;
     }>();
-  return result.results;
+  const agreements = results.filter((r) => r.framework === FRAMEWORK_AGREEMENT).length;
+  const pageCount = Math.max(1, Math.ceil(results.length / PARTICIPANT_PAGE_SIZE));
+  const shown = Math.min(page, pageCount);
+  return {
+    items: results
+      .slice((shown - 1) * PARTICIPANT_PAGE_SIZE, shown * PARTICIPANT_PAGE_SIZE)
+      .map(({ flag, framework, ceilingEur, ...contract }) => {
+        const frameworkAgreement = framework === FRAMEWORK_AGREEMENT;
+        return {
+          ...contract,
+          valueReplaced: flag === 'value_suspect' && !frameworkAgreement,
+          valueUnverified: flag === 'value_low' && !frameworkAgreement,
+          frameworkAgreement,
+          frameworkCeilingEur: frameworkAgreement ? ceilingEur : null,
+        };
+      }),
+    joint: results.length - agreements,
+    agreements,
+    page: shown,
+    pageCount,
+    pageSize: PARTICIPANT_PAGE_SIZE,
+  };
 }
 
 // ── Authority ─────────────────────────────────────────────────────────────────────────────────

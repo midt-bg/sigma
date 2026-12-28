@@ -72,7 +72,13 @@ export function useSite() {
     return { status: response.status, headers: response.headers, body: await response.text() };
   }
 
-  return { get };
+  /** Changes the records of this file's own database. */
+  async function run(sql: string): Promise<void> {
+    const env = await server.getWorker().getEnv();
+    await env.DB.batch(splitSql(sql).map((statement) => env.DB.prepare(statement)));
+  }
+
+  return { get, run };
 }
 
 /** How many requests a minute wrangler.jsonc allows one address on this limiter. */
