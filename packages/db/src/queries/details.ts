@@ -71,8 +71,10 @@ function toProcedureMix(rows: ProcRow[], { counted = false } = {}): ProcedureSli
     cur.valueEur += r.eur ?? 0;
     byGroup.set(g, cur);
   }
-  // Of the groups that have a value: one below zero would push the shares of the rest over the whole.
-  const total = [...byGroup.values()].reduce((s, g) => s + Math.max(0, g.valueEur), 0);
+  // Of the groups that have a value: one below zero would push the shares of the rest over the whole. A sum that is
+  // not above zero in all has no shares.
+  const total =
+    liveSum(rows) > 0 ? [...byGroup.values()].reduce((s, g) => s + Math.max(0, g.valueEur), 0) : 0;
   const out: ProcedureSlice[] = [];
   for (const g of PROCEDURE_GROUPS) {
     const agg = byGroup.get(g.key);
