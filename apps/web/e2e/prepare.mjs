@@ -3,7 +3,7 @@
 // scripts/seed.sql, the extra ones of e2e/seed.sql, and the rollups the pages read. It has a directory of
 // its own, so the developer's local database is neither read nor changed.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
@@ -14,6 +14,12 @@ const wranglerBin = resolve(
   createRequire(import.meta.url).resolve('wrangler/package.json'),
   '../bin/wrangler.js',
 );
+
+// With e2e/fonts.conf Chromium on Linux sees no other font, and without any it closes before the first check.
+if (process.platform === 'linux')
+  for (const font of ['LiberationSans', 'LiberationSerif', 'LiberationMono'])
+    if (globSync(`/usr/share/fonts/**/${font}-Regular.*`).length === 0)
+      throw new Error(`${font} is missing from /usr/share/fonts: install the Liberation fonts`);
 
 /** @param {string[]} args */
 function d1(...args) {
