@@ -222,6 +222,13 @@ it('applies one rule and one guard on both paths', () => {
   expect(write).toContain('raw_authority_categories');
   expect(blocks(full, 'authority-categories')).toEqual([write]);
   expect(blocks(slice, 'authority-categories')).toEqual([write]);
+  // The refresh writes the versions down in the batch of the categories, a full build as its last write.
+  const [basis] = blocks(full, 'authority-category-basis');
+  expect(basis).toContain('INSERT INTO authority_category_basis');
+  expect(blocks(slice, 'authority-category-basis')).toEqual([basis]);
+  expect(full.split('-- @authority-category-basis end')[1]).not.toMatch(
+    /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE|WITH)\b/im,
+  );
   for (const sql of [full, slice]) {
     // No category is written outside that block, a reset to NULL included.
     expect(sql.match(/^UPDATE authorit(?:ies|y_totals) SET type_group/gm)).toHaveLength(2);
@@ -410,12 +417,15 @@ describe('a refresh cut between its batches', () => {
       run(db, { until });
       expect(stale(db), until).toEqual([answer]);
     }
-    // A full build cut before its categories: a local file keeps what ran until then.
+    // A full build cut anywhere before its end: a local file keeps what ran until then.
     const db = database();
     derive(db, 'normalize-raw');
     expect(stale(db)).toEqual([0]);
-    db.exec(read('scripts/normalize-raw.sql').split('-- @authority-categories start')[0]!);
-    expect(stale(db)).toEqual([1]);
+    for (const cut of ['-- @authority-categories start', '-- @authority-category-basis start']) {
+      staged(db, version().schema, AUTHORITIES);
+      db.exec(read('scripts/normalize-raw.sql').split(cut)[0]!);
+      expect(stale(db), cut).toEqual([1]);
+    }
   });
 });
 

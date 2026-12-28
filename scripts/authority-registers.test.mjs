@@ -168,7 +168,8 @@ test('an answer cut anywhere is refused, also when all that is missing is a regi
     );
 });
 
-test('ship-domain refuses a work DB with other registers before it calls the target', (t) => {
+/** A work DB and `ship-domain` from it, against a target that writes its calls down and fails. */
+function shipping(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ship-registers-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const calls = join(dir, 'calls.log');
@@ -186,6 +187,11 @@ test('ship-domain refuses a work DB with other registers before it calls the tar
   };
   const db = new DatabaseSync(workDb);
   t.after(() => db.close());
+  return { db, calls, ship };
+}
+
+test('ship-domain refuses a work DB with other registers before it calls the target', (t) => {
+  const { db, calls, ship } = shipping(t);
   assert.match(ship(), /work DB: the authority registers cannot be read/);
   migrated(db);
   assert.match(ship(), /work DB: refusing the authority registers.*\(unknown version\)/);
@@ -202,4 +208,48 @@ test('ship-domain refuses a work DB with other registers before it calls the tar
   db.exec(CATEGORY_BASIS);
   assert.doesNotMatch(ship(), /authority registers/);
   assert.match(readFileSync(calls, 'utf8'), /^d1 migrations apply /);
+});
+
+test('ship-domain refuses a full build cut after its contracts before it calls the target', (t) => {
+  const { db, calls, ship } = shipping(t);
+  migrated(db);
+  db.exec(read('./work-staging-schema.sql'));
+  db.exec(read('./seed-authority-registers.sql'));
+  db.exec(`INSERT INTO raw_contracts (source, fetched_at, unp, contract_number, contract_date, published_at,
+      authority_eik, authority_name, authority_type, procurement_subject, signing_value, currency,
+      contractor_eik, contractor_name)
+    VALUES ('eop:contracts:2026-06-01', '2026-06-01', 'TEST', 'C-TEST', '2026-06-01', '2026-06-01',
+      '${eik('99910020')};${eik('99910021')}', 'Тест Едно;Тест Две', 'Публичноправна организация', 'Тест',
+      1000, 'EUR', '', 'ТЕСТ ГРУП ЕООД')`);
+  const build = read('./normalize-raw.sql');
+  const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  const at = (marker) => {
+    const end = build.indexOf(marker);
+    assert.notEqual(end, -1, marker);
+    db.exec(build.slice(0, end));
+  };
+  for (const [marker, links, freshness] of [
+    ['-- Every joint contract is linked', 0, 0],
+    ['INSERT INTO data_freshness', 2, 0],
+    ['CREATE TABLE IF NOT EXISTS pipeline_stats', 2, 1],
+    ['DROP TABLE contractor_identity;\nDROP TABLE joint_tender_leads', 2, 1],
+  ]) {
+    at(marker);
+    assert.deepEqual(
+      ['contracts', 'contract_co_authorities', 'data_freshness'].map(count),
+      [1, links, freshness],
+      marker,
+    );
+    assert.match(ship(), /work DB: the authority categories came from other registers/, marker);
+    assert.equal(existsSync(calls), false, `the target was not reached: ${marker}`);
+  }
+  // Finished, it goes on: the first call to the target is what stops it here.
+  db.exec(build);
+  assert.doesNotMatch(ship(), /authority registers|authority categories/);
+  const reached = readFileSync(calls, 'utf8');
+  assert.match(reached, /^d1 migrations apply /);
+  // The next build of the same file, cut: the versions of the finished one are gone.
+  at('-- Every joint contract is linked');
+  assert.match(ship(), /work DB: the authority categories came from other registers/);
+  assert.equal(readFileSync(calls, 'utf8'), reached);
 });

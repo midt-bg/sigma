@@ -60,7 +60,7 @@ DROP TABLE IF EXISTS joint_tender_leads;
 DROP TABLE IF EXISTS unp_prefix_authorities;
 DROP TABLE IF EXISTS joint_authority_members;
 DROP TABLE IF EXISTS joint_tender_sources;
--- First: a build cut before its categories may not pass for a finished one.
+-- First, and written again by the last statement: a build cut in between may not pass for a finished one.
 DELETE FROM authority_category_basis;
 DELETE FROM search_index;
 DELETE FROM flow_pairs;
@@ -418,10 +418,6 @@ UPDATE authorities SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
 UPDATE authority_totals SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
--- What the categories came from. The copy was checked against these versions, whatever is loaded now.
-INSERT INTO authority_category_basis (id, versions)
-SELECT 1, GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions WHERE 1 = 1
-ON CONFLICT(id) DO UPDATE SET versions = excluded.versions WHERE versions IS NOT excluded.versions;
 -- @authority-categories end
 DROP TABLE changed_authority_categories;
 
@@ -1165,6 +1161,15 @@ DROP TABLE joint_tender_leads;
 DROP TABLE unp_prefix_authorities;
 DROP TABLE joint_authority_members;
 DROP TABLE joint_tender_sources;
+
+-- The last write of the build. A local file keeps whatever ran before a cut, and ship-domain takes a work DB
+-- with these versions for a finished one.
+-- @authority-category-basis start
+-- What the categories came from. The copy was checked against these versions, whatever is loaded now.
+INSERT INTO authority_category_basis (id, versions)
+SELECT 1, GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions WHERE 1 = 1
+ON CONFLICT(id) DO UPDATE SET versions = excluded.versions WHERE versions IS NOT excluded.versions;
+-- @authority-category-basis end
 
 -- Summary (last result set printed by `wrangler d1 execute`)
 SELECT

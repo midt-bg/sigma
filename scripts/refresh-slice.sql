@@ -878,11 +878,13 @@ UPDATE authorities SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
 UPDATE authority_totals SET type_group = c.type_group
 FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
+-- @authority-categories end
+-- @authority-category-basis start
 -- What the categories came from. The copy was checked against these versions, whatever is loaded now.
 INSERT INTO authority_category_basis (id, versions)
 SELECT 1, GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions WHERE 1 = 1
 ON CONFLICT(id) DO UPDATE SET versions = excluded.versions WHERE versions IS NOT excluded.versions;
--- @authority-categories end
+-- @authority-category-basis end
 -- Some of these lie outside the window; authority-totals rebuilds them like any other touched authority.
 INSERT OR IGNORE INTO refresh_touched_authorities (authority_id)
 SELECT authority_id FROM changed_authority_categories;
