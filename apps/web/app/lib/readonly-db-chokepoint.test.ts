@@ -15,9 +15,15 @@ function stripComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
 }
 
+// The integration lane fills its local database (migrations, invented records) before the Worker reads it.
+// It never runs in the deployed Worker. Exempt by exact path, so no other file can slip through beside it.
+const INTEGRATION_SETUP = '../../test/integration/site.ts';
+
 // [path, comment-stripped code] for every non-test web source file (build output excluded).
 const CODE: ReadonlyArray<readonly [string, string]> = Object.entries(SOURCES)
-  .filter(([path]) => !path.includes('.test.') && !path.includes('/build/'))
+  .filter(
+    ([path]) => !path.includes('.test.') && !path.includes('/build/') && path !== INTEGRATION_SETUP,
+  )
   .map(([path, src]) => [path, stripComments(src)] as const);
 
 const offenders = (re: RegExp): string[] =>

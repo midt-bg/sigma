@@ -1,0 +1,98 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterAll, afterEach, beforeAll } from 'vitest';
+import { createTestHarness, unstable_splitSqlQuery as splitSql, type TestHarness } from 'wrangler';
+import { BATCH_SQL } from './records';
+
+/** The host search engines may index (app/lib/indexing.ts), and one they may not. */
+export const PRODUCTION = 'https://sigma.midt.bg';
+export const OTHER_HOST = 'https://sigma.test';
+
+const web = resolve(import.meta.dirname, '../..');
+const buildDir = resolve(web, 'build/server');
+const read = (path: string) => readFileSync(path, 'utf8');
+
+/** The config the build wrote: the bindings and limits of wrangler.jsonc, with paths into the build. */
+function builtConfig() {
+  // `ai` and `vectorize` exist only in a Cloudflare account; asking for them would need its credentials.
+  const { ai, vectorize, ...config } = JSON.parse(read(resolve(buildDir, 'wrangler.json')));
+  // As in production, the Worker sees https; over http it only redirects.
+  return { ...config, dev: { ...config.dev, upstream_protocol: 'https' } };
+}
+
+export interface RequestOptions {
+  /** The client's address. Left out, every request comes from a new one, so none meets a rate limit. */
+  address?: string;
+  headers?: Record<string, string>;
+}
+
+export interface Answer {
+  status: number;
+  headers: { get(name: string): string | null };
+  body: string;
+}
+
+let addresses = 0;
+/** An address no other request used (198.18.0.0/15 is reserved for tests). */
+export function newAddress(): string {
+  addresses += 1;
+  return `198.18.${addresses >> 8}.${addresses & 255}`;
+}
+
+/** Runs the built Worker for the tests of one file, with its own database, edge cache and rate limiters. */
+export function useSite() {
+  let server: TestHarness;
+
+  beforeAll(async () => {
+    server = createTestHarness({ root: buildDir, workers: [{ config: builtConfig() }] });
+    await server.listen();
+    const worker = server.getWorker();
+    await worker.applyD1Migrations('DB');
+    const env = await worker.getEnv();
+    const script = (name: string) => read(resolve(web, '../../scripts', name));
+    // What `pnpm run setup` loads, plus enough contracts for three pages before the rollups are built.
+    for (const sql of [script('seed.sql'), BATCH_SQL, script('precompute.sql')])
+      await env.DB.batch(splitSql(sql).map((statement) => env.DB.prepare(statement)));
+  });
+  // The Worker answers an exception with a plain 500; what went wrong is only in its log.
+  afterEach(({ task }) => {
+    if (task.result?.state === 'fail') server?.debug();
+  });
+  afterAll(() => server?.close());
+
+  /** A request to the Worker: an address on the production host, or a full one. Redirects are not followed. */
+  async function get(
+    url: string,
+    { address = newAddress(), headers }: RequestOptions = {},
+  ): Promise<Answer> {
+    const response = await server.fetch(new URL(url, PRODUCTION), {
+      headers: { 'CF-Connecting-IP': address, ...headers },
+      redirect: 'manual',
+    });
+    return { status: response.status, headers: response.headers, body: await response.text() };
+  }
+
+  return { get };
+}
+
+/** How many requests a minute wrangler.jsonc allows one address on this limiter. */
+export function limitOf(name: string): number {
+  const limiters: { name: string; simple: { limit: number } }[] = builtConfig().unsafe.bindings;
+  return limiters.find((limiter) => limiter.name === name)!.simple.limit;
+}
+
+const plain = (html: string) =>
+  html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&');
+
+/** The links a page renders. Scripts are left out: they carry the loader data whether it is shown or not. */
+export function links(html: string): { href: string; rel?: string; text: string }[] {
+  const shown = html.replace(/<script\b[\s\S]*?<\/script>/g, '');
+  return [...shown.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map(([, attributes, text]) => ({
+    href: plain(/\bhref="([^"]*)"/.exec(attributes!)?.[1] ?? ''),
+    rel: /\brel="([^"]*)"/.exec(attributes!)?.[1],
+    text: plain(text!).trim(),
+  }));
+}
