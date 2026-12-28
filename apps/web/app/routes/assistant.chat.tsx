@@ -5,7 +5,7 @@
 import type { UIMessage } from 'ai';
 import { getDb } from '@sigma/db';
 import type { Route } from './+types/assistant.chat';
-import { runAssistant, type AgentEnv } from '../lib/assistant/agent';
+import { resolveMaxSteps, runAssistant, type AgentEnv } from '../lib/assistant/agent';
 import { embeddingRunnerFor } from '../lib/assistant/bindings';
 import { retrieveSchemaContext, type VectorIndex } from '../lib/assistant/rag';
 import { resolveRowsReadBudget, type ToolContext } from '../lib/assistant/tools';
@@ -108,6 +108,14 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
     );
     return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
   }
+  // Nor with a damaged per-turn limit: the default could be looser than what was meant.
+  const rowsReadBudget = resolveRowsReadBudget(env.D1_ROWS_READ_BUDGET);
+  if (!rowsReadBudget || !resolveMaxSteps(env.MAX_STEPS)) {
+    console.error(
+      '[assistant] MAX_STEPS or D1_ROWS_READ_BUDGET is invalid — endpoint not provisioned',
+    );
+    return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
+  }
   // The types say both are bound; a local or half-provisioned Worker lacks them.
   const ai = env.AI ? embeddingRunnerFor(env.AI) : undefined;
   const vectorize: VectorIndex | undefined = env.VECTORIZE;
@@ -130,7 +138,7 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
     // Per-turn Denial-of-Wallet guard (issue #122): bound the D1 rows-read cost of this turn's run_sql
     // calls. `LIMIT` caps only returned rows; D1 bills on rows scanned.
     rowsRead: 0,
-    rowsReadBudget: resolveRowsReadBudget(env.D1_ROWS_READ_BUDGET),
+    rowsReadBudget,
   };
 
   // RAG grounding (best-effort): the most relevant schema chunks for the latest question; on any

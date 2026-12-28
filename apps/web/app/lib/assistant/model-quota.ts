@@ -16,6 +16,8 @@
 // crash or a slow bucket can only overcount. A write that fails or times out may still have counted the
 // call, so it is not repeated: the call is refused at once and wastes at most one place in a period.
 
+import { limitSetting, positiveInteger } from './limit-setting';
+
 export interface ModelQuotaEnv {
   REPORTS?: Pick<R2Bucket, 'get' | 'put'>;
   /** Model calls allowed per UTC day, for the whole site. The owner's decision, so it has no default. */
@@ -42,16 +44,10 @@ export class ModelQuotaError extends Error {
   }
 }
 
-const positiveInteger = (raw: string | undefined): number | undefined =>
-  /^[1-9]\d{0,8}$/.test(raw ?? '') ? Number(raw) : undefined;
-
-/** The limits, or undefined when one is missing or damaged: a typo must not raise a limit to the default. */
+/** The limits, or undefined when one is missing or damaged. */
 function limitsOf(env: ModelQuotaEnv) {
   const daily = positiveInteger(env.BGGPT_DAILY_CALLS);
-  const perMinute =
-    env.BGGPT_RATE_LIMIT_RPM === undefined
-      ? DEFAULT_RPM
-      : positiveInteger(env.BGGPT_RATE_LIMIT_RPM);
+  const perMinute = limitSetting(env.BGGPT_RATE_LIMIT_RPM, DEFAULT_RPM);
   return daily && perMinute && env.REPORTS ? { daily, perMinute, bucket: env.REPORTS } : undefined;
 }
 

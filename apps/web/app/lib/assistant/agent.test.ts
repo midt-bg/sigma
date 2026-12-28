@@ -25,25 +25,24 @@ import { resolveMaxSteps, runAssistant } from './agent';
 import { ASSISTANT_TOOLS } from './tools';
 
 describe('resolveMaxSteps', () => {
-  it('uses the default for a missing or non-numeric value', () => {
+  it('uses the default only when the setting is absent', () => {
     expect(resolveMaxSteps(undefined)).toBe(6);
-    expect(resolveMaxSteps('')).toBe(6);
-    expect(resolveMaxSteps('abc')).toBe(6);
   });
 
-  it('falls back to the default for 0 or a negative value (never stalls the loop)', () => {
-    expect(resolveMaxSteps('0')).toBe(6);
-    expect(resolveMaxSteps('-4')).toBe(6);
-  });
+  it.each(['', ' ', 'abc', '0', '-4', '4.9', '1e9', 'Infinity', '0x10'])(
+    'has no answer for a damaged setting (%j)',
+    (raw) => {
+      expect(resolveMaxSteps(raw)).toBeUndefined();
+    },
+  );
 
   it('clamps an over-large value to the hard ceiling (never uncaps BgGPT calls)', () => {
     expect(resolveMaxSteps('9999')).toBe(20);
   });
 
-  it('passes a sane in-range value through (flooring fractions)', () => {
+  it('passes a sane in-range value through', () => {
     expect(resolveMaxSteps('3')).toBe(3);
     expect(resolveMaxSteps('20')).toBe(20);
-    expect(resolveMaxSteps('4.9')).toBe(4);
   });
 });
 
@@ -84,6 +83,12 @@ describe('runAssistant (SDK wiring)', () => {
     expect(opts.stopWhen).toEqual({ stopAt: 3 });
     expect(opts.maxRetries).toBe(1);
     expect(opts.maxOutputTokens).toBe(4096);
+  });
+
+  it('starts no turn with a damaged step limit', async () => {
+    const env = { BGGPT_API_KEY: 'k', MAX_STEPS: '0' };
+    await expect(runAssistant({ env, ctx, messages: [] })).rejects.toThrow('MAX_STEPS');
+    expect(streamTextMock).not.toHaveBeenCalled();
   });
 
   it('falls back to the default base URL and model when env omits them', async () => {

@@ -15,6 +15,7 @@ import { fetchEopDay, validateEopDate, type FetchImpl } from './eop-fetch';
 import { sourceLinks } from './source-link';
 import { validateEmitShape } from './emit-report-schema';
 import { bindReport, type BindResult, type QueryResult } from './report-schema';
+import { limitSetting } from './limit-setting';
 import { logAssistantError } from './log-safety';
 
 // Per-turn D1 rows-read budget — Denial-of-Wallet guard (issue #122). D1 bills on rows READ, not
@@ -26,13 +27,12 @@ export const DEFAULT_ROWS_READ_BUDGET = 5_000_000;
 const MAX_ROWS_READ_BUDGET = 50_000_000;
 
 /**
- * Resolve the per-turn rows-read budget from the (untrusted) env string: fall back to the default on a
- * missing / non-numeric / < 1 value, and clamp to [1, MAX_ROWS_READ_BUDGET].
+ * Resolve the per-turn rows-read budget from the (untrusted) env string: the default when it is not set, at
+ * most MAX_ROWS_READ_BUDGET, and undefined when it is damaged — then no turn may start.
  */
-export function resolveRowsReadBudget(raw: string | undefined): number {
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 1) return DEFAULT_ROWS_READ_BUDGET;
-  return Math.min(Math.floor(n), MAX_ROWS_READ_BUDGET);
+export function resolveRowsReadBudget(raw: string | undefined): number | undefined {
+  const rows = limitSetting(raw, DEFAULT_ROWS_READ_BUDGET);
+  return rows && Math.min(rows, MAX_ROWS_READ_BUDGET);
 }
 
 /**

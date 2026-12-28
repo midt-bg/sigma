@@ -231,6 +231,26 @@ describe('guardSelect', () => {
     ).toBe(false);
   });
 
+  it.each([
+    'SELECT name FROM main.persons',
+    'SELECT name FROM "main"."persons"',
+    'SELECT name FROM `main`.`persons`',
+    'SELECT name FROM [main].[persons]',
+    "SELECT name FROM 'main'.persons",
+    'SELECT name FROM MAIN . Persons',
+    'SELECT x.name FROM (SELECT name FROM main.persons) x',
+    'SELECT (SELECT name FROM main.persons) AS name',
+    'SELECT a.name FROM authorities a JOIN main.persons p ON a.id = p.id',
+    'SELECT name FROM authorities UNION SELECT name FROM main.persons',
+  ])('rejects a CTE that lends its name to the real table behind it: %s', (select) => {
+    // SQLite reads `main.persons` from the database even inside `WITH persons AS (…)`.
+    const cte = 'WITH persons AS (SELECT 1 AS id, 2 AS name) ';
+    expect(guardSelect(cte + select).ok).toBe(false);
+    // The CTE itself and an allowed table with its full name both stay readable.
+    expect(guardSelect(cte + 'SELECT name FROM persons').ok).toBe(true);
+    expect(guardSelect('SELECT name FROM main.authorities').ok).toBe(true);
+  });
+
   it('rejects duplicate output column names; aliasing resolves it (review #80)', () => {
     expect(
       guardSelect('SELECT t.id, c.id FROM contracts c JOIN tenders t ON t.id = c.tender_id').ok,
