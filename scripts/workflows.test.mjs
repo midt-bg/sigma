@@ -25,3 +25,13 @@ test('every job has a time limit of its own, not GitHub’s six hours', () => {
     assert.match(block, /^ {4}timeout-minutes: [1-9]\d*$/m, `${file}, job ${name}`);
   }
 });
+
+test('the SBOM workflow runs for release tags, reads only and reaches no deploy secret', () => {
+  const { text } = workflows.find(({ name }) => name === 'sbom.yml');
+  const code = text.replace(/^\s*#.*$/gm, '');
+  assert.match(code, /^on:\n {2}push:\n {4}tags: \['v\*'\]\n/m);
+  assert.deepEqual(code.match(/^ *permissions:\n(?: +\S.*\n)+/gm), [
+    'permissions:\n  contents: read\n',
+  ]);
+  assert.doesNotMatch(code, /secrets|environment:|github\.token|continue-on-error/);
+});
