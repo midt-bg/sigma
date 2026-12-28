@@ -46,6 +46,8 @@ permissions:
 jobs:
   detect:
     runs-on: ubuntu-latest
+    # One shell step without network.
+    timeout-minutes: 5
     outputs:
       env: ${{ steps.pick.outputs.env }}
     steps:

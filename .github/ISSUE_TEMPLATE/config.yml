@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Сигнал, който съдържа лични данни
+    url: https://github.com/midt-bg/sigma/security/policy
+    about: Моля, не отваряйте публичен issue, ако сигналът съдържа лични данни, ваши или чужди. Пишете само на общия контакт, contact@midt.government.bg.
   - name: Докладване на уязвимост в сигурността
     url: https://github.com/midt-bg/sigma/security/policy
-    about: Моля, не отваряйте публичен issue за уязвимости — докладвайте насаме чрез раздела Security на хранилището. (Частната политика се финализира в #61.)
+    about: Моля, не отваряйте публичен issue за уязвимости. Политиката казва къде се докладват насаме (GOVCERT, cert@govcert.bg), какво е в обхвата и какво не се прави.

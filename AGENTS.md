@@ -33,6 +33,16 @@ No `develop`, no `staging`. Maintainers with write access work on short-lived fe
 - Push the branch _before_ opening the PR. Keep each PR scoped to one logical change so it stays reviewable.
 - Use the `gh` CLI for PR operations. Only push or open a PR when asked.
 
+## Hard rules
+
+One line each; the linked document is the only full definition, so change a rule there and not here. **The first two block a merge.**
+
+1. **Accuracy blocks the merge.** A wrong or misleading public number, chart or link stops the merge, however small the fix: [docs/review-accuracy.md](docs/review-accuracy.md).
+2. **One value base blocks the merge.** Every headline total uses the canonical value base, so an entity never shows two different totals on two pages: [„Единна база за стойността“](docs/review-accuracy.md#единна-база-за-стойността).
+3. **Tests.** A correctness fix ships with a test that fails without it: [docs/review-testing.md](docs/review-testing.md).
+4. **Language.** Text the user reads is in Bulgarian: [CONTRIBUTING.md, „Стил и език“](CONTRIBUTING.md#стил-и-език).
+5. **Security review.** A change to the CSP, the cache or the rate limits is reviewed against [docs/review-security.md](docs/review-security.md).
+
 ## Working directory and environment
 
 - The runtime cwd is the project root — `/workspaces/sigma` inside the devcontainer.
@@ -50,6 +60,7 @@ No `develop`, no `staging`. Maintainers with write access work on short-lived fe
   - **A named organisation is not free either.** A curated list that IS the data — the Agency's public-enterprise list, a seed file, a fixture that cannot work without the real ЕИК — is fine and belongs here. Reaching for one real company or institution to ILLUSTRATE a defect is not: „this company's rows are broken", „this authority's id is malformed" attaches the suggestion to a named business, for no gain the invented name would not give.
   - Aim for **no concrete entity at all**: invent the name („Община Тест", „ТЕСТ ГРУП ЕООД"), or describe the shape („an authority whose id is not an ЕИК"). A real municipality is the mildest case and is tolerated where a test genuinely needs one — a municipality is not a business and the example says nothing against it — but invent even then if the test works either way, which it almost always does.
   - Check the whole change before opening a PR, including the commit messages, and check what you ADD after an earlier clean-up — a real name reintroduced later looks clean in the history that precedes it.
+- Do not edit an applied migration: a schema change is a new file in `packages/db/migrations/` and a new line in `packages/db/migrations.lock` ([docs/deploy.md, „Схемата“](docs/deploy.md#схемата)).
 - Do not amend commits that have already been pushed.
 - Do not force-push to a branch someone else might be reading.
 - Do not delete branches you didn't create.
