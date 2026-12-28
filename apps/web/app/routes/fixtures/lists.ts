@@ -55,10 +55,11 @@ export function emptyDatabase(): DatabaseSync {
   return db;
 }
 
-/** The invented records, with the rollups a refresh builds from them unless it has not run yet. */
-export function listDatabase({ refreshed = true } = {}): DatabaseSync {
+/** The invented records and any `changes` to them, with the rollups a refresh builds unless it has not run yet. */
+export function listDatabase({ refreshed = true, changes = '' } = {}): DatabaseSync {
   const db = emptyDatabase();
   db.exec(FIXTURE);
+  if (changes) db.exec(changes);
   if (refreshed) db.exec(read('scripts/precompute.sql'));
   return db;
 }

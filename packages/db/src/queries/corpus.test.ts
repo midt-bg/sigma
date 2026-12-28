@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { d1FromSqlite } from '@sigma/test-support';
+import { d1FromSqlite, fakeD1 } from '@sigma/test-support';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { corpusState } from './corpus';
 
@@ -24,6 +24,6 @@ it('tells an empty database from one whose search index is not filled yet', asyn
 });
 
 it('fails rather than call a database without an answer empty', async () => {
-  const silent = { prepare: () => ({ first: async () => null }) } as unknown as D1Database;
-  await expect(corpusState(silent)).rejects.toThrow();
+  const { db } = fakeD1([{ when: ['contracts', 'search_index'], first: null }]);
+  await expect(corpusState(db)).rejects.toThrow('did not say');
 });
