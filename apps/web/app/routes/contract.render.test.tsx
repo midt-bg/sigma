@@ -703,6 +703,22 @@ describe('contract document', () => {
     vi.restoreAllMocks();
   });
 
+  it('is kept at the edge only briefly when the totals of the contractor alone cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const markDegraded = vi.fn();
+    const { document } = await render(
+      fixture({ bidder: { ...bidder, ...uncounted, slug: '000000201' } }),
+      { DB: throwingD1().db, markDegraded },
+    );
+    expect(partyLinks(document)).toEqual([
+      '→ Всички договори на институцията (8 договора със стойност, 4 хил. €)',
+      '→ Всички договори на изпълнителя (броят и сумата временно не са налични)',
+    ]);
+    expect(markDegraded).toHaveBeenCalledExactlyOnceWith('party-totals');
+    vi.restoreAllMocks();
+  });
+
   it('returns a 404 for an unknown encoded contract', async () => {
     const { response, document } = await render(null);
     expect(response.status).toBe(404);
