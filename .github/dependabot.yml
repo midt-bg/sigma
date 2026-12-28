@@ -64,6 +64,11 @@ updates:
       # together, not one at a time.
       - dependency-name: jsdom
         update-types: [version-update:semver-major]
+      # @types/node describes the Node that runs the code. A newer major on its own would let the typecheck
+      # accept APIs the runtime does not have, so it moves only together with .nvmrc, .node-version,
+      # `engines`, the workflows and the container images.
+      - dependency-name: '@types/node'
+        update-types: [version-update:semver-major]
     commit-message:
       prefix: build
       include: scope
