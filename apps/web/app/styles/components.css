@@ -118,6 +118,13 @@ a.flag:hover {
   color: var(--paper);
 }
 
+/* On a phone a long label wraps instead of widening the page. */
+@media (max-width: 600px) {
+  .flag {
+    white-space: normal;
+  }
+}
+
 .flag.soft {
   background: var(--paper);
   color: var(--accent);

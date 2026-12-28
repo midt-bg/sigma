@@ -62,12 +62,7 @@ export const PAGES: SitePage[] = [
   { path: '/network' },
   { path: '/map' },
   { path: '/trends' },
-  {
-    path: '/methodology',
-    // The label „при налична стойност след изменение“ in the table of sources is wider than a 320 px screen:
-    // `.flag` in app/styles/components.css never wraps (white-space: nowrap).
-    wide: { 320: { element: 'td .flag', text: 'при налична стойност след изменение' } },
-  },
+  { path: '/methodology' },
   { path: '/accessibility' },
   { path: '/privacy' },
   { path: '/impressum' },
