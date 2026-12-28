@@ -415,6 +415,52 @@ describe.each(PATHS)(
       ).toThrow(/^test: /);
     });
 
+    it('a key that is not plain text, though it reads like the expected one', () => {
+      const keys = [
+        ['authority_register_eik', 'eik', `eik = '${MUNICIPALITY}'`],
+        ['authority_register_eik', 'type_group', `eik = '${MUNICIPALITY}'`],
+        ['authority_register_eik', 'register', "register = 'municipalities'"],
+        ['authority_registers', 'register', "register = 'municipalities'"],
+        ['authority_registers', 'as_of', "register = 'municipalities'"],
+      ] as const;
+      const accepted: string[] = [];
+      const attempt = (what: string, sql: string) => {
+        const db = database();
+        derive(db, path);
+        const before = categories(db);
+        db.exec('PRAGMA foreign_keys = OFF');
+        db.exec(sql);
+        staged(db, version().schema, [[eik('99910016'), 'Тест Нов', PUBLIC_BODY]], '2026-06-02');
+        try {
+          derive(db, path);
+          accepted.push(what);
+        } catch (error) {
+          expect(String(error), what).toMatch(/authority registers/);
+          expect(categories(db), what).toEqual(before);
+        }
+      };
+      for (const [table, column, where] of keys)
+        for (const value of [`${column} || CHAR(0)`, `CAST(${column} AS BLOB)`])
+          attempt(
+            `${table}.${column} = ${value}`,
+            `UPDATE ${table} SET ${column} = ${value} WHERE ${where}`,
+          );
+      attempt(
+        'a count kept as a BLOB',
+        "UPDATE authority_registers SET expected_rows = CAST('265' AS BLOB) WHERE register = 'municipalities'",
+      );
+      // Thirteen characters by the length, nine by the digits.
+      attempt(
+        'four NUL after nine digits',
+        `UPDATE authority_register_eik SET eik = eik || CHAR(0,0,0,0) WHERE eik = '${MUNICIPALITY}'`,
+      );
+      attempt(
+        'a register without a name',
+        "INSERT INTO authority_registers VALUES (NULL, 'Тест', 'https://example.test', '2026-01-01', 0)",
+      );
+      expect(accepted).toEqual([]);
+    });
+
     it('a register with a duplicate does not load, and what it leaves is refused', () => {
       const db = database();
       const { seed } = version();

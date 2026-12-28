@@ -502,8 +502,9 @@ WITH expected (register, type_group, as_of, eiks, checksum) AS (
 ), held AS (
   SELECT register, COUNT(*) AS eiks, MIN(type_group) AS first_group, MAX(type_group) AS last_group,
     SUM((CAST('1' || eik AS INTEGER) % 1000003) * (CAST('1' || eik AS INTEGER) % 999983)) AS checksum,
-    -- The conversion above stops at the first character that is not a digit, so it cannot see one.
-    SUM(LENGTH(eik) NOT IN (9, 13) OR eik GLOB '*[^0-9]*') AS malformed
+    -- The conversion above stops at the first character that is not a digit, and LENGTH and GLOB at a NUL. A
+    -- BLOB passes all three and equals no text.
+    SUM(TYPEOF(eik) <> 'text' OR INSTR(eik, CHAR(0)) > 0 OR LENGTH(eik) NOT IN (9, 13) OR eik GLOB '*[^0-9]*') AS malformed
   FROM authority_register_eik
   GROUP BY register
 )
@@ -516,7 +517,9 @@ FROM expected e
 LEFT JOIN authority_registers r ON r.register = e.register
 LEFT JOIN held h ON h.register = e.register
 UNION ALL
-SELECT register, 1, 0, 0 FROM authority_registers WHERE register NOT IN (SELECT register FROM expected)
+-- A primary key that is not an INTEGER may be NULL, and NULL is in no list.
+SELECT register, 1, 0, 0 FROM authority_registers
+WHERE register IS NULL OR register NOT IN (SELECT register FROM expected)
 UNION ALL
 SELECT register, 1, 0, 0 FROM held WHERE register NOT IN (SELECT register FROM expected);
 
