@@ -1,3 +1,4 @@
+import { RATE_LIMIT_COPY } from '../app/lib/rate-limit-copy';
 import { normalizedPathname, rateLimitRequest } from './rate-limit';
 
 interface CsvRateLimitEnv {
@@ -20,7 +21,7 @@ export async function rateLimitCsvExport(
     request,
     env.CSV_RATE_LIMITER,
     isProd,
-    'Твърде много изтегляния на CSV за кратко време. Опитай пак след минута.',
+    RATE_LIMIT_COPY.csv,
     'CSV_RATE_LIMITER',
   );
 }
