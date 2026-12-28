@@ -32,6 +32,7 @@ function freshDb() {
   const db = new DatabaseSync(':memory:');
   handles.push(db);
   for (const migration of migrations) db.exec(read(`${migrationDir}/${migration}`));
+  db.exec(read('scripts/seed-authority-registers.sql'));
   return db;
 }
 

@@ -504,6 +504,9 @@
   margin: 0;
   padding: var(--s-2) 0;
 }
+.smart-search-list:empty {
+  padding: 0;
+}
 .smart-search-group + .smart-search-group {
   border-top: 1px solid var(--rule-soft);
 }
@@ -613,6 +616,8 @@
   background: color-mix(in oklab, var(--accent) 9%, transparent);
 }
 .smart-search-empty {
+  /* The list's padding plus the margin of a list item: the height it had as a row of the list. */
+  margin: calc(var(--s-2) + 0.2em) 0;
   padding: var(--s-3) var(--s-4);
   color: var(--ink-mid);
   font: italic 0.875rem/1.4 var(--font-serif);

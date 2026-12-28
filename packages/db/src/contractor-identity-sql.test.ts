@@ -42,6 +42,9 @@ const personMigrations = [
   '0015_person_observations.sql',
   '0017_registry_identity_observations.sql',
   '0018_person_entities.sql',
+  // The derives read the authority registers (ADR-0053) and refuse to run without them.
+  '0037_authority_registers.sql',
+  '../../../scripts/seed-authority-registers.sql',
 ]
   .map((f) => readFileSync(resolve(root, 'packages/db/migrations', f), 'utf8'))
   .join('\n');

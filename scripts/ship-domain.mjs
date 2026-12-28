@@ -7,6 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { assertAuthorityRegisters } from './authority-registers.mjs';
 import { assertIntegrity } from './integrity-checks.mjs';
 import { LEGACY_OCDS_IDS_TABLE, readLegacyOcdsContractIds } from './ocds-legacy-contract-ids.mjs';
 import {
@@ -20,6 +21,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const apiDir = resolve(root, 'apps/web');
 const TABLES = [
   'authorities',
+  'authority_category_basis',
   'bidders',
   'tenders',
   'lots',
@@ -135,6 +137,10 @@ function applySqlChunks(label, statementSource) {
   flush();
 }
 
+// The target serves the categories of the work DB (ADR-0053): refuse other registers, and categories that came
+// from others, before the target changes.
+assertAuthorityRegisters(sqliteJson, 'work DB', { categories: true });
+
 console.log(`==> shipping ${workDb} to D1 ${remote ? 'remote' : 'local'}`);
 if (remote) {
   const info = JSON.parse(
@@ -192,6 +198,10 @@ if (beforeCounts[LEGACY_OCDS_IDS_TABLE] > 0) {
     );
   }
 }
+
+// The target's own refresh recomputes the categories from the same registers, so they go first.
+d1File(resolve(root, 'scripts/seed-authority-registers.sql'));
+assertAuthorityRegisters(d1Json, 'served D1');
 
 for (const table of TABLES) {
   const cols = tableColumns(table);

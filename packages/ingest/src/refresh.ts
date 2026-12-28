@@ -108,6 +108,10 @@ const TRANSIENT_STAGING_VIEWS = [
   'raw_open_synthetic_buyers',
   'raw_contract_buyer_candidates',
   'raw_ocds_tender_candidates', // from the previous staging shape
+  'raw_authority_categories',
+  'raw_public_enterprise_notices',
+  'raw_authority_register_check',
+  'raw_authority_register_versions',
   'raw_serving_contract_authorities',
   'raw_serving_ocds_parties',
   'raw_ocds_party_retirements',
@@ -123,6 +127,7 @@ const TRANSIENT_STAGING_TABLES = [
   'raw_signing_correction_slice',
   'raw_tenders',
   'raw_amendments',
+  'raw_checked_authority_registers',
   'raw_ocds_party_screening',
   'raw_ocds_authority_keys',
   'raw_ocds_authority_moves',
@@ -293,6 +298,25 @@ export async function pendingTouchedRows(db: D1Database): Promise<PendingTouched
   const bidders = await count('refresh_touched_bidders');
   const authorities = await count('refresh_touched_authorities');
   return { contracts, bidders, authorities, total: contracts + bidders + authorities };
+}
+
+/**
+ * For a run that would finish without a derive: whether the stored categories came from the registers this code
+ * expects (ADR-0053). Throws when those registers are not loaded any more. The answer is one row, so it is
+ * whole or missing, and a missing one is a refusal.
+ */
+export async function authorityCategoriesAreCurrent(db: D1Database): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS answers, SUM(unknown OR incomplete OR altered) AS refused, MAX(stale) AS stale
+       FROM raw_authority_register_check`,
+    )
+    .first<{ answers: number; refused: number | null; stale: number | null }>();
+  if (!row?.answers || row.refused !== 0)
+    throw new Error(
+      'authority registers changed since the first check, load scripts/seed-authority-registers.sql',
+    );
+  return row.stale === 0;
 }
 
 // ── refresh lease ──────────────────────────────────────────────────────────────────────────────────

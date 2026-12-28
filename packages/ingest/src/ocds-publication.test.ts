@@ -25,6 +25,7 @@ function open() {
   const db = new DatabaseSync(':memory:');
   handles.push(db);
   for (const file of migrations) db.exec(read(`packages/db/migrations/${file}`));
+  db.exec(read('scripts/seed-authority-registers.sql'));
   stage(db);
   return db;
 }

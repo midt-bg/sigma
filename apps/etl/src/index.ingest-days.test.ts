@@ -31,6 +31,7 @@ function freshServedDb(): DatabaseSync {
   for (const file of readdirSync(migrationsDir).sort()) {
     if (file.endsWith('.sql')) db.exec(readFileSync(resolve(migrationsDir, file), 'utf8'));
   }
+  db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
   return db;
 }
 
@@ -138,12 +139,13 @@ const workflowOn = (db: DatabaseSync) =>
 // Every staging table, whole and in insertion order — read right after the last ingest step, before
 // the derive consumes it. The order is compared, the integer key itself is not: a source staged again
 // takes new keys after the ones already there (as every retry of the single step did), and the derive
-// reads the keys only to order rows, never as a value it stores.
+// reads the keys only to order rows, never as a value it stores. The checked copy of the authority registers
+// is left out: the first group of the refresh makes it, not the ingest.
 function stagingRows(db: DatabaseSync): Record<string, unknown[]> {
   const tables = (
     db
       .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'raw\\_%' ESCAPE '\\' ORDER BY name",
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'raw\\_%' ESCAPE '\\' AND name <> 'raw_checked_authority_registers' ORDER BY name",
       )
       .all() as { name: string }[]
   ).map((t) => t.name);

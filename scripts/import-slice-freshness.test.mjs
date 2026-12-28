@@ -52,7 +52,7 @@ if (fi !== -1) {
     process.exit(1);
   }
   db.exec(readFileSync(file, 'utf8'));
-  if (batch && batch === process.env.SLICE_TAMPER_AFTER) db.exec(process.env.SLICE_TAMPER_SQL);
+  if ((batch ?? basename(file)) === process.env.SLICE_TAMPER_AFTER) db.exec(process.env.SLICE_TAMPER_SQL);
   process.exit(0);
 }
 const ci = argv.indexOf('--command');
@@ -277,6 +277,25 @@ describe('the CLI slice derive', { concurrency: true }, () => {
           contracts: 1,
           rebuilt: '2026-07-08',
         },
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test('CLI: registers that did not load whole stop the import before anything served changes', () => {
+    const h = afterFirstImport();
+    try {
+      const r = h.runImport(NEXT, {
+        SLICE_TAMPER_AFTER: 'seed-authority-registers.sql',
+        SLICE_TAMPER_SQL:
+          'DELETE FROM authority_register_eik WHERE eik = (SELECT MIN(eik) FROM authority_register_eik)',
+      });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /import: refusing the authority registers.*\(incomplete\)/);
+      assert.deepEqual(
+        { ...h.served() },
+        { asOf: '2026-07-08', generation: STAMP, contracts: 1, rebuilt: '2026-07-08' },
       );
     } finally {
       h.cleanup();

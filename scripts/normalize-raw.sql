@@ -30,15 +30,39 @@
 --     11k+ УНП appear only in contracts (no tenders row) → a synthetic 'неизвестна' tender so
 --     every contract has a parent. bids stays empty (the data has a bid COUNT, not bids).
 
+-- @authority-registers start
+-- The registers behind the categories (ADR-0053) must be the ones this code expects, before anything served
+-- changes: the first statement that fails stops the run and names the reason. What passed is copied for the
+-- categories. Same block in refresh-slice.sql.
+DROP TABLE IF EXISTS authority_registers_guard;
+CREATE TABLE authority_registers_guard (
+  absent INTEGER CONSTRAINT "authority registers are missing, apply migration 0037" CHECK (absent = 0),
+  unknown INTEGER CONSTRAINT "authority registers of an unknown version, load scripts/seed-authority-registers.sql" CHECK (unknown = 0),
+  incomplete INTEGER CONSTRAINT "authority registers are incomplete, load scripts/seed-authority-registers.sql" CHECK (incomplete = 0),
+  altered INTEGER CONSTRAINT "authority registers are altered, load scripts/seed-authority-registers.sql" CHECK (altered = 0)
+);
+INSERT INTO authority_registers_guard (absent)
+SELECT COUNT(*) <> 3 FROM sqlite_master
+WHERE type = 'table' AND name IN ('authority_registers', 'authority_register_eik', 'authority_category_basis');
+INSERT INTO authority_registers_guard (unknown, incomplete, altered)
+SELECT unknown, incomplete, altered FROM raw_authority_register_check;
+DROP TABLE authority_registers_guard;
+DELETE FROM raw_checked_authority_registers;
+INSERT INTO raw_checked_authority_registers (register, eik) SELECT register, eik FROM authority_register_eik;
+-- @authority-registers end
+
 -- Full clear in child→parent order (D1 enforces FKs).
 -- @full-clear — everything emptied between this marker and the blank line below is rebuilt from
 -- staging alone, so a full derive driven by a partial window loses whatever the window misses.
 -- scripts/import.mjs reads the list from here to decide whether refusing is warranted; keep new
 -- DELETEs inside the block so the guard picks them up on its own.
 DROP TABLE IF EXISTS joint_tender_leads;
+DROP TABLE IF EXISTS refresh_joint_tender_leads; -- of a refresh cut before its end; its foreign key holds authorities
 DROP TABLE IF EXISTS unp_prefix_authorities;
 DROP TABLE IF EXISTS joint_authority_members;
 DROP TABLE IF EXISTS joint_tender_sources;
+-- First, and written again by the last statement: a build cut in between may not pass for a finished one.
+DELETE FROM authority_category_basis;
 DELETE FROM search_index;
 DELETE FROM flow_pairs;
 DELETE FROM company_totals;
@@ -111,7 +135,7 @@ WHERE f.appearance IS NOT NULL OR (
 -- @ocds-authority-names start
 INSERT INTO authorities (id, name, bulstat)
 SELECT authority_id, name, NULL FROM raw_ocds_scoped_names WHERE 1 = 1
-ON CONFLICT(id) DO UPDATE SET name = excluded.name, type_group = NULL;
+ON CONFLICT(id) DO UPDATE SET name = excluded.name;
 -- @ocds-authority-names end
 
 -- 1) Authorities — dedupe on ЕИК across both contracts and tenders staging, keep a
@@ -380,29 +404,23 @@ WITH standalone_observations AS (
 INSERT INTO joint_tender_leads (unp, authority_id)
 SELECT unp, authority_id FROM ranked WHERE rn = 1;
 
--- 1b) Friendly authority type buckets — heuristic from name + ЗОП type (non-critical display field;
---     name patterns cover Title- and UPPER-case Cyrillic since SQLite LIKE is case-sensitive for it).
-UPDATE authorities SET type_group = CASE
-  WHEN name LIKE 'Община%' OR name LIKE 'ОБЩИНА%' OR name LIKE '%Столична община%' OR name LIKE '%СТОЛИЧНА ОБЩИНА%' THEN 'община'
-  WHEN name LIKE 'Министерство%' OR name LIKE 'МИНИСТЕРСТВО%' THEN 'министерство'
-  WHEN name LIKE '%болница%' OR name LIKE '%БОЛНИЦА%' OR name LIKE 'МБАЛ%' OR name LIKE '%МБАЛ%' OR name LIKE '%СБАЛ%' OR name LIKE '%ДКЦ%' OR name LIKE '%лечебно заведение%' THEN 'болница'
-  WHEN name LIKE '%университет%' OR name LIKE '%УНИВЕРСИТЕТ%' OR name LIKE '%училище%' OR name LIKE '%УЧИЛИЩЕ%' OR name LIKE '%гимназия%' OR name LIKE '%ГИМНАЗИЯ%' OR name LIKE '%детска градина%' OR name LIKE '%ДЕТСКА ГРАДИНА%' OR name LIKE '%академия%' THEN 'образование'
-  WHEN name LIKE '%агенция%' OR name LIKE '%Агенция%' OR name LIKE '%АГЕНЦИЯ%' THEN 'агенция'
-  WHEN EXISTS (
-    SELECT 1
-    FROM (
-      SELECT authority_eik, authority_type FROM raw_serving_contract_authorities
-      UNION ALL
-      SELECT authority_eik, authority_type FROM raw_tenders
-    ) raw_authority_types
-    WHERE raw_authority_types.authority_eik = authorities.bulstat
-      AND (
-        raw_authority_types.authority_type LIKE 'Публично предприятие%'
-        OR raw_authority_types.authority_type LIKE 'Комунални услуги%'
-      )
-  ) THEN 'държавна компания'
-  ELSE 'друго'
-END;
+-- 1b) Authority categories: the official registers, then the name, then the ЗОП type (ADR-0053). The rule is
+--     raw_authority_categories in work-staging-schema.sql, the same one refresh-slice.sql applies.
+-- @authority-categories start
+-- Worked out once, then written to both tables that carry it.
+UPDATE authorities SET source_public_enterprise = 1
+WHERE source_public_enterprise = 0
+  AND bulstat IN (SELECT authority_eik FROM raw_public_enterprise_notices);
+DROP TABLE IF EXISTS changed_authority_categories;
+CREATE TABLE changed_authority_categories (authority_id TEXT PRIMARY KEY, type_group TEXT NOT NULL);
+INSERT INTO changed_authority_categories (authority_id, type_group)
+SELECT authority_id, type_group FROM raw_authority_categories WHERE type_group IS NOT stored_type_group;
+UPDATE authorities SET type_group = c.type_group
+FROM changed_authority_categories c WHERE c.authority_id = authorities.id;
+UPDATE authority_totals SET type_group = c.type_group
+FROM changed_authority_categories c WHERE c.authority_id = authority_totals.authority_id;
+-- @authority-categories end
+DROP TABLE changed_authority_categories;
 
 -- 2a) Tenders — the header row of each procurement (lot_id IS NULL): one per УНП, carrying
 --     procedure type, CPV, the procurement-level estimated value, lot count and authority.
@@ -1144,6 +1162,15 @@ DROP TABLE joint_tender_leads;
 DROP TABLE unp_prefix_authorities;
 DROP TABLE joint_authority_members;
 DROP TABLE joint_tender_sources;
+
+-- The last write of the build. A local file keeps whatever ran before a cut, and ship-domain takes a work DB
+-- with these versions for a finished one.
+-- @authority-category-basis start
+-- What the categories came from. The copy was checked against these versions, whatever is loaded now.
+INSERT INTO authority_category_basis (id, versions)
+SELECT 1, GROUP_CONCAT(register || ' ' || as_of || ' ' || checksum, '; ') FROM raw_authority_register_versions WHERE 1 = 1
+ON CONFLICT(id) DO UPDATE SET versions = excluded.versions WHERE versions IS NOT excluded.versions;
+-- @authority-category-basis end
 
 -- Summary (last result set printed by `wrangler d1 execute`)
 SELECT

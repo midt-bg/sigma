@@ -39,8 +39,10 @@ function cappedQuery(q: string): string {
 export async function loader({ request, context }: Route.LoaderArgs) {
   // What the visitor typed stays in the field and the heading; the normalised terms (lower-cased,
   // punctuation and one-letter words dropped, capped) are what is searched, and the page says so.
-  const typed = (new URL(request.url).searchParams.get('q') ?? '').slice(0, MAX_QUERY_CHARS).trim();
-  const results = await search(getDb(context.cloudflare.env), cappedQuery(typed));
+  // The whole text goes along, to put first the authority named exactly so, as the search box does.
+  const q = new URL(request.url).searchParams.get('q') ?? '';
+  const typed = q.slice(0, MAX_QUERY_CHARS).trim();
+  const results = await search(getDb(context.cloudflare.env), cappedQuery(typed), q);
   return { results, typed };
 }
 

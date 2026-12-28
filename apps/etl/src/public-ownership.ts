@@ -25,10 +25,13 @@ const PUBLIC_BODY_TYPES = [
 const SHARE = (column: string) =>
   `CASE WHEN ${column} IS NULL OR trim(${column}) = '' THEN NULL
      ELSE CAST(REPLACE(REPLACE(trim(${column}), ' ', ''), ',', '.') AS REAL) END`;
+// A district administration is not a municipality (ADR-0053), but what it owns is municipal: the first nine
+// digits of its ЕИК are the municipality's. For a municipality they are its whole ЕИК.
 // MATERIALIZED: computed once and joined by index. Inlined, it was re-read for every owner row, and on the
 // full register one pass ran past D1's CPU limit.
 const PUBLIC_BODY = `public_body AS MATERIALIZED (
-    SELECT substr(id, 6) eik, type_group = 'община' municipal FROM authorities
+    SELECT substr(id, 6) eik, EXISTS (SELECT 1 FROM authorities m
+      WHERE m.id = substr(authorities.id, 1, 14) AND m.type_group = 'община') municipal FROM authorities
     WHERE id GLOB 'auth:[0-9]*' AND type IN (${PUBLIC_BODY_TYPES.map((t) => `'${t}'`).join(', ')})
       AND substr(id, 6) NOT IN (SELECT eik FROM registry_deeds WHERE outcome = 'ok')
   )`;

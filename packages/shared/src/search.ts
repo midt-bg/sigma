@@ -14,25 +14,32 @@ export const MIN_QUERY_TOKEN_CHARS = 2;
 const ID_LABELS = new Set(['еик', 'унп', 'булстат']);
 
 /**
- * The letter/digit tokens of a query that survive the FTS filter: lowercased, ≥MIN_QUERY_TOKEN_CHARS
- * long, capped at MAX_QUERY_CHARS of input and MAX_QUERY_TOKENS terms. Punctuation is dropped.
+ * Every word and number of a text, lowercased, without punctuation.
  *
  * Text pasted from macOS file names, PDFs or chat apps can arrive decomposed (и + U+0306 for „й") or
  * with stress marks (U+0300/U+0301). A combining mark is not a letter, so it would cut the word in
- * two: stress marks are dropped and the rest recomposed (NFC) before the word split. A leading
- * ЕИК/УНП/БУЛСТАТ label in front of a number is dropped too.
+ * two: stress marks are dropped and the rest recomposed (NFC) before the word split.
  */
-export function searchTokens(q: string): string[] {
-  const tokens =
-    q
-      .slice(0, MAX_QUERY_CHARS)
+export function searchWords(text: string): string[] {
+  return (
+    text
       .normalize('NFD')
       .replace(/[\u0300\u0301]/g, '')
       .normalize('NFC')
       .replace(/\p{M}/gu, '')
       .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu)
-      ?.filter((t) => t.length >= MIN_QUERY_TOKEN_CHARS) ?? [];
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  );
+}
+
+/**
+ * The words of a query that survive the FTS filter: ≥MIN_QUERY_TOKEN_CHARS long, capped at MAX_QUERY_CHARS
+ * of input and MAX_QUERY_TOKENS terms. A leading ЕИК/УНП/БУЛСТАТ label in front of a number is dropped too.
+ */
+export function searchTokens(q: string): string[] {
+  const tokens = searchWords(q.slice(0, MAX_QUERY_CHARS)).filter(
+    (t) => t.length >= MIN_QUERY_TOKEN_CHARS,
+  );
   if (ID_LABELS.has(tokens[0] ?? '') && /^\d/.test(tokens[1] ?? '')) tokens.shift();
   return tokens.slice(0, MAX_QUERY_TOKENS);
 }

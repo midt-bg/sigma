@@ -67,4 +67,14 @@ test('the deploy sends every SQL file through the wrapper and syncs the curated 
     code,
     /d1-file\.sh "\$\{SIGMA_D1_NAME:-sigma\}" \.\.\/\.\.\/scripts\/seed-state-owned\.sql/,
   );
+  // The refresh refuses other registers than its own code names: after the schema, before the workers.
+  const at = (text) => {
+    const i = code.indexOf(text);
+    assert.notEqual(i, -1, text);
+    return i;
+  };
+  const registers = at('../../scripts/seed-authority-registers.sql');
+  assert.ok(at('scripts/release-schema.mjs apply') < registers);
+  assert.ok(registers < at('pnpm --filter @sigma/web run deploy'));
+  assert.ok(registers < at('pnpm --filter @sigma/etl run deploy'));
 });
