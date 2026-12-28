@@ -105,6 +105,12 @@ async function mount(payload: SearchResults | null = TWO_GROUPS, defaultValue?: 
 const input = () => container.querySelector<HTMLInputElement>('input[name="q"]')!;
 const options = () => [...container.querySelectorAll('[role="option"]')];
 const pop = () => container.querySelector('.smart-search-pop')!;
+/** What a screen reader is told. Fails when there is more than one announcement, or none. */
+function announced() {
+  const live = container.querySelectorAll('[role="status"], [role="alert"], [aria-live]');
+  expect(live).toHaveLength(1);
+  return live[0]!.textContent;
+}
 
 /** Type into the field and let the debounce settle, so the fetch actually fires. */
 async function type(text: string) {
@@ -379,7 +385,8 @@ it('shows no list, stale or empty, when the suggestions are refused', async () =
   expect(input().getAttribute('aria-expanded')).toBe('false');
   expect(pop().hasAttribute('hidden')).toBe(true);
   // Nor does the status line claim a count or „no matches" for a refused text.
-  expect(container.querySelector('[role="status"]')!.textContent).toBe('');
+  expect(announced()).toBe('Предложенията не са достъпни в момента');
+  expect(container.textContent).not.toContain('Няма съвпадения');
   expect(container.querySelector('form')!.getAttribute('action')).toBe('/search');
 });
 
@@ -395,7 +402,54 @@ it('reads the degraded empty answer as a refusal, not as „no matches"', async 
   expect(degraded).toHaveBeenCalledTimes(1);
   expect(options()).toHaveLength(0);
   expect(pop().hasAttribute('hidden')).toBe(true);
-  expect(container.querySelector('[role="status"]')!.textContent).toBe('');
+  expect(announced()).toBe('Предложенията не са достъпни в момента');
+});
+
+// One announcement per state, and a list that holds nothing but options: the visible „Търсене…" and „Няма
+// съвпадения" are plain text beside it, or a screen reader would hear them twice.
+it('announces loading, suggestions, no matches and a refusal once each, outside the list', async () => {
+  await mount();
+  const list = () => container.querySelector('[role="listbox"]')!;
+  const onlyOptions = () =>
+    [...list().querySelectorAll('li')].every((li) =>
+      ['option', 'group'].includes(li.getAttribute('role')!),
+    );
+  let answer!: (r: Response) => void;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+  );
+
+  await type('тест');
+  expect(announced()).toBe('Търсене…');
+  expect(list().childElementCount).toBe(0);
+  expect(container.querySelector('.smart-search-empty')!.closest('[role]')).toBeNull();
+  await act(async () => answer(Response.json(TWO_GROUPS)));
+  expect(announced()).toBe('3 предложения');
+  expect(container.querySelector('.smart-search-empty')).toBeNull();
+  expect(options()).toHaveLength(4);
+  expect(onlyOptions()).toBe(true);
+
+  await type('няма такова');
+  expect(announced()).toBe('Търсене…');
+  await act(async () => answer(Response.json(results([]))));
+  expect(announced()).toBe('Няма съвпадения');
+  expect(list().childElementCount).toBe(0);
+  expect(container.querySelector('.smart-search-empty')!.closest('[role]')).toBeNull();
+
+  await type('отказ');
+  await act(async () => answer(new Response(null, { status: 429 })));
+  expect(announced()).toBe('Предложенията не са достъпни в момента');
+  expect(pop().hasAttribute('hidden')).toBe(true);
+  // The arrows invent no row, and Enter is left to the form.
+  await press('ArrowDown');
+  expect(input().getAttribute('aria-activedescendant')).toBe(null);
+  await press('Enter');
+  expect(router.state.location.pathname).toBe('/');
+
+  // Too short to ask: nothing to announce.
+  await type('о');
+  expect(announced()).toBe('');
 });
 
 // With JS off the listbox never renders, so the plain form is the whole feature.
