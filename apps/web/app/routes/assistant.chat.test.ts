@@ -7,9 +7,17 @@ import { throwingD1 } from '@sigma/test-support';
 
 // Every way a turn can fail, driven through React Router's own request handler, the real AI SDK loop
 // and the real D1 wrapper: each of them writes to the console by itself, which a test of our modules
-// alone would not see. Only the model at the far end is a double.
+// alone would not see. Only the far end is a double: the model, or the provider's HTTP answer when a
+// test sets no model and so gets the real adapter.
 const provider = vi.hoisted(() => ({ model: undefined as unknown }));
-vi.mock('@ai-sdk/openai', () => ({ createOpenAI: () => ({ chat: () => provider.model }) }));
+vi.mock('@ai-sdk/openai', async (importActual) => {
+  const actual = await importActual<typeof import('@ai-sdk/openai')>();
+  return {
+    createOpenAI: (settings: Parameters<typeof actual.createOpenAI>[0]) => ({
+      chat: (id: string) => provider.model ?? actual.createOpenAI(settings).chat(id),
+    }),
+  };
+});
 
 import * as route from './assistant.chat';
 
@@ -43,26 +51,35 @@ let written: unknown[][];
 
 beforeEach(() => {
   written = [];
+  provider.model = undefined;
   for (const method of METHODS) {
     vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void written.push(args));
   }
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-async function post(env: Record<string, unknown> = {}, path = '/assistant/chat') {
+async function send(env: Record<string, unknown>, path: string, signal?: AbortSignal) {
   const request = new Request(`https://sigma.test${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Ray': RAY },
     body: JSON.stringify({ messages: TURNS }),
+    signal,
   });
   // Descriptors, not a spread: a getter that throws must do so where the route reads it.
   const bindings = Object.defineProperties(
     { BGGPT_API_KEY: 'test', DB: throwingD1().db },
     Object.getOwnPropertyDescriptors(env),
   );
-  const response = await createRequestHandler(build, 'production')(request, {
+  return createRequestHandler(build, 'production')(request, {
     cloudflare: { env: bindings },
   } as unknown as AppLoadContext);
+}
+
+async function post(env: Record<string, unknown> = {}, path = '/assistant/chat') {
+  const response = await send(env, path);
   return { status: response.status, text: await response.text() };
 }
 
@@ -244,6 +261,150 @@ describe('a failing assistant turn keeps the conversation out of the log', () =>
           causes: [expect.objectContaining({ status: 400 }), { type: 'TypeError' }],
         }),
       ]);
+    },
+  );
+});
+
+// The SDK reports a failed model call as a part of the stream, through `onError`. A stream that breaks
+// off instead goes around `onError`, to whoever reads the body.
+describe('a stream that breaks off keeps the conversation from whoever reads it', () => {
+  const event = (delta: object) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`;
+  const TEXT = event({ content: 'Готово' });
+  // No function name: the adapter throws an error that holds the whole fragment.
+  const FRAGMENT = event({
+    tool_calls: [
+      {
+        index: 0,
+        type: 'function',
+        function: { arguments: JSON.stringify({ sql: `SELECT 1 /* ${EARLIER} */` }) },
+      },
+    ],
+  });
+
+  /** The provider's answer: one chunk per read, then `ending`. */
+  function provide(chunks: string[], ending: (body: ReadableStreamDefaultController) => unknown) {
+    const rest = [...chunks];
+    let signal: RequestInit['signal'];
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const next = rest.shift();
+        if (next === undefined) await ending(controller);
+        else controller.enqueue(new TextEncoder().encode(next));
+      },
+    });
+    const headers = { 'Content-Type': 'text/event-stream' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        signal = init.signal;
+        return new Response(body, { headers });
+      }),
+    );
+    return { aborted: () => signal?.aborted };
+  }
+  const close = (body: ReadableStreamDefaultController) => body.close();
+  const drop = (body: ReadableStreamDefaultController) =>
+    body.error(new TypeError(`terminated: ${EARLIER}`, { cause: rejected(500) }));
+
+  /** Reads the body as the server runtime does: what arrived, and the error it ended with. */
+  async function drain(response: Response) {
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let text = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return { text, error: undefined };
+        text += value;
+      }
+    } catch (error) {
+      return { text, error };
+    }
+  }
+
+  function expectSafe(error: unknown) {
+    expect(error).toBeInstanceOf(Error);
+    expect(inspect(error, { depth: Infinity, showHidden: true })).not.toMatch(/[а-я]|AI_|2031/i);
+    expect((error as Error).message).toBe('assistant stream failed');
+    expect(error).not.toHaveProperty('cause');
+  }
+
+  const cases = [
+    ['before the first part', [FRAGMENT], close, 'AI_InvalidResponseDataError'],
+    ['after a part was sent', [TEXT, FRAGMENT], close, 'AI_InvalidResponseDataError'],
+    // The adapter wraps this one in an error that holds the whole prompt.
+    ['when the connection drops', [TEXT], drop, 'AI_APICallError'],
+  ] as const;
+
+  it.each(cases)('%s (/assistant/chat)', async (_when, chunks, ending, type) => {
+    provide([...chunks], ending);
+    const response = await send({}, '/assistant/chat');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+    expect(response.headers.get('x-vercel-ai-ui-message-stream')).toBe('v1');
+    const { text, error } = await drain(response);
+    expect(text.includes('Готово')).toBe(chunks[0] === TEXT);
+    expectSafe(error);
+    expect(safeLines()).toEqual([
+      expect.objectContaining({ step: 'stream', requestId: RAY, type }),
+    ]);
+  });
+
+  it.each(cases)('%s (/assistant/chat.data)', async (_when, chunks, ending, type) => {
+    provide([...chunks], ending);
+    const { status, text } = await post({}, '/assistant/chat.data');
+    expect(status).toBe(500);
+    expect(text).toContain('Unexpected Server Error');
+    expect(text).not.toMatch(/[а-я]/i);
+    expect(safeLines()).toEqual([
+      expect.objectContaining({ step: 'stream', requestId: RAY, type }),
+    ]);
+    // React Router logs the error it was handed, which is ours.
+    const errors = written.flat().filter((value) => typeof value === 'object');
+    expect(errors).toHaveLength(1);
+    expectSafe(errors[0]);
+  });
+
+  it('with one line when onError has already logged the same error', async () => {
+    const error = rejected(500);
+    let reads = 0;
+    const stream = new ReadableStream<Chunk>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        reads += 1;
+        if (reads === 1) controller.enqueue({ type: 'error', error });
+        else controller.error(error);
+      },
+    });
+    provider.model = new MockLanguageModelV3({ doStream: async () => ({ stream }) });
+    const result = await drain(await send({}, '/assistant/chat'));
+    expect(result.text).toContain(UNAVAILABLE);
+    expectSafe(result.error);
+    expect(safeLines()).toHaveLength(1);
+  });
+
+  it.each(['cancels the body', 'only aborts the request'])(
+    'and nothing is logged when the client goes away and %s',
+    async (how) => {
+      const client = new AbortController();
+      // As fetch does, the body fails with the reason of the abort.
+      const { aborted } = provide([TEXT], async (body) => {
+        await new Promise((resolve) => client.signal.addEventListener('abort', resolve));
+        body.error(client.signal.reason);
+      });
+      const response = await send({}, '/assistant/chat', client.signal);
+      const reader = response.body!.getReader();
+      await reader.read();
+      client.abort(new Error(EARLIER));
+      if (how === 'cancels the body') await reader.cancel();
+      else {
+        reader.releaseLock();
+        await drain(response);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(aborted()).toBe(true);
+      expect(written).toEqual([]);
     },
   );
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { describeError, logAssistantError, requestIdOf } from './log-safety';
+import { describeError, logAssistantError, requestIdOf, withSafeBody } from './log-safety';
 
 const QUESTION = 'Колко плати Община Тест на „ТЕСТ ГРУП“ ЕООД?';
 
@@ -144,5 +144,69 @@ describe('requestIdOf', () => {
     expect(requestIdOf(request('0123456789abcdef'))).toBe('0123456789abcdef');
     expect(requestIdOf(request('kolko plati obshtina'))).toBeUndefined();
     expect(requestIdOf(request())).toBeUndefined();
+  });
+});
+
+describe('withSafeBody', () => {
+  const bytes = new TextEncoder().encode('data: 1\n\n');
+  const wrap = (source: UnderlyingDefaultSource<Uint8Array>) => {
+    const onFailure = vi.fn();
+    const init = { status: 207, statusText: 'Partial', headers: { 'X-Test': 'kept' } };
+    const stream = new ReadableStream<Uint8Array>(source, { highWaterMark: 0 });
+    return { onFailure, response: withSafeBody(new Response(stream, init), onFailure) };
+  };
+
+  it('keeps the status, the headers and the bytes', async () => {
+    let sent = 0;
+    const { onFailure, response } = wrap({
+      pull: (controller) => (sent++ < 2 ? controller.enqueue(bytes) : controller.close()),
+    });
+    expect([response.status, response.statusText]).toEqual([207, 'Partial']);
+    expect(response.headers.get('X-Test')).toBe('kept');
+    expect(await response.text()).toBe('data: 1\n\ndata: 1\n\n');
+    expect(onFailure).not.toHaveBeenCalled();
+    const empty = new Response(null, { status: 204 });
+    expect(withSafeBody(empty, onFailure)).toBe(empty);
+  });
+
+  it('asks the source only for what the client reads', async () => {
+    const pull = vi.fn((controller: ReadableStreamDefaultController) => controller.enqueue(bytes));
+    const reader = wrap({ pull }).response.body!.getReader();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(pull).not.toHaveBeenCalled();
+    await reader.read();
+    await reader.read();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(pull).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands the raw error to the caller and a constant one to the reader', async () => {
+    const raw = new Error(QUESTION, { cause: QUESTION });
+    const { onFailure, response } = wrap({
+      pull: () => {
+        throw raw;
+      },
+    });
+    const error: unknown = await response.text().catch((thrown: unknown) => thrown);
+    expect(error).toEqual(new Error('assistant stream failed'));
+    expect(error).not.toHaveProperty('cause');
+    expect(onFailure.mock.calls).toEqual([[raw]]);
+  });
+
+  it('passes a cancellation on, in the middle of a read too, and reports no failure', async () => {
+    const cancel = vi.fn();
+    const { onFailure, response } = wrap({ pull: () => new Promise(() => {}), cancel });
+    const reader = response.body!.getReader();
+    const pending = reader.read();
+    await reader.cancel('gone');
+    expect(await pending).toEqual({ done: true, value: undefined });
+    expect(cancel).toHaveBeenCalledWith('gone');
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('does not answer a cancellation with the raw error of a source that has failed', async () => {
+    const { onFailure, response } = wrap({ start: (body) => body.error(new Error(QUESTION)) });
+    await expect(response.body!.cancel()).resolves.toBeUndefined();
+    expect(onFailure).not.toHaveBeenCalled();
   });
 });

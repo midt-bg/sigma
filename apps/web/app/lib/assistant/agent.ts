@@ -16,7 +16,7 @@ import {
 import { buildSystemPrompt } from './system-prompt';
 import { EMIT_REPORT_JSON_SCHEMA } from './emit-report-schema';
 import { ASSISTANT_TOOLS, finalizeReport, type ToolContext } from './tools';
-import { logAssistantError } from './log-safety';
+import { logAssistantError, withSafeBody } from './log-safety';
 
 export interface AgentEnv {
   BGGPT_API_KEY: string;
@@ -89,7 +89,7 @@ export interface RunAssistantOptions {
 
 /**
  * One log line per stream failure. A model failure reaches both `onError` hooks below with the same
- * value; a rejected tool call reaches only the second one.
+ * value; a rejected tool call reaches only the second one, and a stream that breaks off neither.
  */
 function streamErrorLogger(requestId: string | undefined): (error: unknown) => void {
   const logged = new Set<unknown>();
@@ -125,7 +125,7 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
     // the provider's response body in its properties.
     onError: ({ error }) => logStreamError(error),
   });
-  return result.toUIMessageStreamResponse({
+  const response = result.toUIMessageStreamResponse({
     // Graceful degradation (§7): a BgGPT outage / rate-limit / timeout surfaces mid-stream as a
     // readable Bulgarian line instead of a broken connection. The SDK default redacts the error to
     // "An error occurred." to avoid leaking server details — we log what kind of
@@ -135,5 +135,9 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
       logStreamError(error);
       return 'Асистентът временно не е достъпен. Опитай отново след малко.';
     },
+  });
+  return withSafeBody(response, (error) => {
+    // A client that went away is not a failure.
+    if (!opts.abortSignal?.aborted) logStreamError(error);
   });
 }

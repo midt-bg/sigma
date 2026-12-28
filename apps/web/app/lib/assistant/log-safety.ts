@@ -216,3 +216,39 @@ export function logAssistantError(
   if (attempt === undefined) console.error(line);
   else console.warn(line);
 }
+
+/**
+ * The same response, whose body can fail only with an error that says nothing about the turn. A stream
+ * the AI SDK breaks off (a malformed tool call, a dropped connection) bypasses its `onError` hooks and
+ * hands the raw error to whoever reads the body: React Router logs it whole for `.data`, and otherwise
+ * the Workers runtime receives it. `onFailure` gets the raw error; the reader never does.
+ */
+export function withSafeBody(response: Response, onFailure: (error: unknown) => void): Response {
+  const reader = response.body?.getReader();
+  if (!reader) return response;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let part: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          part = await reader.read();
+        } catch (error) {
+          if (!cancelled) onFailure(error);
+          throw new Error('assistant stream failed');
+        }
+        if (cancelled) return;
+        if (part.done) controller.close();
+        else controller.enqueue(part.value);
+      },
+      async cancel(reason) {
+        cancelled = true;
+        // Rejects with the raw error if the source had already failed; nobody is left to be told.
+        await reader.cancel(reason).catch(() => undefined);
+      },
+    },
+    // Read ahead of the client no more than the SDK's own body does.
+    { highWaterMark: 0 },
+  );
+  return new Response(body, response);
+}
