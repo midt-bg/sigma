@@ -182,7 +182,7 @@ const CONFLICT_BADGE = `EXISTS (
 // of which re-ranked every match — and a rare kind (the officials) walked the whole ranked list of a short
 // prefix to find its six. Ties in bm25 are common (contracts with the same subject); `rowid` breaks them
 // the way those per-kind statements did, so the same rows come back. Binds: match, and with `withExactName`
-// exactNameQuery, whose authorities come back too, wherever they rank.
+// exactNameQuery, whose authorities come back too, wherever they rank; it is read only when an authority matches.
 //
 // Built with or without the badge. The badge reads BOTH свързани-лица migrations — interest_links (0003)
 // and interest_link_evidence (0006) — and on an env where either is unapplied it would make the ENTIRE
@@ -210,7 +210,7 @@ FROM ranked
 JOIN search_index si ON si.rowid = ranked.rid
 LEFT JOIN company_totals ct ON ranked.kind = 'company' AND ct.bidder_id = si.ref
 WHERE ranked.rn <= CASE ranked.kind ${GROUPS.map((g) => `WHEN '${g.kind}' THEN ${poolSize(g)}`).join(' ')} ELSE 0 END${
-  withExactName ? ' OR ranked.rid IN (SELECT rid FROM exact)' : ''
+  withExactName ? " OR (ranked.kind = 'authority' AND ranked.rid IN (SELECT rid FROM exact))" : ''
 }
 ORDER BY ranked.kind, ranked.rn`;
 
@@ -239,7 +239,8 @@ function exactNameQuery(typed: string): string | null {
   return `title : ^"${words.slice(0, EXACT_NAME_WORDS).map(asIndexed).join(' ')}"`;
 }
 
-// The authority named exactly as typed first; every other one keeps its bm25 place.
+// Every authority named exactly as typed first, for many towns have one of the same name; the others keep their
+// bm25 place.
 function rankAuthorities(rows: HitRow[], typed: string): HitRow[] {
   const key = nameKey(typed);
   const exact = new Set(rows.filter((r) => nameKey(r.title) === key));

@@ -352,6 +352,17 @@ describe('search() puts the authority named exactly as typed first', () => {
     expect((await shown(authorities([...others, name]), typed))[0]).toBe(name);
   });
 
+  // Many towns have an institution of the same name: whoever types it means any of them.
+  it.each(['Детска градина Перце', 'Детска градина № 7'])(
+    'every one of the authorities that share the name typed: %s',
+    async (name) => {
+      const others = Array.from({ length: 6 }, (_, i) => `${name} ${name} ${i}`);
+      const sqlite = authorities([...others, name, name]);
+      const all = (await shown(sqlite, name)).map((title) => title === name);
+      expect(all).toEqual([true, true, false, false, false, false]);
+    },
+  );
+
   it('does not run two numbers together', async () => {
     const sqlite = authorities(['Детска градина 12', 'Детска градина 1 2']);
     expect((await shown(sqlite, 'детска градина 1 2'))[0]).toBe('Детска градина 1 2');
