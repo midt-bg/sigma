@@ -182,10 +182,12 @@ export interface AuthorityPlansAndActive {
   year: number;
   activeCount: number;
   activeOpenCount: number;
-  activeValueEur: number;
+  /** Null when none of the tenders has a forecast. */
+  activeValueEur: number | null;
   upcomingActive: ActiveTenderListItem[];
   planCount: number;
-  planValueEur: number;
+  /** Null when none of the planned items has a forecast. */
+  planValueEur: number | null;
   topPlans: ProcurementPlanListItem[];
 }
 
@@ -847,12 +849,12 @@ export async function getAuthorityPlansAndActive(
       .prepare(
         `SELECT COUNT(*) AS n,
                 COALESCE(SUM(CASE WHEN status_code = 1 THEN 1 ELSE 0 END), 0) AS open_n,
-                COALESCE(SUM(estimated_value_eur), 0) AS total_eur
+                SUM(estimated_value_eur) AS total_eur
          FROM active_tenders
          WHERE buyer_eik = ?`,
       )
       .bind(cleanEik)
-      .first<{ n: number; open_n: number; total_eur: number }>(),
+      .first<{ n: number; open_n: number; total_eur: number | null }>(),
     db
       .prepare(
         `SELECT t.tender_id, t.published_tender_id, t.special_number, t.buyer_eik, t.authority_id,
@@ -874,12 +876,12 @@ export async function getAuthorityPlansAndActive(
       .all<ActiveTenderDbRow>(),
     db
       .prepare(
-        `SELECT COUNT(*) AS n, COALESCE(SUM(estimated_value_eur), 0) AS total_eur
+        `SELECT COUNT(*) AS n, SUM(estimated_value_eur) AS total_eur
          FROM procurement_plans
          WHERE buyer_eik = ? AND year = ?`,
       )
       .bind(cleanEik, year)
-      .first<{ n: number; total_eur: number }>(),
+      .first<{ n: number; total_eur: number | null }>(),
     db
       .prepare(
         `SELECT p.item_id, p.plan_id, p.year, p.plan_version, p.order_number,
@@ -907,10 +909,10 @@ export async function getAuthorityPlansAndActive(
     year,
     activeCount: activeAgg!.n,
     activeOpenCount: activeAgg!.open_n,
-    activeValueEur: activeAgg!.total_eur,
+    activeValueEur: activeAgg!.n > 0 ? activeAgg!.total_eur : 0,
     upcomingActive: activeRows.results.map(toActiveTenderItem),
     planCount: planAgg!.n,
-    planValueEur: planAgg!.total_eur,
+    planValueEur: planAgg!.n > 0 ? planAgg!.total_eur : 0,
     topPlans: planRows.results.map(toPlanItem),
   };
 }

@@ -384,6 +384,25 @@ describe('getAuthorityPlansAndActive', () => {
     // Sorted by estimated_value_eur DESC
     expect(summary.topPlans.map((p) => p.itemId)).toEqual([1, 2]);
   });
+
+  it('has no forecast, not one of zero, when none of the records has it', async () => {
+    const { sqlite, db } = createTestDb();
+    seedFixture(sqlite);
+    sqlite.exec(`UPDATE active_tenders SET estimated_value_eur = NULL;
+      UPDATE procurement_plans SET estimated_value_eur = NULL`);
+    expect(await getAuthorityPlansAndActive(db, '999000101', 2027)).toMatchObject({
+      activeCount: 2,
+      activeValueEur: null,
+      planCount: 2,
+      planValueEur: null,
+    });
+    expect(await getAuthorityPlansAndActive(db, '999000199', 2027)).toMatchObject({
+      activeCount: 0,
+      activeValueEur: 0,
+      planCount: 0,
+      planValueEur: 0,
+    });
+  });
 });
 
 describe('streamProcurementPlansCsv and streamActiveTendersCsv', () => {
