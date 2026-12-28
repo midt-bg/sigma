@@ -7,13 +7,15 @@
 
 ## Къде се докладва
 
-| какво                                                                       | къде                                                                                                                                                 |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| уязвимост или инцидент със сигурността                                      | GOVCERT, официалният канал за киберсигурност: [cert@govcert.bg](mailto:cert@govcert.bg) или [формата за контакт](https://www.govcert.bg/contact-us/) |
-| всичко останало: грешка в данните, достъпност, лични данни, въпрос за сайта | [contact@midt.government.bg](mailto:contact@midt.government.bg) или [issue по шаблон](https://github.com/midt-bg/sigma/issues/new/choose)            |
+| какво                                                                                           | къде                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| уязвимост или инцидент със сигурността                                                          | GOVCERT, официалният канал за киберсигурност: [cert@govcert.bg](mailto:cert@govcert.bg) или [формата за контакт](https://www.govcert.bg/contact-us/) |
+| сигнал, който съдържа лични данни, ваши или чужди, включително искане за поправка или изтриване | само [contact@midt.government.bg](mailto:contact@midt.government.bg), **не** в публичен issue                                                        |
+| грешка в данните, достъпност или въпрос за сайта, без лични данни                               | [contact@midt.government.bg](mailto:contact@midt.government.bg) или [issue по шаблон](https://github.com/midt-bg/sigma/issues/new/choose)            |
 
 Можете да пишете на български или на английски. Нищо в този проект не препраща сигнала вместо вас:
-изпращате го вие, а обработката му следва реда на GOVCERT. Проектът не обявява срок за отговор.
+изпращате го вие. Редът на GOVCERT важи само за сигналите за киберсигурност; останалите ги получава екипът
+на общия контакт. Проектът не обявява срок за отговор.
 
 ## Какво да напишете
 
@@ -65,13 +67,15 @@ privately, as set out below.
 
 ## Where to report
 
-| what                                                                                         | where                                                                                                                                             |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| a vulnerability or a security incident                                                       | GOVCERT, the official cybersecurity channel: [cert@govcert.bg](mailto:cert@govcert.bg) or the [contact page](https://www.govcert.bg/contact-us/)  |
-| anything else: an error in the data, accessibility, personal data, a question about the site | [contact@midt.government.bg](mailto:contact@midt.government.bg) or an [issue from a template](https://github.com/midt-bg/sigma/issues/new/choose) |
+| what                                                                                                      | where                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a vulnerability or a security incident                                                                    | GOVCERT, the official cybersecurity channel: [cert@govcert.bg](mailto:cert@govcert.bg) or the [contact page](https://www.govcert.bg/contact-us/)  |
+| a report that contains personal data, yours or anyone else's, including a request to correct or delete it | only [contact@midt.government.bg](mailto:contact@midt.government.bg), **not** a public issue                                                      |
+| an error in the data, accessibility or a question about the site, without personal data                   | [contact@midt.government.bg](mailto:contact@midt.government.bg) or an [issue from a template](https://github.com/midt-bg/sigma/issues/new/choose) |
 
-You can write in Bulgarian or English. Nothing in this project forwards a report for you: you send it, and
-it is handled by GOVCERT's own procedure. The project does not state a response time.
+You can write in Bulgarian or English. Nothing in this project forwards a report for you: you send it.
+GOVCERT's procedure applies to cybersecurity reports only; the rest are received by the team at the general
+contact. The project does not state a response time.
 
 ## What to include
 
