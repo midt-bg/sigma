@@ -528,6 +528,36 @@ describe('the shared budget of model calls (issue #135)', () => {
     ]);
   });
 
+  it.each([
+    ['late', () => new Promise<void>((resolve) => setTimeout(resolve, 2_500))],
+    ['with an error', () => Promise.reject(new Error(`загуба: ${EARLIER}`))],
+  ])(
+    'refuses the step whose count is confirmed %s, once, and leaves the finished report',
+    async (_, acknowledge) => {
+      const { bucket, objects } = memoryBucket();
+      let puts = 0;
+      const put = async (...args: Parameters<typeof bucket.put>) => {
+        const written = await bucket.put(...args);
+        puts += 1;
+        if (puts === 2) await acknowledge();
+        return written;
+      };
+      const fetchMock = answerWith(report, text);
+      const { status, text: body } = await post({ REPORTS: { ...bucket, put } });
+      expect(status).toBe(200);
+      expect(body).toContain('"ok":true,"report":{"title":"Първа справка"');
+      expect(body).toContain(UNAVAILABLE);
+      expect(body).not.toContain('загуба');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(puts).toBe(2);
+      expect(recorded(objects)).toEqual([2]);
+      expect(safeLines()).toEqual([
+        expect.objectContaining({ type: 'ModelQuotaError', code: 'quota_unavailable' }),
+      ]);
+    },
+    15_000,
+  );
+
   it('spends nothing for a visitor who leaves while the call is being counted', async () => {
     const { bucket, objects } = memoryBucket();
     const client = new AbortController();

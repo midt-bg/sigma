@@ -128,6 +128,35 @@ describe('the shared budget of model calls (issue #135)', () => {
     }
   });
 
+  describe('when a write is recorded but not confirmed', () => {
+    const acknowledgements: [string, () => Promise<void>][] = [
+      ['late', () => new Promise((resolve) => setTimeout(resolve, 2_500))],
+      ['with an error', () => Promise.reject(new Error('the connection was lost'))],
+    ];
+    it.each(acknowledgements)(
+      '%s, refuses at once and wastes one place',
+      async (_, acknowledge) => {
+        const { bucket, objects } = memoryBucket();
+        const put = vi.fn(async (...args: Parameters<typeof bucket.put>) => {
+          const written = await bucket.put(...args);
+          await acknowledge();
+          return written;
+        });
+        const env = { REPORTS: { ...bucket, put } as typeof bucket, BGGPT_DAILY_CALLS: '2' };
+        const wait = vi.fn(noWait);
+        const call = outcomes([takeModelCall(env, { wait })]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(await call).toEqual(['quota_unavailable']);
+        expect(put).toHaveBeenCalledTimes(1);
+        expect(wait).not.toHaveBeenCalled();
+        expect(JSON.parse(objects.get(DAY)!)).toMatchObject({ calls: 1, minuteCalls: 1 });
+        expect(vi.getTimerCount()).toBe(0);
+        // The other place is still there.
+        expect(await take({ ...env, REPORTS: bucket })).toBe('ok');
+      },
+    );
+  });
+
   it('stops with the request, in a read or in a wait, and spends nothing more', async () => {
     const gone = new Error('the visitor left');
     const abortDuring = async (get: () => Promise<null>) => {

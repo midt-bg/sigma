@@ -5,14 +5,16 @@
 // write: R2 is strongly consistent, so of several isolates that read the same count one succeeds and the
 // others read again. It outlives deploys and restarts, and needs no new binding. The price is one read and
 // one write per model call, and a limit: R2 takes about one write a second to the same object, which is some
-// 60 calls a minute if they come evenly. Calls that come together wait, then are refused (README.md has the
-// figures); a site that expects a rush needs a Durable Object here.
+// 60 calls a minute if they come evenly. It fails a write that comes sooner, and that call is refused, so even
+// two calls in the same second can cost one of them (README.md has the figures). A site that expects a rush
+// needs a Durable Object here.
 //
 // The bucket also is for reports: a route that serves them must allow only their own prefix.
 //
-// Fails closed: no cap, no bucket, a damaged count or a write that keeps failing all refuse the call. A call
+// Fails closed: no cap, no bucket, a damaged count or a bucket that keeps failing all refuse the call. A call
 // is counted before it is made, and again if the day or the minute ended while it was being counted, so a
-// crash or a slow bucket can only overcount.
+// crash or a slow bucket can only overcount. A write that fails or times out may still have counted the
+// call, so it is not repeated: the call is refused at once and wastes at most one place in a period.
 
 export interface ModelQuotaEnv {
   REPORTS?: Pick<R2Bucket, 'get' | 'put'>;
@@ -138,8 +140,13 @@ export async function takeModelCall(
 
       const next: Count = { calls, minute, minuteCalls: minuteCalls + 1 };
       const onlyIf = stored ? { etagMatches: stored.etag } : { etagDoesNotMatch: '*' };
-      const written = await inTime(bucket.put(key, JSON.stringify(next), { onlyIf }), signal);
-      if (!written) continue;
+      const written = await inTime(bucket.put(key, JSON.stringify(next), { onlyIf }), signal).catch(
+        (error: unknown) => {
+          if (signal?.aborted) throw error;
+          throw new ModelQuotaError('quota_unavailable', error); // counted or not, nobody knows
+        },
+      );
+      if (!written) continue; // another client was first, and nothing was counted
       // The call is made now, so it must be counted in the period that is running now.
       if (currentMinute() <= minute) return;
       countedDay = day;
