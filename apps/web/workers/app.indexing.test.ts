@@ -92,7 +92,7 @@ const ctx = {
 const limit = vi.fn(async () => ({ success: true }));
 const limiter = { limit } as RateLimit;
 const { db: DB } = fakeD1([
-  { when: 'FROM home_totals', first: { as_of: null, refreshed_at: null } },
+  { when: 'FROM home_totals', first: { as_of: null, refreshed_at: '2026-01-01' } },
   { when: 'ORDER BY bidder_id LIMIT ?', all: [] },
 ]);
 const csv = 'eik,name\n';
