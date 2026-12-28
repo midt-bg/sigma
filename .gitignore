@@ -13,6 +13,9 @@ build/
 coverage/
 # rendered by scripts/check-coverage.mjs for the CI artifact/PR comment
 /coverage-summary.md
+# Playwright, apps/web/e2e
+playwright-report/
+test-results/
 
 # Cloudflare / wrangler
 .wrangler/

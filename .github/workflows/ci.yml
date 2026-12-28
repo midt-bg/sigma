@@ -143,6 +143,36 @@ jobs:
           pnpm check:docs:test
           pnpm check:docs
 
+  # Browser checks (#95): the production build in local workerd, on a database of invented records, driven by
+  # Chromium: search, filters, CSV, a contract, the phone menu, and axe on every kind of page. It reaches no
+  # Cloudflare account and needs no secret. A job of its own, so `check` does not wait for a browser.
+  browser:
+    runs-on: ubuntu-latest
+    # A ceiling for a hung download or browser, set without a measured run on GitHub.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        run: pnpm --filter @sigma/web exec playwright install --with-deps --only-shell chromium
+      - name: Browser checks
+        run: pnpm test:e2e
+      # It holds the failed checks: their code, screenshots and traces (pages, requests, console) of the site with
+      # the invented records. The commit and the pull request are left out in playwright.config.ts.
+      - name: Upload the report of a failed run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-report
+          path: apps/web/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Sticky PR comment with the coverage table (#93). Same-repo PRs only: fork
   # PRs get a read-only token no matter what `permissions:` says, so for them
   # the table lives in the step summary + artifact instead. `always()` so the

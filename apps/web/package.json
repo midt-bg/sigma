@@ -9,6 +9,7 @@
     "preview": "react-router build && vite preview",
     "deploy": "react-router build && node ../../scripts/wrangler-render.mjs build/server/wrangler.json && wrangler deploy --config build/server/wrangler.deploy.json",
     "test": "vitest run --config vitest.config.ts",
+    "test:e2e": "react-router build && node e2e/prepare.mjs && playwright test",
     "typecheck": "wrangler types && react-router typegen && tsc -b",
     "cf-typegen": "wrangler types"
   },
@@ -28,7 +29,9 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
     "@cloudflare/vite-plugin": "^1.64.0",
+    "@playwright/test": "^1.62.1",
     "@react-router/dev": "7.18.7",
     "@sigma/test-support": "workspace:*",
     "@tailwindcss/vite": "^4.3.5",
