@@ -14,7 +14,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { d1FromSqlite } from '@sigma/test-support';
 import { search, SEARCH_RANKED_SQL, SEARCH_RANKED_SQL_NO_CONFLICT } from './queries/search';
 
@@ -375,17 +375,10 @@ describe('search() puts the authorities that say the searched words once before 
   });
 
   it('still reads the index once for all groups', async () => {
-    const sqlite = authorities([LIST, LONG]);
-    const db = d1FromSqlite(sqlite);
-    const asked: string[] = [];
-    const counting = {
-      prepare: (sql: string) => {
-        asked.push(sql);
-        return db.prepare(sql);
-      },
-    } as unknown as D1Database;
-    await search(counting, 'детска градина');
-    expect(asked.filter((sql) => sql.includes('MATCH'))).toHaveLength(1);
+    const db = d1FromSqlite(authorities([LIST, LONG]));
+    const prepare = vi.spyOn(db, 'prepare');
+    await search(db, 'детска градина');
+    expect(prepare.mock.calls.filter(([sql]) => sql.includes('MATCH'))).toHaveLength(1);
   });
 });
 
