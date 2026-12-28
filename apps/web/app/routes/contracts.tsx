@@ -1,40 +1,33 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
-import { count, date, money, moneyBare, plural } from '@sigma/shared';
-import {
-  contractsSummary,
-  getContractFacets,
-  listContracts,
-  getDb,
-  normalizeContractSort,
-} from '@sigma/db';
+import { PROCEDURE_GROUPS } from '@sigma/config';
+import { count, date, hasSearchableTerms, money, moneyBare, plural } from '@sigma/shared';
+import { contractsSummary, getContractFacets, listContracts, getDb } from '@sigma/db';
 import type { Route } from './+types/contracts';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { DataStateNotice } from '../components/DataStateNotice';
+import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
 import { Pagination } from '../components/Pagination';
 import { Abbr, Callout } from '../components/ui';
 import {
   buildSectorGroup,
+  CONTRACT_VALUE_BUCKETS,
   contractListFilters,
-  getMulti,
+  filledParams,
   leaderboardRankOffset,
   pageNav,
+  searchHref,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
+import { activeFilters } from '../lib/active-filters';
+import { dataState, isTotalUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
 import { FRAMEWORK_HINT, UNVERIFIED_HINT } from '../lib/contractValue';
-
-const VALUE_BUCKETS = [
-  { value: 'lt100k', label: 'Под 100 хил. €' },
-  { value: '100k-1m', label: '100 хил. – 1 млн. €' },
-  { value: '1m-10m', label: '1 – 10 млн. €' },
-  { value: '10m-100m', label: '10 – 100 млн. €' },
-  { value: 'gt100m', label: 'Над 100 млн. €' },
-];
 
 export function meta({ matches }: Route.MetaArgs) {
   return seoMeta({
@@ -49,7 +42,7 @@ export function meta({ matches }: Route.MetaArgs) {
 export const headers = cached(1800);
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const sp = new URL(request.url).searchParams;
+  const sp = filledParams(new URL(request.url).searchParams);
   // Filters come from the shared parser so the HTML list and the CSV export apply an identical set
   // (issue #138); only pagination is route-specific here.
   const params = {
@@ -60,7 +53,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const { env } = context.cloudflare;
   const db = getDb(env);
   // Page `Cache-Control` (publicCache(1800)) memoises full responses at the edge — no per-query cache.
-  return withDbRetry(async () => {
+  const { result, facets } = await withDbRetry(async () => {
     const [summary, facets] = await Promise.all([
       contractsSummary(db, params),
       getContractFacets(db),
@@ -68,12 +61,25 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const result = await listContracts(db, params, summary);
     return { result, facets };
   });
+  const { state, missing } = await dataState(db, context, {
+    empty: facets.procedures.length === 0 ? ['contracts'] : [],
+    noMatch: result.total === 0 && hasSearchableTerms(params.q ?? ''),
+  });
+  return { result, facets, state, missing };
 }
 
 export default function Contracts({ loaderData }: Route.ComponentProps) {
-  const { result, facets } = loaderData;
-  const [sp] = useSearchParams();
-  const sort = normalizeContractSort(sp.get('sort'));
+  const { result, facets, state, missing } = loaderData;
+  const noCounts = missing.length > 0;
+  const sp = filledParams(useSearchParams()[0]);
+  const filters = contractListFilters(sp);
+  const { sort } = filters;
+  const noTotal = isTotalUnknown(state, {
+    total: result.total,
+    // Without its rollup the headline is counted from the contracts (contractsSummary).
+    live: true,
+    searched: hasSearchableTerms(filters.q ?? ''),
+  });
   const nav = pageNav({
     base: sp,
     total: result.total,
@@ -82,55 +88,64 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
     prevCursor: result.prevCursor,
   });
   const csvHref = `/contracts.csv${withParams(sp, { cursor: null, page: null })}`;
-  const fAuthority = sp.get('authority');
-  const fBidder = sp.get('bidder');
+  const fAuthority = filters.authority;
+  const fBidder = filters.bidder;
   const filtered = fAuthority || fBidder;
   // „Само една оферта" has no control in the rail (the home page links straight to it), so the list must
   // say it is narrowed and offer the way out.
-  const fOneOffer = sp.get('bids') === '1';
+  const fOneOffer = filters.bids === 'one';
   // A filtered view shares one authority/bidder across every row, so the name is taken from the
   // first result (null when the filter combined with others yields no rows — then show the label only).
   const filterAuthorityName = fAuthority ? (result.items[0]?.authorityName ?? null) : null;
   const filterBidderName = fBidder ? (result.items[0]?.bidderDisplayName ?? null) : null;
   const busy = useNavigation().state !== 'idle';
 
-  const groups: FilterGroup[] = [
+  const rail: FilterGroup[] = [
     buildSectorGroup(
       facets.sectors.map((s) => ({ value: s.value, label: s.label, count: s.count })),
-      getMulti(sp, 'sector'),
+      filters.sectors,
     ),
     {
       key: 'procedure',
       label: 'Процедура',
       type: 'checkbox',
-      selected: getMulti(sp, 'procedure'),
-      options: facets.procedures.map((p) => ({ value: p.value, label: p.label, count: p.count })),
+      selected: filters.procedureGroups,
+      options: noCounts
+        ? PROCEDURE_GROUPS.map((p) => ({ value: p.key, label: p.label, count: null }))
+        : facets.procedures.map((p) => ({ value: p.value, label: p.label, count: p.count })),
     },
     {
       key: 'year',
       label: 'Година',
       type: 'checkbox',
-      selected: getMulti(sp, 'year'),
+      selected: filters.years,
       options: facets.years.map((y) => ({ value: y.value, label: y.label, count: y.count })),
     },
     {
       key: 'value',
       label: 'Стойност (в евро)',
       type: 'radio',
-      selected: sp.get('value') ? [sp.get('value')!] : [],
-      options: VALUE_BUCKETS,
+      selected: filters.valueBucket ? [filters.valueBucket] : [],
+      options: [...CONTRACT_VALUE_BUCKETS],
     },
     {
       key: 'eu',
       label: 'Финансиране от ЕС',
       type: 'radio',
-      selected: sp.get('eu') ? [sp.get('eu')!] : [],
+      selected: filters.eu ? [filters.eu] : [],
       options: [
         { value: 'eu', label: 'Само с финансиране от ЕС' },
         { value: 'national', label: 'Само без финансиране от ЕС' },
       ],
     },
   ];
+  // The rail as the list applies it, and what the address asks for that the rail would not show.
+  const { groups, applied, ignored } = activeFilters(sp, rail, [
+    { key: 'q', label: 'Търсене', selected: filters.q },
+    { key: 'authority', label: 'Институция', selected: fAuthority },
+    { key: 'bidder', label: 'Компания', selected: fBidder },
+    { key: 'bids', label: 'Брой оферти', selected: fOneOffer ? '1' : null },
+  ]);
 
   const startRank = leaderboardRankOffset(nav.page, PAGE_SIZE.contracts);
 
@@ -139,13 +154,19 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
       <Breadcrumbs items={[{ label: 'Начало', to: '/' }, { label: 'Договори' }]} />
       <main id="main">
         <PageHeader
-          kicker={`${count(result.total)} ${plural(result.total, 'договор', 'договора')}${fOneOffer ? ' с една оферта' : ''}`}
+          kicker={`${noTotal ? '—' : count(result.total)} ${plural(result.total, 'договор', 'договора')}${fOneOffer ? ' с една оферта' : ''}`}
           title="Договори"
           lede="Всеки сключен договор по обществена поръчка. Всяко обобщение другаде в платформата — обща сума за институция, за компания или поток между двете — се свежда точно до този списък. Филтрите остават в адреса."
         />
 
         <div className="split">
-          <FilterRail groups={groups} sort={sort} clearHref="/contracts" csvHref={csvHref} />
+          <FilterRail
+            groups={groups}
+            sort={sort}
+            clearHref="/contracts"
+            csvHref={csvHref}
+            countScope="Общо в базата"
+          />
           <section id="results" tabIndex={-1}>
             <ListControls
               base={sp}
@@ -160,9 +181,9 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
               count={
                 <>
                   {plural(result.total, 'Намерен', 'Намерени')}{' '}
-                  <strong>{count(result.total)}</strong>{' '}
+                  <strong>{noTotal ? '—' : count(result.total)}</strong>{' '}
                   {plural(result.total, 'договор', 'договора')} ·{' '}
-                  <strong>{money(result.valueEur)}</strong>
+                  <strong>{noTotal ? '—' : money(result.valueEur)}</strong>
                   {result.suspect > 0 && (
                     <>
                       {' '}
@@ -178,14 +199,15 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
 
             {sort === 'value-asc' && (
               <p className="small muted">
-                В тази подредба не са договорите с вероятно грешна стойност (⚠): с най-ниските суми
-                напред те биха запълнили първите страници с 0 €. Виж ги в останалите подредби.
+                Договорите с вероятно грешна стойност (⚠) са в края на тази подредба, след
+                договорите без стойност: с най-ниските суми напред те биха запълнили първите
+                страници с 0 €.
               </p>
             )}
             {sort === 'date-desc' && (
               <p className="small muted">
-                В тази подредба не са договорите с дата на сключване в бъдещето — грешка в
-                източника. Виж ги в подредба „стари“.
+                Договорите с дата на сключване в бъдещето — грешка в източника — са в края на тази
+                подредба, след договорите без дата.
               </p>
             )}
 
@@ -233,9 +255,17 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
               </p>
             )}
 
+            <DataStateNotice
+              state={state}
+              page="contracts"
+              withoutSearch={`/contracts${searchHref(sp, '')}`}
+            />
+            <ActiveFilterNotes applied={applied} ignored={ignored} />
+
             {result.items.length === 0 ? (
               <p className="muted">
-                Няма резултати за избраните филтри. <Link to="/contracts">Изчисти филтрите</Link>
+                {!noTotal && state !== 'empty' && 'Няма резултати за избраните филтри. '}
+                <Link to="/contracts">Изчисти филтрите</Link>
               </p>
             ) : (
               <div className="table-wrap tbl-cards" aria-busy={busy || undefined}>

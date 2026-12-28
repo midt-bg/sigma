@@ -2,9 +2,20 @@
 // view has a shareable, reproducible address (a methodology principle). Formatting helpers live in
 // @sigma/shared; this module is only about reading/writing the URL.
 
-import { CPV_CATEGORIES, CPV_SECTORS, PROCEDURE_GROUPS, categoryForDivision } from '@sigma/config';
+import {
+  AUTHORITY_TYPES,
+  CPV_CATEGORIES,
+  CPV_SECTORS,
+  PROCEDURE_GROUPS,
+  categoryForDivision,
+} from '@sigma/config';
 import type { EntityKind } from '@sigma/api-contract';
-import { normalizeAuthoritySort, normalizeCompanySort, normalizeContractSort } from '@sigma/db';
+import {
+  normalizeAuthoritySort,
+  normalizeCompanySort,
+  normalizeContractSort,
+  normalizeEu,
+} from '@sigma/db';
 import type { CpvCategory } from '@sigma/config';
 import type { FilterCategory, FilterGroup, FilterOption } from '../components/FilterRail';
 import { CANONICAL_QUERY_PARAMS } from './query-params';
@@ -14,8 +25,8 @@ export const MAX_MULTI_VALUES = 50;
 
 // Each value is a bound parameter and D1 takes at most 100 per query. The lists' sector (≤ 45 known),
 // procedure (≤ 7 groups, 21 types) and these caps keep the widest list query under it. Sixteen years is
-// far more than the coverage window offers; there are seven authority types.
-const MAX_VALUES: Record<string, number> = { year: 16, type: 7 };
+// far more than the coverage window offers; there are three kinds of company and seven of authority.
+const MAX_VALUES: Record<string, number> = { year: 16, kind: 3, type: 7 };
 
 const KNOWN_SECTORS = new Set(CPV_SECTORS.map((s) => s.code));
 const KNOWN_PROCEDURES = new Set<string>(PROCEDURE_GROUPS.map((g) => g.key));
@@ -27,16 +38,68 @@ function allowedMulti(key: string, value: string): boolean {
   return true;
 }
 
-/** Parse a repeated/CSV multi-value param (`?year=2025&year=2024` or `?year=2025,2024`) to a string[]. */
-export function getMulti(params: URLSearchParams, key: string): string[] {
+// The kinds a list can be narrowed to. A value outside them matches nothing: beside a known one it changes nothing
+// and is left out, alone it is kept, or an old address with no rows would turn into the whole list.
+const KNOWN_KINDS: Record<string, ReadonlySet<string>> = {
+  kind: new Set<EntityKind>(['company', 'consortium', 'framework_parties']),
+  type: new Set(Object.keys(AUTHORITY_TYPES)),
+};
+
+function applicable(key: string, values: string[]): string[] {
+  const kinds = KNOWN_KINDS[key];
+  if (!kinds) return values.filter((v) => allowedMulti(key, v));
+  const known = values.filter((v) => kinds.has(v));
+  return known.length ? known : values;
+}
+
+/** Every value the address gives a multi-value param, once each, before any of them is checked. */
+export function rawMulti(params: URLSearchParams, key: string): string[] {
   const all = params
     .getAll(key)
     .flatMap((v) => v.split(','))
     .map((v) => v.trim())
     .filter(Boolean);
-  return Array.from(new Set(all))
-    .filter((v) => allowedMulti(key, v))
-    .slice(0, MAX_VALUES[key] ?? MAX_MULTI_VALUES);
+  return Array.from(new Set(all));
+}
+
+/** Parse a repeated/CSV multi-value param (`?year=2025&year=2024` or `?year=2025,2024`) to a string[]. */
+export function getMulti(params: URLSearchParams, key: string): string[] {
+  return applicable(key, rawMulti(params, key)).slice(0, MAX_VALUES[key] ?? MAX_MULTI_VALUES);
+}
+
+/**
+ * The address without its empty values, which is how every link a list builds writes it (withParams). A list has to
+ * read it so as well: of `?value=&value=lt100k` it used to take the empty value, while its own CSV link asked for
+ * the other one.
+ */
+export function filledParams(sp: URLSearchParams): URLSearchParams {
+  return new URLSearchParams([...sp].filter(([, value]) => value !== ''));
+}
+
+export interface Choice {
+  value: string;
+  label: string;
+}
+
+export const CONTRACT_VALUE_BUCKETS: readonly Choice[] = [
+  { value: 'lt100k', label: 'Под 100 хил. €' },
+  { value: '100k-1m', label: '100 хил. – 1 млн. €' },
+  { value: '1m-10m', label: '1 – 10 млн. €' },
+  { value: '10m-100m', label: '10 – 100 млн. €' },
+  { value: 'gt100m', label: 'Над 100 млн. €' },
+];
+
+export const COMPANY_COUNT_BUCKETS: readonly Choice[] = [
+  { value: '1', label: '1 договор' },
+  { value: '2-5', label: '2–5' },
+  { value: '6-20', label: '6–20' },
+  { value: '21-100', label: '21–100' },
+  { value: '100+', label: '100+' },
+];
+
+/** The param's value when it is one of the choices. The first one counts; anything else is no filter. */
+function oneOf(value: string | null, choices: readonly Choice[]): string | null {
+  return choices.some((choice) => choice.value === value) ? value : null;
 }
 
 /**
@@ -47,14 +110,15 @@ export function getMulti(params: URLSearchParams, key: string): string[] {
  * the only route-specific extras are pagination (`cursor`, `pageSize`), which the CSV does not use.
  * Keep the keys aligned with @sigma/db CONTRACT_FILTER_KEYS (the csv-export cache classifier guards it).
  */
-export function contractListFilters(sp: URLSearchParams) {
+export function contractListFilters(params: URLSearchParams) {
+  const sp = filledParams(params);
   return {
     sort: normalizeContractSort(sp.get('sort')),
     years: getMulti(sp, 'year'),
     sectors: getMulti(sp, 'sector'),
     procedureGroups: getMulti(sp, 'procedure'),
-    valueBucket: sp.get('value'),
-    eu: (sp.get('eu') as 'eu' | 'national' | null) || null,
+    valueBucket: oneOf(sp.get('value'), CONTRACT_VALUE_BUCKETS),
+    eu: normalizeEu(sp.get('eu')),
     authority: sp.get('authority'),
     bidder: sp.get('bidder'),
     q: sp.get('q'),
@@ -67,13 +131,14 @@ export function contractListFilters(sp: URLSearchParams) {
  * /authorities.csv (same #138 drift-prevention rationale as contractListFilters). Only pagination is
  * route-specific. Keep aligned with @sigma/db AUTHORITY_FILTER_KEYS.
  */
-export function authorityListFilters(sp: URLSearchParams) {
+export function authorityListFilters(params: URLSearchParams) {
+  const sp = filledParams(params);
   return {
     sort: normalizeAuthoritySort(sp.get('sort')),
     types: getMulti(sp, 'type'),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
-    eu: (sp.get('eu') as 'eu' | 'national' | null) || null,
+    eu: normalizeEu(sp.get('eu')),
     q: sp.get('q'),
   };
 }
@@ -83,14 +148,15 @@ export function authorityListFilters(sp: URLSearchParams) {
  * /companies.csv (same #138 drift-prevention rationale as contractListFilters). Only pagination is
  * route-specific. Keep aligned with @sigma/db COMPANY_FILTER_KEYS.
  */
-export function companyListFilters(sp: URLSearchParams) {
+export function companyListFilters(params: URLSearchParams) {
+  const sp = filledParams(params);
   return {
     sort: normalizeCompanySort(sp.get('sort')),
     kinds: getMulti(sp, 'kind') as EntityKind[],
-    countBucket: sp.get('count'),
+    countBucket: oneOf(sp.get('count'), COMPANY_COUNT_BUCKETS),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
-    eu: (sp.get('eu') as 'eu' | 'national' | null) || null,
+    eu: normalizeEu(sp.get('eu')),
     q: sp.get('q'),
   };
 }
@@ -129,6 +195,12 @@ export function singleSelectFilters(
     unknownYear,
   };
 }
+
+/** Every sector, for a rail whose own list of them is not there while the totals are missing. */
+export const ALL_SECTORS: readonly Choice[] = CPV_SECTORS.map((s) => ({
+  value: s.code,
+  label: s.short ?? s.label,
+}));
 
 interface SectorFacet {
   value: string;

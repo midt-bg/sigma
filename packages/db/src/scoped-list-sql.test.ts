@@ -104,6 +104,8 @@ const leaderboards = [
       '200000001,АЛФА ТЕСТ ЕООД,company,,600,2,2,',
       '200000002,БЕТА ТЕСТ ООД,company,,601,2,2,',
     ],
+    // The contract without a date was won by a consortium.
+    undated: undefined,
   },
   {
     route: 'authorities',
@@ -118,6 +120,15 @@ const leaderboards = [
       '100000001,Община Тест,община,,,1100,2,2,550',
       '100000002,Агенция Тест,агенция,,,1101,4,4,275',
     ],
+    // „Неизвестна" adds the contract without a date.
+    undated: {
+      names: ['Община Тест', 'Агенция Тест'],
+      csv: [
+        'eik,name,type_group,settlement,region,spent_eur,contracts,suppliers,avg_eur',
+        '100000001,Община Тест,община,,,1150,3,3,383',
+        '100000002,Агенция Тест,агенция,,,1101,4,4,275',
+      ],
+    },
   },
 ];
 
@@ -153,28 +164,24 @@ function wideFilters(sqlite: DatabaseSync, lastYear: string) {
 
 describe.each(leaderboards)(
   'wide $route filters',
-  ({ route, list, exportCsv, filters, expectedNames, expectedCsv }) => {
+  ({ route, list, exportCsv, filters, expectedNames, expectedCsv, undated }) => {
     it.each(yearSelections)(
       'lists and counts cursor pages with all sectors and 16 $name years',
       async ({ lastYear }) => {
         const { sqlite, db, queries } = realDb();
         const params = { ...wideFilters(sqlite, lastYear), ...filters, pageSize: 1 };
+        const names = (lastYear === 'unknown' && undated?.names) || expectedNames;
         const first = await list(db, params);
         const second = await list(db, { ...params, cursor: first.nextCursor });
-        expect(first.items.map(({ name }) => name)).toEqual(expectedNames.slice(0, 1));
-        expect(second.items.map(({ name }) => name)).toEqual(expectedNames.slice(1));
+        expect(first.items.map(({ name }) => name)).toEqual(names.slice(0, 1));
+        expect(second.items.map(({ name }) => name)).toEqual(names.slice(1));
         expect([first.total, second.total]).toEqual([2, 2]);
         expect(second.nextCursor).toBeNull();
 
         const sortToken = decodeCursor(first.nextCursor)!.sortToken;
         const cursor = encodeCursor('after', 0, '', sortToken);
-        await expect(list(db, { ...params, cursor })).resolves.toEqual({
-          items: [],
-          total: 2,
-          nextCursor: null,
-          prevCursor: null,
-        });
-        expect(queries).toHaveLength(4); // first, next, empty and its scoped count
+        await expect(list(db, { ...params, cursor })).resolves.toEqual(first);
+        expect(queries).toHaveLength(5); // first, next, empty, its scoped count and the first again
       },
     );
 
@@ -186,7 +193,8 @@ describe.each(leaderboards)(
         expect(response.headers.get('Content-Disposition')).toBe(
           `attachment; filename="sigma-${route}.csv"`,
         );
-        expect(await response.text()).toBe(`${expectedCsv.join('\n')}\n`);
+        const rows = (lastYear === 'unknown' && undated?.csv) || expectedCsv;
+        expect(await response.text()).toBe(`${rows.join('\n')}\n`);
       },
     );
   },

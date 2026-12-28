@@ -338,9 +338,6 @@ describe('listContracts on a sparse or empty filter', () => {
       if (p.eu === 'eu' && r.eu_funded !== 1) return false;
       if (p.eu === 'national' && !(r.eu_funded === null || r.eu_funded === 0)) return false;
       if (p.bids === 'one' && r.bids_received !== 1) return false;
-      // „стойност ↑“ leaves out the unverified values, „нови“ the signing dates in the future.
-      if (sort === 'value-asc' && r.value_flag === 'value_low') return false;
-      if (sort === 'date-desc' && (r.signed_at ?? '') > today) return false;
       return true;
     });
     const key = (r: (typeof rows)[number]): string | number =>
@@ -351,8 +348,14 @@ describe('listContracts on a sparse or empty filter', () => {
           : sort === 'date-desc'
             ? (r.signed_at ?? '')
             : (r.signed_at ?? '9999-99');
+    // „стойност ↑“ ends with the unverified values, „нови“ with the signing dates in the future.
+    const last = (r: (typeof rows)[number]) =>
+      sort === 'value-asc'
+        ? r.value_flag === 'value_low'
+        : sort === 'date-desc' && (r.signed_at ?? '') > today;
     const desc = sort.endsWith('desc') ? -1 : 1;
     kept.sort((a, b) => {
+      if (last(a) !== last(b)) return last(a) ? 1 : -1;
       const [x, y] = [key(a), key(b)];
       if (x !== y) return (x < y ? -1 : 1) * desc;
       return (a.id < b.id ? -1 : 1) * desc;
@@ -406,6 +409,26 @@ describe('listContracts on a sparse or empty filter', () => {
       Object.values(paths).every((n) => n > 0),
       JSON.stringify(paths),
     ).toBe(true);
+  });
+
+  it('takes no count from a rollup whose grand total is zero', async () => {
+    const { sqlite, db, sql } = build(true);
+    const open = (dims: Record<string, string>) =>
+      ['procedure_type', 'eu', 'sector', 'one_offer', 'value_bucket', 'year']
+        .map((dim) => `${dim} = '${dims[dim] ?? '(all)'}'`)
+        .join(' AND ');
+    // By these counts the year is long and the sector short, so the page is read from the sector.
+    sqlite.exec(`UPDATE contract_rollup SET contracts = 100000 WHERE ${open({ year: '2019' })};
+                 UPDATE contract_rollup SET contracts = 10 WHERE ${open({ sector: '45' })}`);
+    const page = async () => {
+      sql.length = 0;
+      await listContracts(db, { years: ['2019'], sectors: ['45'], sort: 'date-desc' });
+      return sql.find((query) => query.includes('sort_value'));
+    };
+    expect(await page()).toContain('WITH cand');
+    sqlite.exec(`UPDATE contract_rollup SET contracts = 0 WHERE ${open({})}`);
+    expect(await page()).not.toContain('WITH cand');
+    sqlite.close();
   });
 
   // D1 refuses a statement with more than 100 bound parameters (SQLite here does not). The widest lists

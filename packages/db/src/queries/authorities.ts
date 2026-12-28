@@ -3,11 +3,12 @@
 // page (getAuthority) is added in phase 2.
 
 import type { AuthorityListItem, FacetCount, Page } from '@sigma/api-contract';
-import { CPV_SECTORS } from '@sigma/config';
+import { AUTHORITY_TYPES, CPV_SECTORS } from '@sigma/config';
 import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
-import { filterSignature, keyset, pageCursors } from './keyset';
+import { filterSignature, keyset, pageCursors, pastTheList } from './keyset';
+import { countedLive, normalizeEu, signedIn } from './list-filters';
 import { lookup } from './lookup';
 import { NAME_KEY, withNameKey } from './name-sort';
 import { prefixIn } from './prefix-in';
@@ -57,17 +58,9 @@ const qs = (n: number) => Array.from({ length: n }, () => '?').join(', ');
 
 const COLS = `authority_id, name, type_group, settlement, region, spent_eur, contracts, suppliers, avg_eur, primary_sector, eu_eur, first_date, last_date`;
 
-function normalizeEu(eu: unknown): 'eu' | 'national' | null {
-  return eu === 'eu' || eu === 'national' ? eu : null;
-}
-
-function needsBase(p: AuthorityListParams): boolean {
-  return Boolean(p.sectors?.length || p.years?.length || normalizeEu(p.eu));
-}
-
 function source(p: AuthorityListParams): { from: string; params: unknown[] } {
   // Keep consumed filter keys in sync with AUTHORITY_FILTER_KEYS and authorityFilterSignature().
-  if (!needsBase(p)) return { from: 'authority_totals', params: [] };
+  if (!countedLive(p)) return { from: 'authority_totals', params: [] };
   const where: string[] = ['c.amount_eur IS NOT NULL'];
   const params: unknown[] = [];
   if (p.sectors?.length) {
@@ -76,7 +69,7 @@ function source(p: AuthorityListParams): { from: string; params: unknown[] } {
     params.push(...sectors.params);
   }
   if (p.years?.length) {
-    const years = prefixIn('c.signed_at', 4, p.years);
+    const years = signedIn(p.years);
     where.push(years.sql);
     params.push(...years.params);
   }
@@ -97,14 +90,25 @@ function source(p: AuthorityListParams): { from: string; params: unknown[] } {
   return { from, params: single ? [single, ...params] : params };
 }
 
+/**
+ * The kinds the list is narrowed to, or null for all of them. Every kind chosen is no filter. Told by the kinds
+ * themselves, not by how many values there are: seven values with an unknown one among them are not all of them.
+ */
+function appliedTypes(p: AuthorityListParams): string[] | null {
+  const types = p.types ?? [];
+  if (!types.length || Object.keys(AUTHORITY_TYPES).every((type) => types.includes(type)))
+    return null;
+  return types;
+}
+
 function entityWhere(p: AuthorityListParams): { sql: string; params: unknown[] } {
   // Keep consumed filter keys in sync with AUTHORITY_FILTER_KEYS and authorityFilterSignature().
-  // The type facet shows all 7 buckets; a filter is only meaningful when a strict subset is selected.
   const where: string[] = [];
   const params: unknown[] = [];
-  if (p.types?.length && p.types.length < 7) {
-    where.push(`type_group IN (${qs(p.types.length)})`);
-    params.push(...p.types);
+  const types = appliedTypes(p);
+  if (types) {
+    where.push(`type_group IN (${qs(types.length)})`);
+    params.push(...types);
   }
   const match = searchMatchQuery(p.q ?? '');
   if (match) {
@@ -118,13 +122,15 @@ function entityWhere(p: AuthorityListParams): { sql: string; params: unknown[] }
 
 function authorityFilterSignature(p: AuthorityListParams): string {
   const filters = {
-    types: p.types,
+    // What the list applies, not what the address says: a cursor is a place in the rows, not in the words.
+    types: appliedTypes(p),
     sectors: p.sectors,
     years: p.years,
     eu: normalizeEu(p.eu),
     q: searchMatchQuery(p.q ?? ''),
   } satisfies Record<(typeof AUTHORITY_FILTER_KEYS)[number], unknown>;
-  return filterSignature(filters);
+  // Raise `v` when the same filters start to mean other rows: a cursor from before then opens the first page.
+  return filterSignature({ ...filters, v: 2 });
 }
 
 export async function listAuthorities(
@@ -144,7 +150,7 @@ export async function listAuthorities(
     filterSignature: signature,
     allowedSortCols: Object.values(SORTS).map((s) => s.col),
   });
-  const scoped = needsBase(p);
+  const scoped = countedLive(p);
   const sql = pageSql({ cols: COLS, sortCol: sort.col, from: src.from, scoped, where: ew.sql, ks });
   const binds = [...src.params, ...ew.params, ...ks.params, pageSize + 1];
   type Row = AuthorityTotalsRow & { sort_value: string | number; total?: number };
@@ -165,6 +171,9 @@ export async function listAuthorities(
   ]);
   const { results } = pageRows;
   const total = counted ?? results[0]?.total ?? (p.cursor ? await count() : 0);
+
+  if (pastTheList(ks.cursor, results.length, total, pageSize))
+    return listAuthorities(db, { ...p, cursor: null });
 
   const hasMore = results.length > pageSize;
   let rows = results.slice(0, pageSize);

@@ -1,35 +1,41 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
-import { count, money, moneyBare, parseConsortiumMembers, plural } from '@sigma/shared';
-import { getCompanyFacets, listCompanies, getDb, normalizeCompanySort } from '@sigma/db';
+import {
+  count,
+  hasSearchableTerms,
+  money,
+  moneyBare,
+  parseConsortiumMembers,
+  plural,
+} from '@sigma/shared';
+import { countedLive, getCompanyFacets, listCompanies, getDb } from '@sigma/db';
 import type { CompanyListItem } from '@sigma/api-contract';
 import type { Route } from './+types/companies';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { DataStateNotice } from '../components/DataStateNotice';
+import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
 import { Pagination } from '../components/Pagination';
 import { DataTable, type Column } from '../components/DataTable';
 import { Callout, Chip, OwnershipChip } from '../components/ui';
 import {
+  ALL_SECTORS,
   buildSectorGroup,
+  COMPANY_COUNT_BUCKETS,
   companyListFilters,
-  getMulti,
+  filledParams,
   leaderboardRankOffset,
   pageNav,
+  searchHref,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
+import { activeFilters } from '../lib/active-filters';
+import { dataState, isTotalUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { getCoverageMeta, yearOptions } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
-
-const COUNT_BUCKETS = [
-  { value: '1', label: '1 договор' },
-  { value: '2-5', label: '2–5' },
-  { value: '6-20', label: '6–20' },
-  { value: '21-100', label: '21–100' },
-  { value: '100+', label: '100+' },
-];
 
 export function meta({ matches }: Route.MetaArgs) {
   return seoMeta({
@@ -43,7 +49,7 @@ export function meta({ matches }: Route.MetaArgs) {
 export const headers = cached(1800);
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const sp = new URL(request.url).searchParams;
+  const sp = filledParams(new URL(request.url).searchParams);
   const params = {
     ...companyListFilters(sp),
     cursor: sp.get('cursor'),
@@ -55,7 +61,15 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     getCompanyFacets(db),
     getCoverageMeta(db),
   ]);
-  return { page, facets, coverage };
+  const noTotals = facets.kinds.every((kind) => kind.count === 0);
+  // A list read from the totals finds nothing while they are missing, whether its search works or not.
+  const noMatch =
+    page.total === 0 && hasSearchableTerms(params.q ?? '') && (!noTotals || countedLive(params));
+  const { state, missing } = await dataState(db, context, {
+    empty: noTotals ? ['companies'] : [],
+    noMatch,
+  });
+  return { page, facets, coverage, state, missing };
 }
 
 function subtitle(c: CompanyListItem) {
@@ -69,9 +83,20 @@ function subtitle(c: CompanyListItem) {
 }
 
 export default function Companies({ loaderData }: Route.ComponentProps) {
-  const { page, facets, coverage } = loaderData;
-  const [sp] = useSearchParams();
-  const sort = normalizeCompanySort(sp.get('sort'));
+  const { page, facets, coverage, state, missing } = loaderData;
+  const noCounts = missing.length > 0;
+  const noResults =
+    !noCounts && facets.kinds.every((kind) => kind.count === 0)
+      ? 'В класацията няма компании. '
+      : 'Няма резултати за избраните филтри. ';
+  const sp = filledParams(useSearchParams()[0]);
+  const filters = companyListFilters(sp);
+  const { sort } = filters;
+  const noTotal = isTotalUnknown(state, {
+    total: page.total,
+    live: countedLive(filters),
+    searched: hasSearchableTerms(filters.q ?? ''),
+  });
   const nav = pageNav({
     base: sp,
     total: page.total,
@@ -83,30 +108,37 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
   const csvHref = `/companies.csv${withParams(sp, { cursor: null, page: null })}`;
   const busy = useNavigation().state !== 'idle';
 
-  const groups: FilterGroup[] = [
+  const rail: FilterGroup[] = [
     buildSectorGroup(
-      facets.sectors.map((s) => ({ value: s.value, label: s.label })),
-      getMulti(sp, 'sector'),
+      (noCounts && !facets.sectors.length ? ALL_SECTORS : facets.sectors).map((s) => ({
+        value: s.value,
+        label: s.label,
+      })),
+      filters.sectors,
     ),
     {
       key: 'kind',
       label: 'Вид субект',
       type: 'checkbox',
-      selected: getMulti(sp, 'kind'),
-      options: facets.kinds.map((k) => ({ value: k.value, label: k.label, count: k.count })),
+      selected: filters.kinds,
+      options: facets.kinds.map((k) => ({
+        value: k.value,
+        label: k.label,
+        count: noCounts ? null : k.count,
+      })),
     },
     {
       key: 'count',
       label: 'Брой договори',
       type: 'radio',
-      selected: sp.get('count') ? [sp.get('count')!] : [],
-      options: COUNT_BUCKETS,
+      selected: filters.countBucket ? [filters.countBucket] : [],
+      options: [...COMPANY_COUNT_BUCKETS],
     },
     {
       key: 'year',
       label: 'Година',
       type: 'checkbox',
-      selected: getMulti(sp, 'year'),
+      selected: filters.years,
       options: yearOptions(coverage.coverageEndYear).map((y) => ({
         value: y,
         label: y,
@@ -116,13 +148,17 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
       key: 'eu',
       label: 'Финансиране от ЕС',
       type: 'radio',
-      selected: sp.get('eu') ? [sp.get('eu')!] : [],
+      selected: filters.eu ? [filters.eu] : [],
       options: [
         { value: 'eu', label: 'Само договори с финансиране от ЕС' },
         { value: 'national', label: 'Само без финансиране от ЕС' },
       ],
     },
   ];
+  // The rail as the list applies it, and what the address asks for that the rail would not show.
+  const { groups, applied, ignored } = activeFilters(sp, rail, [
+    { key: 'q', label: 'Търсене', selected: filters.q },
+  ]);
 
   const columns: Column<CompanyListItem>[] = [
     { key: 'rank', header: '#', isRank: true, cell: (_r, i) => startRank + i + 1 },
@@ -172,12 +208,18 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
       <Breadcrumbs items={[{ label: 'Начало', to: '/' }, { label: 'Компании' }]} />
       <main id="main">
         <PageHeader
-          kicker={`${count(page.total)} ${plural(page.total, 'изпълнител', 'изпълнители')}`}
+          kicker={`${noTotal ? '—' : count(page.total)} ${plural(page.total, 'изпълнител', 'изпълнители')}`}
           title="Компании"
           lede="Всяка компания, която е спечелила поне един договор по обществена поръчка. По подразбиране е подреден по общата стойност на спечелените договори."
         />
         <div className="split">
-          <FilterRail groups={groups} sort={sort} clearHref="/companies" csvHref={csvHref} />
+          <FilterRail
+            groups={groups}
+            sort={sort}
+            clearHref="/companies"
+            csvHref={csvHref}
+            countScope="Общо в базата"
+          />
           <section id="results" tabIndex={-1}>
             <ListControls
               base={sp}
@@ -191,14 +233,22 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
               ]}
               count={
                 <>
-                  Показани са <strong>{page.items.length}</strong> от{' '}
-                  <strong>{count(page.total)}</strong> {plural(page.total, 'компания', 'компании')}
+                  Показани са <strong>{noTotal ? '—' : page.items.length}</strong> от{' '}
+                  <strong>{noTotal ? '—' : count(page.total)}</strong>{' '}
+                  {plural(page.total, 'намерена компания', 'намерени компании')}
                 </>
               }
             />
+            <DataStateNotice
+              state={state}
+              page="companies"
+              withoutSearch={`/companies${searchHref(sp, '')}`}
+            />
+            <ActiveFilterNotes applied={applied} ignored={ignored} />
             {page.items.length === 0 ? (
               <p className="muted">
-                Няма резултати за избраните филтри. <Link to="/companies">Изчисти филтрите</Link>
+                {!noTotal && state !== 'empty' && noResults}
+                <Link to="/companies">Изчисти филтрите</Link>
               </p>
             ) : (
               <div aria-busy={busy || undefined}>

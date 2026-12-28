@@ -7,26 +7,14 @@ import type {
   EntityKind,
   OwnershipKind,
 } from '@sigma/api-contract';
-import { ENTITY_TYPES } from '@sigma/config';
+import { AUTHORITY_TYPES, ENTITY_TYPES } from '@sigma/config';
 import { cleanName, entityName } from '@sigma/shared';
 import { authoritySlug, companySlug } from './identity';
 import { sectorRef } from './sectors';
 
-// Friendly authority type_group → display label (the bucket keys are themselves Bulgarian words;
-// a couple read better expanded in the chip).
-const TYPE_LABELS: Record<string, string> = {
-  министерство: 'министерство',
-  община: 'община',
-  агенция: 'агенция',
-  болница: 'болница',
-  образование: 'образование',
-  'държавна компания': 'държ. компания',
-  друго: 'друго',
-};
-
 export function typeLabel(typeGroup: string | null): string | null {
   if (!typeGroup) return null;
-  return TYPE_LABELS[typeGroup] ?? typeGroup;
+  return AUTHORITY_TYPES[typeGroup] ?? typeGroup;
 }
 
 export interface CompanyTotalsRow {

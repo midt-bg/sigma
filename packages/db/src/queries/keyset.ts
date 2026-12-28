@@ -166,29 +166,44 @@ export function keyset(opts: {
   };
 }
 
+/**
+ * Whether a cursor leads to no page of the list as it is now: to nothing, to a list that fits on one page, or
+ * back to less than a page, which leaves the last page unreachable. The filters may have gained or lost rows
+ * since the link was made. Such an address opens the first page, or it would be a page without a way back.
+ */
+export function pastTheList(
+  cursor: DecodedCursor | null,
+  fetched: number,
+  total: number,
+  pageSize: number,
+): boolean {
+  if (!cursor || total === 0) return false;
+  return fetched === 0 || total <= pageSize || (cursor.dir === 'before' && fetched < pageSize);
+}
+
 /** Given the fetched page (already trimmed to pageSize, in display order) decide the Prev/Next cursors. */
 export function pageCursors(opts: {
-  rows: { sortValue: string | number; id: string }[];
+  /** `sortToken` when the row's own cursor belongs to another part of the list (contracts.ts). */
+  rows: { sortValue: string | number; id: string; sortToken?: string }[];
   hasMore: boolean; // an extra row was fetched beyond pageSize on the leading edge
   incomingCursor: string | null | undefined;
   cursor?: DecodedCursor | null;
   sortToken?: string;
 }): { nextCursor: string | null; prevCursor: string | null } {
   const { rows, hasMore, incomingCursor, sortToken } = opts;
+  const at = (dir: DecodedCursor['dir'], row: (typeof rows)[number]) =>
+    encodeCursor(dir, row.sortValue, row.id, row.sortToken ?? sortToken);
   const decoded = opts.cursor !== undefined ? opts.cursor : decodeCursor(incomingCursor, sortToken);
   const first = rows[0];
   const last = rows[rows.length - 1];
   if (decoded?.dir === 'before') {
     return {
-      prevCursor:
-        hasMore && first ? encodeCursor('before', first.sortValue, first.id, sortToken) : null,
-      nextCursor: last ? encodeCursor('after', last.sortValue, last.id, sortToken) : null,
+      prevCursor: hasMore && first ? at('before', first) : null,
+      nextCursor: last ? at('after', last) : null,
     };
   }
   // On the first page (no cursor) there is no Prev. Otherwise Prev anchors before the first row.
-  const prevCursor =
-    decoded && first ? encodeCursor('before', first.sortValue, first.id, sortToken) : null;
-  const nextCursor =
-    hasMore && last ? encodeCursor('after', last.sortValue, last.id, sortToken) : null;
+  const prevCursor = decoded && first ? at('before', first) : null;
+  const nextCursor = hasMore && last ? at('after', last) : null;
   return { nextCursor, prevCursor };
 }

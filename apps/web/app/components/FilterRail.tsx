@@ -1,4 +1,4 @@
-import type { ChangeEvent, FormEvent } from 'react';
+import { useId, type ChangeEvent, type FormEvent } from 'react';
 import { Form, Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { count as fmtCount } from '@sigma/shared';
 import { withParams } from '../lib/filters';
@@ -6,7 +6,8 @@ import { withParams } from '../lib/filters';
 export interface FilterOption {
   value: string;
   label: string;
-  count?: number;
+  /** Null while it is not known: shown as missing, not as a zero. */
+  count?: number | null;
 }
 
 export interface FilterCategory {
@@ -28,6 +29,11 @@ export interface FilterGroup {
   hint?: string; // a short explanation under the group's options
 }
 
+function OptionCount({ count }: Pick<FilterOption, 'count'>) {
+  if (count === undefined) return null;
+  return <span className="muted small">{count === null ? '—' : fmtCount(count)}</span>;
+}
+
 // Sticky filter rail. Filters live in the URL (shareable). A `<Form method="get">` auto-submits on
 // change when JS is on (instant filtering) and still works via the visible button without JS. The
 // current `sort` is preserved through a hidden field; `cursor`/`page` are intentionally omitted so a
@@ -41,12 +47,16 @@ export function FilterRail({
   sort,
   clearHref,
   csvHref,
+  countScope,
 }: {
   groups: FilterGroup[];
   sort: string;
   clearHref: string;
   csvHref?: string;
+  /** What the numbers beside the options count, when it is not the list as filtered. Shown over them. */
+  countScope?: string;
 }) {
+  const id = useId();
   const [sp] = useSearchParams();
   const navigate = useNavigate();
   // A GET form replaces the query, so the action leaves it out: the server knows it in another order.
@@ -56,6 +66,7 @@ export function FilterRail({
   const preservedScope = ['authority', 'bidder', 'bids'].flatMap((key) =>
     sp.getAll(key).map((value) => ({ key, value })),
   );
+  const q = sp.getAll('q').find(Boolean);
   const groupKeys = groups.map((g) => g.key);
   const submitForm = (form: HTMLFormElement) => {
     const data = new FormData(form);
@@ -109,11 +120,15 @@ export function FilterRail({
         <input type="hidden" name="sort" value={sort} />
         {/* Preserve an active in-table search when filters change without JS (the JS path already
             carries `q` through withParams). */}
-        {sp.get('q') && <input type="hidden" name="q" value={sp.get('q')!} />}
+        {q && <input type="hidden" name="q" value={q} />}
         {preservedScope.map(({ key, value }) => (
           <input type="hidden" name={key} value={value} key={`${key}-${value}`} />
         ))}
         {groups.map((g) => {
+          const counted = [...(g.options ?? []), ...(g.categories ?? [])].some(
+            (o) => o.count !== undefined,
+          );
+          const scopeId = countScope && counted ? `${id}-${g.key}` : undefined;
           return (
             <details className="filter-group" key={g.key} open role="group" aria-label={g.label}>
               <summary>
@@ -122,6 +137,11 @@ export function FilterRail({
                   <span className="filter-count">{fmtCount(g.selected.length)}</span>
                 )}
               </summary>
+              {scopeId && (
+                <p className="small muted filter-count-scope" id={scopeId}>
+                  {countScope}
+                </p>
+              )}
               {g.type === 'radio' && (
                 <label className="check">
                   <input
@@ -165,7 +185,7 @@ export function FilterRail({
                           onChange={(e) => onCategoryChange(e, g.key)}
                         />
                         <details className="filter-subgroup" open={someSelected}>
-                          <summary>
+                          <summary aria-describedby={category.count != null ? scopeId : undefined}>
                             <span className="filter-subgroup-label">{category.label}</span>
                             {category.count != null && (
                               <span className="muted small">{fmtCount(category.count)}</span>
@@ -179,11 +199,10 @@ export function FilterRail({
                                 value={o.value}
                                 checked={g.selected.includes(o.value)}
                                 onChange={() => {}}
+                                aria-describedby={o.count !== undefined ? scopeId : undefined}
                               />{' '}
                               {o.label}
-                              {o.count != null && (
-                                <span className="muted small">{fmtCount(o.count)}</span>
-                              )}
+                              <OptionCount count={o.count} />
                             </label>
                           ))}
                         </details>
@@ -198,9 +217,10 @@ export function FilterRail({
                         value={o.value}
                         checked={g.selected.includes(o.value)}
                         onChange={() => {}}
+                        aria-describedby={o.count !== undefined ? scopeId : undefined}
                       />{' '}
                       {o.label}
-                      {o.count != null && <span className="muted small">{fmtCount(o.count)}</span>}
+                      <OptionCount count={o.count} />
                     </label>
                   ))}
               {g.hint && <p className="small muted filter-hint">{g.hint}</p>}

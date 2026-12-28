@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fakeD1, type FakeD1 } from '@sigma/test-support';
 import {
@@ -7,6 +10,7 @@ import {
   normalizeAuthoritySort,
   streamAuthoritiesCsv,
 } from './authorities';
+import { AUTHORITY_TYPES } from '@sigma/config';
 
 const authorityRow = {
   authority_id: 'auth:123456786',
@@ -207,9 +211,21 @@ describe('listAuthorities — base-source and entity-where branches', () => {
     expect(page).toContain('search_index MATCH');
   });
 
+  it.each(['normalize-raw.sql', 'refresh-slice.sql'])(
+    'knows exactly the kinds that %s files institutions under',
+    (script) => {
+      const sql = readFileSync(resolve(import.meta.dirname, '../../../../scripts', script), 'utf8');
+      const start = sql.indexOf('UPDATE authorities SET type_group = CASE');
+      expect(start).toBeGreaterThan(-1);
+      const step = sql.slice(start, sql.indexOf('\nEND', start));
+      const kinds = [...step.matchAll(/(?:THEN|ELSE) '([^']+)'/g)].map((match) => match[1]!);
+      expect([...new Set(kinds)].sort()).toEqual(Object.keys(AUTHORITY_TYPES).sort());
+    },
+  );
+
   it('does not filter by type when all 7 buckets are selected', async () => {
     const { db, sql } = spyDb();
-    await listAuthorities(db, { types: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], pageSize: 10 });
+    await listAuthorities(db, { types: Object.keys(AUTHORITY_TYPES), pageSize: 10 });
     expect(sql.every((s) => !s.includes('type_group IN'))).toBe(true);
   });
 
@@ -241,7 +257,7 @@ describe('listAuthorities — a cross-cut in one pass', () => {
     expect(fake.sql[0]).toContain('WITH scoped AS MATERIALIZED');
   });
 
-  it('counts an empty first page as none, and asks only when a cursor ran past the end', async () => {
+  it('counts an empty first page as none, and opens the first page for a cursor past the end', async () => {
     const empty = fakeD1([{ when: 'AS sort_value', all: [] }]);
     expect((await listAuthorities(empty.db, { years: ['2024'] })).total).toBe(0);
     expect(empty.sql).toHaveLength(1);
@@ -254,8 +270,10 @@ describe('listAuthorities — a cross-cut in one pass', () => {
       years: ['2024'],
       pageSize: 1,
     });
+    // The rows after the cursor are gone: the first page is read instead, not an empty one without a way back.
     const past = fakeD1([
-      { when: 'AS sort_value', all: [] },
+      { when: 'WHERE (spent_eur', all: [] },
+      { when: 'AS sort_value', all: [{ ...rows[0]!, total: 3 }] },
       { when: 'COUNT(*) AS n', first: { n: 3 } },
     ]);
     const page = await listAuthorities(past.db, {
@@ -263,8 +281,9 @@ describe('listAuthorities — a cross-cut in one pass', () => {
       pageSize: 1,
       cursor: first.nextCursor,
     });
-    expect(page.items).toEqual([]);
+    expect(page.items).toHaveLength(1);
     expect(page.total).toBe(3);
+    expect(page.prevCursor).toBeNull();
   });
 });
 

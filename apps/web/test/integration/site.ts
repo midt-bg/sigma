@@ -81,7 +81,10 @@ export function useSite() {
     await DB.batch(splitSql(sql).map((statement) => DB.prepare(statement)));
   }
 
-  return { get, env, run };
+  /** Builds the rollups anew, as a refresh does. */
+  const refresh = () => run(read(resolve(web, '../../scripts/precompute.sql')));
+
+  return { get, env, run, refresh };
 }
 
 /** How many requests a minute wrangler.jsonc allows one address on this limiter. */

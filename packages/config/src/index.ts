@@ -403,6 +403,18 @@ export const ENTITY_TYPES: Record<EntityType, string> = {
   consortium: 'Обединение',
 };
 
+// Every kind of institution (authorities.type_group, set by scripts/normalize-raw.sql, step 1b) with its display
+// label. The keys are themselves Bulgarian words; one reads better shortened in the chip.
+export const AUTHORITY_TYPES: Readonly<Record<string, string>> = {
+  министерство: 'министерство',
+  община: 'община',
+  агенция: 'агенция',
+  болница: 'болница',
+  образование: 'образование',
+  'държавна компания': 'държ. компания',
+  друго: 'друго',
+};
+
 // ── Bulgarian regions (NUTS3) ────────────────────────────────────────────────────────────────────
 //
 // The 28 области (NUTS3), grouped into the 6 NUTS2 planning regions. Mirrors scripts/load-nuts.sql

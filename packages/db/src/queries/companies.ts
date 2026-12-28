@@ -7,7 +7,8 @@ import { CPV_SECTORS, ENTITY_TYPES } from '@sigma/config';
 import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
-import { filterSignature, keyset, pageCursors } from './keyset';
+import { filterSignature, keyset, pageCursors, pastTheList } from './keyset';
+import { countedLive, normalizeEu, signedIn } from './list-filters';
 import { lookup } from './lookup';
 import { NAME_KEY, withNameKey } from './name-sort';
 import { prefixIn } from './prefix-in';
@@ -65,20 +66,12 @@ const COUNT_BUCKETS: Record<string, string> = lookup({
 
 const COLS = `bidder_id, name, kind, ownership_kind, eik, eik_valid, settlement, won_eur, contracts, authorities, primary_sector, eu_eur, first_date, last_date`;
 
-function normalizeEu(eu: unknown): 'eu' | 'national' | null {
-  return eu === 'eu' || eu === 'national' ? eu : null;
-}
-
-function needsBase(p: CompanyListParams): boolean {
-  return Boolean(p.sectors?.length || p.years?.length || normalizeEu(p.eu));
-}
-
 /**
  * The FROM source: the rollup table, or a scoped base-aggregation CTE for sector/year/EU cross-cuts.
  * Keep consumed filter keys in sync with COMPANY_FILTER_KEYS and companyFilterSignature().
  */
 function source(p: CompanyListParams): { from: string; params: unknown[] } {
-  if (!needsBase(p)) return { from: 'company_totals', params: [] };
+  if (!countedLive(p)) return { from: 'company_totals', params: [] };
   const where: string[] = ['c.amount_eur IS NOT NULL'];
   const params: unknown[] = [];
   if (p.sectors?.length) {
@@ -87,7 +80,7 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
     params.push(...sectors.params);
   }
   if (p.years?.length) {
-    const years = prefixIn('c.signed_at', 4, p.years);
+    const years = signedIn(p.years);
     where.push(years.sql);
     params.push(...years.params);
   }
@@ -108,6 +101,14 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
   return { from, params: single ? [single, ...params] : params };
 }
 
+/** The kinds the list is narrowed to, or null for all of them: a company and a consortium are the whole list. */
+function appliedKinds(p: CompanyListParams): EntityKind[] | null {
+  const kinds = p.kinds ?? [];
+  return !kinds.length || (kinds.includes('company') && kinds.includes('consortium'))
+    ? null
+    : kinds;
+}
+
 /**
  * Entity-level WHERE (kind, contract-count bucket) applied on top of the source.
  * Keep consumed filter keys in sync with COMPANY_FILTER_KEYS and companyFilterSignature().
@@ -115,9 +116,10 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
 function entityWhere(p: CompanyListParams): { sql: string; params: unknown[] } {
   const where: string[] = [`kind <> 'unknown'`];
   const params: unknown[] = [];
-  if (p.kinds?.length && p.kinds.length < 2) {
-    where.push(`kind = ?`);
-    params.push(p.kinds[0]);
+  const kinds = appliedKinds(p);
+  if (kinds) {
+    where.push(`kind IN (${kinds.map(() => '?').join(', ')})`);
+    params.push(...kinds);
   }
   if (p.countBucket && COUNT_BUCKETS[p.countBucket]) where.push(COUNT_BUCKETS[p.countBucket]!);
   const match = searchMatchQuery(p.q ?? '');
@@ -132,14 +134,16 @@ function entityWhere(p: CompanyListParams): { sql: string; params: unknown[] } {
 
 function companyFilterSignature(p: CompanyListParams): string {
   const filters = {
-    kinds: p.kinds,
-    countBucket: p.countBucket,
+    // What the list applies, not what the address says: a cursor is a place in the rows, not in the words.
+    kinds: appliedKinds(p),
+    countBucket: p.countBucket && COUNT_BUCKETS[p.countBucket] ? p.countBucket : null,
     sectors: p.sectors,
     years: p.years,
     eu: normalizeEu(p.eu),
     q: searchMatchQuery(p.q ?? ''),
   } satisfies Record<(typeof COMPANY_FILTER_KEYS)[number], unknown>;
-  return filterSignature(filters);
+  // Raise `v` when the same filters start to mean other rows: a cursor from before then opens the first page.
+  return filterSignature({ ...filters, v: 2 });
 }
 
 export async function listCompanies(
@@ -159,7 +163,7 @@ export async function listCompanies(
     filterSignature: signature,
     allowedSortCols: Object.values(SORTS).map((s) => s.col),
   });
-  const scoped = needsBase(p);
+  const scoped = countedLive(p);
   const sql = pageSql({ cols: COLS, sortCol: sort.col, from: src.from, scoped, where: ew.sql, ks });
   const binds = [...src.params, ...ew.params, ...ks.params, pageSize + 1];
   type Row = CompanyTotalsRow & { sort_value: string | number; total?: number };
@@ -174,6 +178,9 @@ export async function listCompanies(
   ]);
   const { results } = pageRows;
   const total = counted ?? results[0]?.total ?? (p.cursor ? await countCompanies(db, src, ew) : 0);
+
+  if (pastTheList(ks.cursor, results.length, total, pageSize))
+    return listCompanies(db, { ...p, cursor: null });
 
   const hasMore = results.length > pageSize;
   let rows = results.slice(0, pageSize);

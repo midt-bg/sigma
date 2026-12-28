@@ -16,7 +16,15 @@ import {
   companySlug,
   contractSlug,
 } from './identity';
-import { filterSignature, keyset, pageCursors } from './keyset';
+import {
+  filterSignature,
+  keyset,
+  pageCursors,
+  pastTheList,
+  type KeysetClause,
+  type SortDir,
+} from './keyset';
+import { YEAR_KNOWN, YEAR_UNKNOWN, yearUnknown } from './list-filters';
 import { lookup } from './lookup';
 import { searchMatchQuery } from './search';
 
@@ -67,14 +75,19 @@ const SORTS: Record<ContractSort, { expr: string; dir: 'asc' | 'desc' }> = looku
   'date-asc': { expr: "COALESCE(c.signed_at, '9999-99')", dir: 'asc' },
 });
 
-// Rows a sort leaves out because their face value would lead it with noise: „стойност ↑“ would open with
-// hundreds of 0 € and near-0 € rows the site itself marks as unverified (value_low), „нови“ with a signing
-// date years in the future. Both stay in every other sort and in the totals; the list says so under the
-// sort bar. Each condition is a residual filter on the sort's own index walk, so the plan does not change.
-function sortExclusion(sort: ContractSort): { sql: string; params: unknown[] } | null {
-  if (sort === 'value-asc') return { sql: "c.value_flag <> 'value_low'", params: [] };
-  if (sort === 'date-desc') return { sql: `${SORTS['date-desc'].expr} <= ?`, params: [todayIso()] };
-  return null;
+// Rows whose face value would lead a sort with noise: „стойност ↑“ would open with hundreds of 0 € and near-0 €
+// rows the site itself marks as unverified (value_low), „нови“ with a signing date years in the future. Such a
+// sort has two parts, the other rows and then these, so every row the headline counts and the CSV holds is on some
+// page. An ORDER BY with the condition first would lose the index, so each part is its own walk of the sort's
+// index with the condition as a residual filter, and a cursor says which part it is in.
+function sortParts(sort: ContractSort): { sql: string; params: unknown[] }[] {
+  if (sort === 'value-asc')
+    return ['<>', '='].map((is) => ({ sql: `c.value_flag ${is} 'value_low'`, params: [] }));
+  if (sort === 'date-desc') {
+    const today = todayIso();
+    return ['<=', '>'].map((is) => ({ sql: `${SORTS[sort].expr} ${is} ?`, params: [today] }));
+  }
+  return [{ sql: '', params: [] }];
 }
 
 // Collapse an untrusted ?sort value to a known key (default otherwise). The query layer already
@@ -84,12 +97,6 @@ function sortExclusion(sort: ContractSort): { sql: string; params: unknown[] } |
 export function normalizeContractSort(value: string | null | undefined): ContractSort {
   return value != null && value in SORTS ? (value as ContractSort) : 'value-desc';
 }
-
-// A real signed_at year is YYYY at the head of the date; everything else (null, empty, malformed)
-// lands in the "unknown" bucket, whose facet value/filter token is this sentinel (a non-empty string
-// so it survives the URL round-trip — getMulti drops falsy tokens).
-const YEAR_KNOWN = "substr(c.signed_at, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'";
-const YEAR_UNKNOWN = 'unknown';
 
 const VALUE_BUCKETS: Record<string, [number, number | null]> = lookup({
   lt100k: [0, 100_000],
@@ -154,12 +161,10 @@ function buildFilters(p: ContractListParams): { sql: string; params: unknown[] }
       ors.push(`substr(c.signed_at, 1, 4) IN (${qs(realYears.length)})`);
       params.push(...realYears);
     }
-    // `NOT (GLOB)` is NULL (falsy) for a NULL signed_at, so spell out the NULL case to match the facet.
     if (wantUnknown) {
-      ors.push(
-        `(c.signed_at IS NULL OR NOT (${YEAR_KNOWN}) OR CAST(substr(c.signed_at, 1, 4) AS INTEGER) > ?)`,
-      );
-      params.push(new Date().getUTCFullYear());
+      const unknown = yearUnknown();
+      ors.push(unknown.sql);
+      params.push(...unknown.params);
     }
     if (ors.length) where.push(ors.length > 1 ? `(${ors.join(' OR ')})` : ors.join(''));
   }
@@ -325,8 +330,8 @@ async function rollupSummary(
       )
       .bind(...where.params)
       .first<{ grand: number | null; total: number; eur: number; suspect: number }>();
-    // A rollup without its all-open row is one the refresh has not filled: count live.
-    if (row?.grand == null) return null;
+    // A rollup without its all-open row, or with a zero in it, is one the refresh has not filled: count live.
+    if (!row?.grand) return null;
     return { total: row.total, valueEur: row.eur, suspect: row.suspect };
   } catch (e) {
     if (missingRollup(e)) return null;
@@ -428,7 +433,7 @@ async function drivingFilter(
   if (!options.length) return null;
   // The walk's range: the bound's own contracts when the sort is bounded, else every listed one.
   const counts = [rollupWhere(bound?.only ?? OPEN), ...options.map((o) => rollupWhere(o.only))];
-  // `grand` is NULL until the refresh fills the rollup; every m<i> is a COALESCEd count, never NULL.
+  // `grand` is NULL or 0 until the refresh fills the rollup; every m<i> is a COALESCEd count, never NULL.
   let row: ({ grand: number | null } & Record<`m${number}`, number>) | null;
   try {
     row = await db
@@ -446,7 +451,7 @@ async function drivingFilter(
     if (missingRollup(e)) return null;
     throw e;
   }
-  if (row?.grand == null) return null;
+  if (!row?.grand) return null;
   const range = row.m0!;
   const walk = Math.min(range, ((pageSize + 1) * range) / matched);
   if (walk <= WALK_BUDGET) return null;
@@ -516,6 +521,38 @@ export interface ContractListResult extends Page<ContractListItem> {
   suspect: number;
 }
 
+/** The next rows of one part of a sort (sortParts), in the order of `ks`. */
+async function readPart(
+  db: D1Database,
+  o: {
+    expr: string;
+    part: { sql: string; params: unknown[] };
+    ks: KeysetClause;
+    filters: { sql: string; params: unknown[] };
+    bound: SortBound | null;
+    driver: { sql: string; params: unknown[] } | null;
+    limit: number;
+  },
+): Promise<(ContractRow & { sort_value: string | number })[]> {
+  const { expr, part, ks, filters, bound } = o;
+  const boundSql = bound ? `${expr} >= ?${bound.hi == null ? '' : ` AND ${expr} < ?`}` : '';
+  const boundParams = bound ? (bound.hi == null ? [bound.lo] : [bound.lo, bound.hi]) : [];
+  const conds = [filters.sql ? filters.sql.slice(7) : '', part.sql, boundSql, ks.whereSql]
+    .filter(Boolean)
+    .join(' AND ');
+  const params = [...filters.params, ...part.params, ...boundParams, ...ks.params, o.limit];
+  // A driver binds its own ranges and the filter's values a second time: past D1's limit a wide selection
+  // reads its page the plain way — slower, never a failed query.
+  const driver =
+    o.driver && o.driver.params.length + params.length <= D1_MAX_BOUND_PARAMS ? o.driver : null;
+  const sql = `${driver ? `WITH cand AS MATERIALIZED (${driver.sql})` : ''}${SELECT}, ${expr} AS sort_value ${driver ? FROM_CANDIDATES : FROM}${conds ? ' WHERE ' + conds : ''} ${ks.orderSql} LIMIT ?`;
+  const { results } = await db
+    .prepare(sql)
+    .bind(...(driver?.params ?? []), ...params)
+    .all<ContractRow & { sort_value: string | number }>();
+  return results;
+}
+
 export async function listContracts(
   db: D1Database,
   p: ContractListParams,
@@ -527,56 +564,67 @@ export async function listContracts(
   const pageSize = p.pageSize ?? 15;
   const filters = buildFilters(p);
   const signature = contractFilterSignature(p);
-  const ks = keyset({
-    sortCol: sort.expr,
-    idCol: 'c.id',
-    dir: sort.dir,
-    cursor: p.cursor,
-    filterSignature: signature,
-    allowedSortCols: Object.values(SORTS).map((s) => s.expr),
-  });
+  const parts = sortParts(sortKey);
+  const partKeyset = (part: number, dir: SortDir, cursor?: string | null) =>
+    keyset({
+      sortCol: sort.expr,
+      idCol: 'c.id',
+      dir,
+      cursor,
+      filterSignature: part ? `${signature}#${part}` : signature,
+      allowedSortCols: Object.values(SORTS).map((s) => s.expr),
+    });
+  const keysets = parts.map((_, part) => partKeyset(part, sort.dir, p.cursor));
+  const start = Math.max(
+    0,
+    keysets.findIndex((ks) => ks.cursor),
+  );
+  const { cursor, reverse } = keysets[start]!;
 
   const summary = summaryOverride ?? (await contractsSummary(db, p));
-  const bound = sortBound(p, sortKey);
-  const boundSql = bound
-    ? `${sort.expr} >= ?${bound.hi == null ? '' : ` AND ${sort.expr} < ?`}`
-    : '';
-  const boundParams = bound ? (bound.hi == null ? [bound.lo] : [bound.lo, bound.hi]) : [];
-  const exclusion = sortExclusion(sortKey);
-  const conds = [filters.sql ? filters.sql.slice(7) : '', exclusion?.sql, boundSql, ks.whereSql]
-    .filter(Boolean)
-    .join(' AND ');
+  type Row = ContractRow & { sort_value: string | number; part: number };
+  const results: Row[] = [];
   // A filter nothing matches has no page to read: walking the sort index for it reads all of it.
-  let results: (ContractRow & { sort_value: string | number })[] = [];
   if (summary.total > 0) {
-    const pageParams = [
-      ...filters.params,
-      ...(exclusion?.params ?? []),
-      ...boundParams,
-      ...ks.params,
-      pageSize + 1,
-    ];
-    let driver = await drivingFilter(db, p, filters, bound, summary.total, pageSize);
-    // A driver binds its own ranges and the filter's values a second time: past D1's limit a wide selection
-    // reads its page the plain way — slower, never a failed query.
-    if (driver && driver.params.length + pageParams.length > D1_MAX_BOUND_PARAMS) driver = null;
-    const sql = `${driver ? `WITH cand AS MATERIALIZED (${driver.sql})` : ''}${SELECT}, ${sort.expr} AS sort_value ${driver ? FROM_CANDIDATES : FROM}${conds ? ' WHERE ' + conds : ''} ${ks.orderSql} LIMIT ?`;
-    ({ results } = await db
-      .prepare(sql)
-      .bind(...(driver?.params ?? []), ...pageParams)
-      .all<ContractRow & { sort_value: string | number }>());
+    const bound = sortBound(p, sortKey);
+    const driver = await drivingFilter(db, p, filters, bound, summary.total, pageSize);
+    // The part the cursor is in, then the next ones in its direction while the page has room. Without a cursor
+    // a list already read whole has no more rows in another part.
+    for (let part = start; parts[part]; part += reverse ? -1 : 1) {
+      const room = pageSize + 1 - results.length;
+      if (room === 0 || (!cursor && results.length >= summary.total)) break;
+      const ks =
+        part === start
+          ? keysets[part]!
+          : partKeyset(part, reverse ? (sort.dir === 'desc' ? 'asc' : 'desc') : sort.dir);
+      const rows = await readPart(db, {
+        expr: sort.expr,
+        part: parts[part]!,
+        ks,
+        filters,
+        bound,
+        driver,
+        limit: room,
+      });
+      results.push(...rows.map((row) => ({ ...row, part })));
+    }
   }
+  if (pastTheList(cursor, results.length, summary.total, pageSize))
+    return listContracts(db, { ...p, cursor: null }, summary);
 
   const hasMore = results.length > pageSize;
   let rows = results.slice(0, pageSize);
-  if (ks.reverse) rows = rows.reverse();
+  if (reverse) rows = rows.reverse();
 
   const cursors = pageCursors({
-    rows: rows.map((r) => ({ sortValue: r.sort_value, id: r.id })),
+    rows: rows.map((r) => ({
+      sortValue: r.sort_value,
+      id: r.id,
+      sortToken: keysets[r.part]!.cursorToken,
+    })),
     hasMore,
     incomingCursor: p.cursor,
-    cursor: ks.cursor,
-    sortToken: ks.cursorToken,
+    cursor,
   });
 
   return {
