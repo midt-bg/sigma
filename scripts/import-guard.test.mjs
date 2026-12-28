@@ -131,7 +131,8 @@ test('a corpus with NO contracts but populated tenders still refuses', () => {
   // exactly this state - the one a half-failed run leaves behind - was waved through, and the rebuild
   // would then drop tenders, bidders and authorities with nothing to reload them from.
   const r = runImport(PARTIAL, { populated: 'tenders,bidders,authorities' });
-  assert.equal(r.refused, true, `the guard let the derive through: ${r.stderr}`);
+  assert.equal(r.loadStarted, false, 'the load must not start while tenders are populated');
+  assert.equal(r.refused, true, r.stderr);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /tenders/);
   assert.doesNotMatch(r.stderr, /including [^\n]*\bcontracts\b/);
@@ -232,7 +233,7 @@ test('the probe covers every table the SQL clears, not a subset', () => {
   const r = runImport(PARTIAL, { populated: 'contracts' });
   const sql = String(r.probe[r.probe.indexOf('--command') + 1]);
   for (const table of CLEARED) {
-    assert.match(sql, new RegExp(`FROM ${table}\\)`), `probe is missing ${table}`);
+    assert.match(sql, new RegExp(`FROM ${table}\\)`), `probe is missing ${table}: ${sql}`);
   }
 });
 

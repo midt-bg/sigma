@@ -2,9 +2,10 @@
 // the behaviour covered, or removes a guard that stands before published data is replaced.
 //
 // `edits` is the exact change: `from` must be in the file once. `fails` names the tests that must go red and
-// the beginning of the message they must fail with. `passes` names a test that must stay green, which shows
-// that the script still works and only the guarantee is gone. scripts/check-mutations.mjs runs the list,
-// docs/review-testing.md describes how to extend it.
+// the beginning of the message they must fail with. When a test fails because an expected text is absent, the
+// pattern also names what is there instead: any crash leaves that text absent. `passes` names a test that
+// must stay green, which shows that the script still works and only the guarantee is gone.
+// scripts/check-mutations.mjs runs the list, docs/review-testing.md describes how to extend it.
 
 const SHIP = 'scripts/ship-related-persons.mjs';
 const SHIP_E2E = 'scripts/ship-e2e.test.mjs';
@@ -29,7 +30,8 @@ export const MUTATIONS = [
         fails: [
           {
             name: 'a real ship run leaves the target holding exactly what the work DB held',
-            message: /^interest_links must be chunked/,
+            message:
+              /^interest_links must be chunked, got .*"prepare_interest_links\.sql","interest_links\.0\.sql","prepare_/,
           },
         ],
       },
@@ -53,7 +55,9 @@ export const MUTATIONS = [
         fails: [
           {
             name: 'a request that never landed fails the run',
-            message: /^The input did not match the regular expression \/ship verification FAILED\//,
+            // Without the comparison the short table reaches the swap, where the staging guard stops it.
+            message:
+              /^The input did not match the regular expression \/ship verification FAILED\/[^]*CHECK constraint failed: incomplete_staging/,
           },
         ],
       },
@@ -95,7 +99,7 @@ export const MUTATIONS = [
         fails: [
           {
             name: 'a real ship run leaves the target holding exactly what the work DB held',
-            message: /^persons did not land/,
+            message: /^persons did not land as built: the target has 2, the work DB 1\n/,
           },
         ],
       },
@@ -147,11 +151,12 @@ export const MUTATIONS = [
         fails: [
           {
             name: 'a corpus with NO contracts but populated tenders still refuses',
-            message: /^the guard let the derive through/,
+            message: /^the load must not start while tenders are populated/,
           },
           {
             name: 'the probe covers every table the SQL clears, not a subset',
-            message: /^probe is missing search_index/,
+            message:
+              /^probe is missing search_index: SELECT \(SELECT EXISTS\(SELECT 1 FROM contracts\)\) AS "contracts"$/,
           },
         ],
         passes: ['refuses a partial-window full derive over a populated corpus, before the load'],
@@ -215,7 +220,7 @@ export const MUTATIONS = [
           {
             name: 'refuses when the probe cannot answer for every cleared table',
             message:
-              /^The input did not match the regular expression \/could not read the corpus\//,
+              /^The input did not match the regular expression \/could not read the corpus\/[^]*refusing --derive=full: the load window starts/,
           },
           {
             name: 'refuses when a probed table does not exist, and does not take that for an empty corpus',
@@ -254,7 +259,7 @@ try {
             message: /^the load must not start after a refusal/,
           },
         ],
-        passes: ['a corpus with NO contracts but populated tenders still refuses'],
+        passes: ['an empty corpus is the initial backfill and passes'],
       },
     ],
   },
