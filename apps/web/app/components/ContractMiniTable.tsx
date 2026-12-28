@@ -17,6 +17,14 @@ export function ContractMiniTable({
   const colLabel = counterparty === 'authority' ? 'Институция' : 'Изпълнител';
   const caption =
     counterparty === 'authority' ? 'Договори на компанията' : 'Договори на институцията';
+  // Only the newest-first list can be empty beside the other: it leaves out signing dates in the future.
+  if (items.length === 0)
+    return (
+      <p className="muted">
+        В тази подредба не са договорите с дата на сключване в бъдещето — грешка в източника. Те са
+        в „Най-големи по стойност“.
+      </p>
+    );
   return (
     <div className="table-wrap tbl-cards">
       <table>
