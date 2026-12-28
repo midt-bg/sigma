@@ -115,8 +115,17 @@ test('a body path that is missing or not a regular file exits 1 before gh', () =
   }
 });
 
-test('an empty body, or one of only spaces and line breaks, is refused before gh', () => {
-  for (const body of ['', ' ', '\n', '\n\n\n', ' \t \r\n  \n']) {
+test('an empty body, or one of only spaces of any kind and line breaks, is refused before gh', () => {
+  for (const body of [
+    '',
+    ' ',
+    '\n',
+    '\n\n\n',
+    ' \t \r\n  \n',
+    '\u00a0',
+    '\u2003\u3000\n\u202f',
+    '\ufeff\u200b\n',
+  ]) {
     for (const reply of [fromFile, fromStdin]) {
       const { status, stdout, stderr, calls, left } = reply(body);
       assert.equal(status, 1, `${reply.name} ${JSON.stringify(body)}`);

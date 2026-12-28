@@ -47,7 +47,8 @@ elif [ ! -f "$body_file" ] || [ ! -r "$body_file" ]; then
   exit 1
 fi
 
-if ! LC_ALL=C grep -q '[^[:space:]]' < "$body_file"; then
+# Node, not grep: [:space:] leaves out U+00A0 and depends on the locale. Invisible characters count as blank.
+if ! node -e 'process.exit(/[^\s\p{Cc}\p{Cf}]/u.test(fs.readFileSync(0, "utf8")) ? 0 : 1)' < "$body_file"; then
   echo "HALT: body is empty or only whitespace: $2" >&2
   exit 1
 fi
