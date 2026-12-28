@@ -135,18 +135,10 @@ describe.each(Object.entries(STATES))('%s', (state, change) => {
     if (state === 'only contracts without a value') await run(change + ';');
     await refresh();
     if (state === 'the totals missing') await run(change + ';');
-    const ids = async (list: List) => {
-      const csv = await get(`/${list}.csv?sort=known`);
-      return new Set(rowsOf(csv.body).map((row) => row[0]!));
-    };
-    known = {
-      contracts: await ids('contracts'),
-      companies: new Set(Array.from({ length: COMPANIES }, (_, i) => company(i))),
-      authorities: new Set(Array.from({ length: AUTHORITIES }, (_, i) => authority(i))),
-    };
-    // The samples of the seed are in the lists too.
-    for (const list of ['companies', 'authorities'] as const)
-      for (const id of await ids(list)) known[list].add(id);
+    // From the contracts, which every state has: the companies and the authorities have rows of the seed as well.
+    const rows = rowsOf((await get('/contracts.csv')).body);
+    const column = (i: number) => new Set(rows.map((row) => row[i]!));
+    known = { contracts: column(0), authorities: column(4), companies: column(6) };
   });
 
   // No field of the test data holds a comma or a quote but the names, which come after the id.
