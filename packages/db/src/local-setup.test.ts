@@ -17,6 +17,8 @@ import { authorityIdFromSlug, bidderIdFromSlug, contractIdFromSlug } from './que
 // read back through the queries of the site.
 
 const migrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../migrations');
+const script = (name: string) =>
+  readFileSync(resolve(migrationsDir, '../../../scripts', name), 'utf8');
 let db: DatabaseSync;
 let warnings: string[];
 beforeEach(() => {
@@ -96,6 +98,9 @@ const rows = () =>
     'interest_links',
     'amendments',
     'home_totals',
+    'fx_rates',
+    'nuts_regions',
+    'state_owned_eik',
   ].map((table) => db.prepare(`SELECT * FROM ${table}`).all());
 
 const contractIds = () =>
@@ -142,6 +147,14 @@ it.each([
     `INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, amount_eur)
       VALUES ('c:1', 't-conflict-01', 'eik:999000120', 1000, 'EUR', 1000);`,
   ],
+  ['the regions, before any record', script('load-nuts.sql')],
+  ['the state-owned list, before any record', script('seed-state-owned.sql')],
+  [
+    'an exchange rate, before any record',
+    `INSERT INTO fx_rates (base_currency, rate_date, eur_per_unit, source, fetched_at)
+      VALUES ('USD', '2026-01-02', 0.9, 'test', '2026-01-02');`,
+  ],
+  ['its staging tables, killed before it could drop them', script('work-staging-schema.sql')],
 ])('keeps the samples out of a database where an import left %s', (_, sql) => {
   migrate();
   db.exec(`PRAGMA foreign_keys = OFF; ${sql}`);
@@ -154,10 +167,7 @@ it.each([
 });
 
 it('finishes a setup of its own that stopped anywhere in the sample data or before the rollups', async () => {
-  const statements = readFileSync(
-    resolve(migrationsDir, '../../../scripts/seed.sql'),
-    'utf8',
-  ).split(/;\n(?=\n|INSERT)/);
+  const statements = script('seed.sql').split(/;\n(?=\n|INSERT)/);
   expect(statements.length).toBeGreaterThan(10);
   for (let done = 1; done <= statements.length; done++) {
     db.close();
@@ -167,5 +177,28 @@ it('finishes a setup of its own that stopped anywhere in the sample data or befo
     runSetup();
     expect(warnings, `after ${done} statements`).toEqual([]);
     expect(await totals()).toMatchObject(SAMPLES);
+  }
+});
+
+it('knows exactly the keys that the sample data holds', () => {
+  migrate();
+  db.exec(script('seed.sql'));
+  const lists = [
+    ...script('setup-state.sql').matchAll(/FROM (\w+)\s+WHERE (\w+) NOT IN \(([^()]*'[^()]*)\)/g),
+  ];
+  expect(lists.map(([, table]) => table)).toEqual([
+    'authorities',
+    'tenders',
+    'bidders',
+    'contracts',
+    'persons',
+    'declarations',
+    'declared_interests',
+  ]);
+  for (const [, table, column, keys] of lists) {
+    const seeded = db.prepare(`SELECT DISTINCT ${column} AS k FROM ${table}`).all();
+    expect([...keys!.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort(), table).toEqual(
+      seeded.map((row) => row.k).sort(),
+    );
   }
 });
