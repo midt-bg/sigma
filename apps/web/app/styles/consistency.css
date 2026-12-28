@@ -873,11 +873,10 @@ td .chip {
   right: 15px;
   top: 10px;
   height: 4px;
-  /* A short or undated span still shows enough line, before the signing, for its pattern to read. It may start
-     before the link, so it leaves the clicks there to the link beneath. */
-  width: max(15px, var(--span) * 1cqw - 7px);
+  /* A short or undated span still shows some line before the signing, and never more than the link holds: what is
+     drawn outside it would lie on a neighbour and open that contract. */
+  width: max(9px, var(--span) * 1cqw - 7px);
   box-sizing: border-box;
-  pointer-events: none;
 }
 .time-procurement.own::after {
   display: none;

@@ -83,7 +83,11 @@ test('every contract on the time line takes a click on all of its area', async (
             for (let n = Math.floor(from); n < to; n++) if (at(n)) pixels++;
             return { pixels, whole: Math.floor(to - from + 0.02) };
           };
+          const line = getComputedStyle(element, '::before');
           return {
+            own: element.classList.contains('own'),
+            // How far the drawn line starts before the link: there it would open a neighbour.
+            lineOutside: box.x - (box.right - parseFloat(line.right) - parseFloat(line.width)),
             atStart: box.x < track.x,
             atEnd: box.right > track.right,
             centre: hit(middle.x, middle.y),
@@ -95,7 +99,9 @@ test('every contract on the time line takes a click on all of its area', async (
       // The records have one on the first day of the axis and one on the last.
       expect(marks.filter((mark) => mark.atStart)).toHaveLength(1);
       expect(marks.filter((mark) => mark.atEnd)).toHaveLength(1);
-      for (const [i, { centre, across, down }] of marks.entries()) {
+      expect(marks.some((mark) => mark.own)).toBe(true);
+      for (const [i, { centre, across, down, lineOutside }] of marks.entries()) {
+        expect(lineOutside, `line of number ${i + 1} outside its link`).toBeLessThanOrEqual(0.05);
         expect(centre, `centre of number ${i + 1}`).toBe(true);
         for (const { pixels, whole } of [across, down]) {
           expect(pixels, `clickable px of number ${i + 1}`).toBeGreaterThanOrEqual(24);
