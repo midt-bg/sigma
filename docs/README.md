@@ -24,8 +24,8 @@
 - [`integrity-gate.md`](integrity-gate.md) — reconciliation gate-ът: hard asserts върху тоталите при import/CI.
 - [`anomaly-report.md`](anomaly-report.md) — cross-row аномалии при опресняване: какво `value_flag` не хваща на ниво отделен договор.
 - [`deploy.md`](deploy.md) — деплой към Cloudflare: двата Worker-а (`sigma`, `sigma-etl`) и споделеният D1 per environment.
-- [`dev-environments.md`](dev-environments.md) — дълготрайната **dev** среда и ephemeral preview-та за всеки PR: как се деплойва произволен branch.
-- [`dev-environments-setup.md`](dev-environments-setup.md) — точните стъпки за provisioning на dev + preview (wrangler auth, D1/R2, secrets).
+- [`deploy.md`, „Среди“](deploy.md#среди) — кои среди има и с какво се различават: production, staging и временната Dev2 за репетиция на пускането. Отделна среда или preview за всеки PR няма; промяна се гледа локално ([Бърз старт](../README.md#бърз-старт)), а след сливане в `main` — на staging.
+- [`deploy.md`, „0. Предпоставки“](deploy.md#0-предпоставки-еднократно) — стъпките за нова среда: вход в `wrangler` и права на token-а, после [базите D1](deploy.md#1-provisioning-на-d1-за-всяка-среда-локално), [данните](deploy.md#2-зареждане-на-данните-за-всяка-среда-локално), [секретите и променливите в GitHub](deploy.md#3-конфигуриране-на-github-environments) и [кофата R2 и контейнера за декларациите](deploy.md#декларациите-контейнер-в-cloudflare).
 - [`api.md`](api.md) — публичните данни и машинно четими endpoint-и (CSV/JSON/sitemap), query грамата на филтрите и лицензът — за разработчици, които строят върху данните.
 - [`accessibility.md`](accessibility.md) — достъпност (WCAG 2.1 AA / EN 301 549): какво покрива платформата и наблюденията за вградената приставка за достъпност.
 - [`spec/ai-assistant.md`](spec/ai-assistant.md) — спецификация на разговорния аналитичен слой над СИГМА (BgGPT, текст и глас).
