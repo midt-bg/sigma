@@ -23,11 +23,27 @@
 //      before a refresh published until its TTL ends; the site serves it by design.
 //    - A page served without its footer because D1 refused that read (no generation): a warning.
 //    - No page at all proving the generation /health reports: a failure.
+// 4. A 200 is not enough. Every page must carry the Content-Security-Policy of this code
+//    (apps/web/app/lib/security.ts), be complete, have a heading and, for the default pages, their own title:
+//    an error page or an empty one fails.
+// 5. From the contract list three more requests follow, none with an address written here: the page of the
+//    first contract listed, a search for words of its subject, and the CSV of the contracts between its two
+//    parties, of which only the header and the first row are read. The full CSV is not asked for: the first
+//    request after a refresh makes the Worker build and store the whole file.
+//    A list with no contract is a failure with --strict and a warning otherwise.
+//    `--path` replaces the default pages; without /contracts among them this step does not run.
+//
+// 429 is the rate limiter, not a broken site: the check waits as long as Retry-After says, a few times in a
+// run, and a page still refused then was not checked — a failure with --strict, a warning otherwise.
+// What it prints names no contract, subject or party: the log of a deploy is public.
 //
 // Every request gives up after 15 s. Exit 0 when nothing failed, 1 otherwise; GitHub annotations for
 // warnings and failures.
 
 import { readFileSync } from 'node:fs';
+import { nonceLessSecurityHeaders } from '../apps/web/app/lib/security.ts';
+import { CONTRACTS_CSV_COLUMNS } from '../packages/db/src/queries/contracts-csv-columns.ts';
+import { searchTokens } from '../packages/shared/src/search.ts';
 
 export const DEFAULT_PATHS = [
   '/',
@@ -42,11 +58,34 @@ export const DEFAULT_PATHS = [
   '/authorities.data',
 ];
 
+/** The document titles of the default pages, as their routes write them (apps/web/app/routes). */
+export const PAGE_TITLES = {
+  '/': 'СИГМА — Платформа за прозрачност на обществените поръчки',
+  '/contracts': 'Договори — СИГМА',
+  '/companies': 'Компании — СИГМА',
+  '/authorities': 'Институции — СИГМА',
+  '/analytics': 'Анализи — СИГМА',
+  '/conflicts': 'Длъжностни лица — СИГМА',
+};
+
+/** The document titles of the site's error page (apps/web/app/lib/error-copy.ts). */
+export const ERROR_TITLES = [
+  'Страницата не е намерена — СИГМА',
+  'Твърде много заявки — СИГМА',
+  'Грешка — СИГМА',
+];
+
+const LIST_PATH = '/contracts';
 const USER_AGENT = 'sigma-post-deploy-check';
 /** How long one request may take before it counts as failed. */
 export const REQUEST_TIMEOUT_MS = 15_000;
 /** Unsettled refresh windows older than one refresh cycle have outlived the run that recorded them. */
 export const STALE_WINDOW_SECONDS = 6 * 3600;
+/** How many times in one run the check waits as long as a Retry-After asks, and the longest such wait. */
+export const RETRY_AFTER_WAITS = 3;
+export const RETRY_AFTER_MAX_SECONDS = 90;
+/** The first CSV row is a few hundred bytes; a file without one in this much text is broken. */
+const CSV_START_CHARS = 256 * 1024;
 
 export function codeDataVersion() {
   return JSON.parse(
@@ -185,15 +224,174 @@ export function compareGenerations(a, b) {
   return Math.sign(x - y);
 }
 
-async function readPage(fetchImpl, url, timeoutMs = REQUEST_TIMEOUT_MS) {
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+function decodeEntities(html) {
+  return html.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (whole, hex, decimal, name) =>
+    name
+      ? (ENTITIES[name] ?? whole)
+      : String.fromCodePoint(hex ? parseInt(hex, 16) : Number(decimal)),
+  );
+}
+
+/** The text a reader sees in a piece of HTML, on one line. */
+function textOf(html) {
+  return oneLine(decodeEntities(html.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]*>/g, '')));
+}
+
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+
+const elementText = (html, name) =>
+  textOf(html.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'i'))?.[1] ?? '');
+
+/** A policy by directive. The first of a repeated directive counts, as in the browser. */
+function directives(policy) {
+  const found = new Map();
+  for (const part of policy.split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/);
+    if (name && !found.has(name.toLowerCase())) found.set(name.toLowerCase(), sources);
+  }
+  return found;
+}
+
+const SITE_POLICY = directives(
+  nonceLessSecurityHeaders([], true).get('Content-Security-Policy') ?? '',
+);
+const SCRIPT_KEY = /^'(?:nonce-[\w+/=-]+|sha256-[A-Za-z0-9+/]{43}=)'$/;
+
+/**
+ * What is wrong with a page's Content-Security-Policy, or null. Scripts may come only from the site itself and
+ * from the nonces or hashes of its inline scripts; every other directive must be the one this code sends.
+ */
+export function cspProblem(value) {
+  if (!value) return 'has no Content-Security-Policy';
+  const served = directives(value);
+  const scripts = served.get('script-src') ?? [];
+  const sources = scripts.filter((source) => !SCRIPT_KEY.test(source));
+  if (sources.join(' ') !== "'self'" || scripts.length === 1)
+    return (
+      'has a weakened Content-Security-Policy: ' +
+      `script-src allows „${sources.join(' ')}“ and ${scripts.length - sources.length} nonces or hashes`
+    );
+  for (const name of new Set([...SITE_POLICY.keys(), ...served.keys()])) {
+    if (name === 'script-src') continue;
+    const [expected, actual] = [SITE_POLICY, served].map((p) => p.get(name)?.join(' ') ?? 'absent');
+    if (actual !== expected)
+      return `has another Content-Security-Policy than this code sends: ${name} is „${actual}“, not „${expected}“`;
+  }
+  return null;
+}
+
+/** What is wrong with a page that answered 200, or null. */
+export function htmlProblem({ csp, type, body }, title) {
+  if (!/^text\/html\b/i.test(type ?? '')) return `answers ${type ?? 'no content type'}, not a page`;
+  if (!body.trim()) return 'is empty';
+  const weak = cspProblem(csp);
+  if (weak) return weak;
+  if (!/<\/html>\s*$/i.test(body)) return 'breaks off before its end';
+  const served = elementText(body, 'title');
+  if (ERROR_TITLES.includes(served)) return `is the error page „${served}“ with status 200`;
+  if (title && served !== title) return `is titled „${served}“, not „${title}“`;
+  if (!elementText(body, 'h1')) return 'is empty: it has no heading';
+  return null;
+}
+
+/**
+ * The first contract of the list with a word to search for: its address, its subject and the slugs of its two
+ * parties, all from one row of the page. Null when the list shows none.
+ */
+export function listedContract(html) {
+  for (const [, row] of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+    const link = row.match(/<a\b[^>]*\bhref="(\/contracts\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    const authority = row.match(/\bhref="\/authorities\/([^"]+)"/i);
+    const bidder = row.match(/\bhref="\/companies\/([^"]+)"/i);
+    if (!link || !authority || !bidder) continue;
+    const subject = textOf(link[2]);
+    // Short words match most of the index and narrow nothing.
+    const words = searchTokens(subject).filter((word) => word.length > 3);
+    if (words.length === 0) continue;
+    return {
+      path: decodeEntities(link[1]),
+      subject,
+      query: words.join(' '),
+      csv: `/contracts.csv?authority=${decodeEntities(authority[1])}&bidder=${decodeEntities(bidder[1])}`,
+    };
+  }
+  return null;
+}
+
+/** The complete records at the start of a CSV, at most `limit`. A quoted cell may hold commas and line breaks. */
+export function csvRecords(text, limit) {
+  const records = [];
+  let cells = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length && records.length < limit; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') cell += ch;
+      else if (text[i + 1] === '"') cell += text[++i];
+      else quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',' || ch === '\n') {
+      cells.push(cell);
+      cell = '';
+      if (ch === '\n') records.push(cells.splice(0));
+    } else cell += ch;
+  }
+  return records;
+}
+
+/** What is wrong with the start of the contracts CSV, or null. The two parties have a contract in the list. */
+export function csvProblem({ type, body }) {
+  if (!/^text\/csv\b/i.test(type ?? '')) return `answers ${type ?? 'no content type'}, not a CSV`;
+  const [header, row] = csvRecords(body, 2);
+  if (!header) return body.trim() ? 'breaks off in its header' : 'is empty';
+  if (header.join(',') !== CONTRACTS_CSV_COLUMNS.join(','))
+    return 'has another header than this code writes';
+  if (!row)
+    return body.trimEnd().includes('\n')
+      ? 'breaks off in its first row'
+      : 'has a header and no rows, but the list shows a contract of these parties';
+  if (row.length !== header.length || !row[0])
+    return `has a broken first row: ${row.length} cells under ${header.length} columns${row[0] ? '' : ', no id'}`;
+  return null;
+}
+
+/** Only the headers matter; the body is released, not read. */
+async function releaseBody(response) {
+  await response.body?.cancel?.().catch(() => {});
+  return '';
+}
+
+const readText = (response) => response.text();
+
+/** The header and the first row; the rest of the file is not downloaded. */
+async function readCsvStart(response) {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    while (text.length < CSV_START_CHARS && csvRecords(text, 2).length < 2) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return text;
+}
+
+async function readPage(fetchImpl, url, readBody, timeoutMs = REQUEST_TIMEOUT_MS) {
   try {
     const response = await fetchImpl(url, {
       headers: { 'User-Agent': USER_AGENT },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    // Only the headers matter; the body is released, not read.
-    await response.body?.cancel?.().catch(() => {});
+    const body = await (response.status === 200 ? readBody : releaseBody)(response);
     const h = (name) => response.headers.get(name);
     return {
       status: response.status,
@@ -201,6 +399,10 @@ async function readPage(fetchImpl, url, timeoutMs = REQUEST_TIMEOUT_MS) {
       generation: h('X-Sigma-Generation'),
       edge: h('X-Edge-Cache'),
       degraded: h('X-Sigma-Degraded'),
+      retryAfter: h('Retry-After'),
+      csp: h('Content-Security-Policy'),
+      type: h('Content-Type'),
+      body,
     };
   } catch (error) {
     return { status: 0, error: String(error?.message ?? error) };
@@ -210,11 +412,17 @@ async function readPage(fetchImpl, url, timeoutMs = REQUEST_TIMEOUT_MS) {
 /**
  * What one page shows. `failure`: retried, then a failure. `unproven`: retried, then a warning (D1 refused
  * the footer's read). `stale`: a warning at once, retrying does not change an edge copy. `proved`: the build
- * and the generation match. `built`: the build matches and no generation is being compared.
+ * and the generation match. `built`: the build matches and no generation is being compared. `limited`: the
+ * rate limiter refused the request, which says nothing about the page.
  */
 export function judgePage(page, commit, generation) {
   if (page.error) return { failure: `request failed: ${page.error}` };
-  if (page.status !== 200) return { failure: `HTTP ${page.status}` };
+  const asked = page.retryAfter ? `, Retry-After ${page.retryAfter}` : '';
+  if (page.status === 429)
+    return {
+      limited: `refused by the rate limiter (HTTP 429${asked}), so it was not checked; this does not mean the site is broken`,
+    };
+  if (page.status !== 200) return { failure: `HTTP ${page.status}${asked}` };
   if (page.version !== commit)
     return {
       failure: `rendered by build ${page.version ?? 'unknown'}, not ${commit} (X-Edge-Cache: ${page.edge})`,
@@ -243,38 +451,107 @@ export function judgePage(page, commit, generation) {
   };
 }
 
+/** How long a refused request is asked to wait. Without a number of seconds, one period of the limiter. */
+function retryAfterMs(value) {
+  const seconds = /^\d+$/.test(value ?? '') ? Number(value) : 60;
+  return Math.min(seconds, RETRY_AFTER_MAX_SECONDS) * 1000;
+}
+
 /**
- * Each page must name the expected build and, unless `generation` is null, the generation. A failure or an
- * unproven page is retried; before each retry the generation is read again from `/health`, since a refresh
- * that publishes meanwhile moves it on. With a generation, at least one page has to prove it.
+ * Each page must name the expected build and, unless `generation` is null, the generation, and hold what it
+ * should. A failure or an unproven page is retried; before each retry the generation is read again from
+ * `/health`, since a refresh that publishes meanwhile moves it on. With a generation, at least one page has to
+ * prove it, and what follows from the contract list is checked too.
  */
 export async function checkPages(fetchImpl, base, commit, generation, paths, deps) {
-  const { attempts = 4, intervalMs, sleep, requestTimeoutMs } = deps;
+  const { attempts = 4, intervalMs, sleep, requestTimeoutMs, strict = false } = deps;
   const failures = [];
   const warnings = [];
   const passed = [];
   let proved = 0;
   let current = generation;
-  for (const path of paths) {
+  let waits = RETRY_AFTER_WAITS;
+  // For the whole run, not for each page: what is wrong with every page is not waited out page by page.
+  let contentRepeats = attempts - 1;
+
+  /** Checks one address and answers what it served, or null when it did not pass. */
+  async function check(name, path, { read, problem, dated = true }) {
     let verdict = null;
     let page = null;
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      page = await readPage(fetchImpl, `${base}${path}`, requestTimeoutMs);
-      verdict = judgePage(page, commit, current);
-      if (!verdict.failure && !verdict.unproven) break;
+    for (let attempt = 1; ; attempt++) {
+      page = await readPage(fetchImpl, `${base}${path}`, read, requestTimeoutMs);
+      verdict = judgePage(page, commit, dated ? current : null);
+      const found = verdict.failure || verdict.limited ? null : problem(page);
+      if (found) verdict = { failure: found };
+      if (!verdict.failure && !verdict.unproven && !verdict.limited) break;
       if (attempt === attempts) break;
-      await sleep(intervalMs);
+      if (found && contentRepeats-- <= 0) break;
+      if (verdict.limited || page.retryAfter) {
+        if (waits-- <= 0) break;
+        await sleep(Math.max(intervalMs, retryAfterMs(page.retryAfter)));
+      } else await sleep(intervalMs);
       if (current === null) continue;
       const health = await readHealth(fetchImpl, base, requestTimeoutMs);
       if (health.body?.status === 'ok' && health.body.data?.generation)
         current = health.body.data.generation;
     }
-    if (verdict.failure) failures.push(`${path}: ${verdict.failure}`);
-    else if (verdict.unproven) warnings.push(`${path}: ${verdict.unproven}`);
-    else if (verdict.stale) warnings.push(`${path}: ${verdict.stale}`);
+    if (verdict.failure) failures.push(`${name}: ${verdict.failure}`);
+    else if (verdict.limited) (strict ? failures : warnings).push(`${name}: ${verdict.limited}`);
+    else if (verdict.unproven) warnings.push(`${name}: ${verdict.unproven}`);
+    else if (verdict.stale) warnings.push(`${name}: ${verdict.stale}`);
     else {
       if (verdict.proved) proved++;
-      passed.push(`${path} (${page.edge})`);
+      passed.push(`${name} (${page.edge})`);
+    }
+    return verdict.failure || verdict.limited ? null : page;
+  }
+
+  let list = null;
+  for (const path of paths) {
+    const page = await check(
+      path,
+      path,
+      path.endsWith('.data')
+        ? { read: releaseBody, problem: () => null }
+        : { read: readText, problem: (page) => htmlProblem(page, PAGE_TITLES[path]) },
+    );
+    if (path === LIST_PATH) list = page;
+  }
+
+  if (current !== null && paths.includes(LIST_PATH)) {
+    const contract = list && listedContract(list.body);
+    if (list === null)
+      warnings.push(
+        `${LIST_PATH} did not pass, so a contract page, the search and the CSV were not checked`,
+      );
+    else if (!contract)
+      (strict ? failures : warnings).push(
+        `${LIST_PATH} lists no contract, so a contract page, the search and the CSV were not checked`,
+      );
+    else {
+      await check('contract page', contract.path, {
+        read: readText,
+        problem: (page) =>
+          htmlProblem(page) ??
+          // An edge copy of either page may be from before a refresh that corrected the subject.
+          (elementText(page.body, 'h1') === contract.subject || page.generation !== list.generation
+            ? null
+            : `is not headed by the subject ${LIST_PATH} shows for it`),
+      });
+      await check('search', `/search?q=${encodeURIComponent(contract.query)}`, {
+        read: readText,
+        problem: (page) =>
+          htmlProblem(page) ??
+          (/\bhref="\/contracts\/[^"]+"/i.test(page.body)
+            ? null
+            : `finds no contract for words from the subject of one that ${LIST_PATH} shows`),
+      });
+      // The export does not read the footer's row, so it names its build and no generation.
+      await check('contracts CSV', contract.csv, {
+        read: readCsvStart,
+        problem: csvProblem,
+        dated: false,
+      });
     }
   }
   if (current !== null && proved === 0)
@@ -296,7 +573,12 @@ export async function run(options, deps) {
   const expectedVersion = options.dataVersion ?? codeDataVersion();
   const failures = [];
   const warnings = [];
-  const pageDeps = { intervalMs: pageIntervalMs, sleep, requestTimeoutMs };
+  const pageDeps = {
+    intervalMs: pageIntervalMs,
+    sleep,
+    requestTimeoutMs,
+    strict: options.strict,
+  };
 
   const { seen, current, ready } = await awaitHealth(fetchImpl, options.base, commit, {
     timeoutMs: options.timeoutMs,
@@ -322,9 +604,10 @@ export async function run(options, deps) {
       `/health reports commit ${commit} but its database did not answer ${within} (last seen: ${describeHealth(seen)}); the data version and generation are unproven`,
     );
     const pages = await checkPages(fetchImpl, options.base, commit, null, options.paths, pageDeps);
-    for (const line of pages.passed)
-      log(`page: ${line} — build ${commit}, generation not compared`);
+    for (const line of pages.passed) log(`page: ${line}`);
+    log(`pages: build ${commit}, generation not compared; no contract, search or CSV checked`);
     failures.push(...pages.failures);
+    warnings.push(...pages.warnings);
     return { failures, warnings };
   }
 
@@ -356,8 +639,8 @@ export async function run(options, deps) {
     options.paths,
     pageDeps,
   );
-  for (const line of pages.passed)
-    log(`page: ${line} — build ${commit}, generation ${pages.generation}`);
+  for (const line of pages.passed) log(`page: ${line}`);
+  log(`pages: build ${commit}, generation ${pages.generation} (the CSV names only its build)`);
   failures.push(...pages.failures);
   warnings.push(...pages.warnings);
   return { failures, warnings };
