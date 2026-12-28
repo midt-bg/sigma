@@ -4,8 +4,11 @@
 // The count is one small object a day in the assistant's own R2 bucket, changed only by a conditional
 // write: R2 is strongly consistent, so of several isolates that read the same count one succeeds and the
 // others read again. It outlives deploys and restarts, and needs no new binding. The price is one read and
-// one write per model call, and R2 takes about one write a second to the same object: under more load than
-// that the calls wait, then are refused.
+// one write per model call, and a limit: R2 takes about one write a second to the same object, which is some
+// 60 calls a minute if they come evenly. Calls that come together wait, then are refused (README.md has the
+// figures); a site that expects a rush needs a Durable Object here.
+//
+// The bucket also is for reports: a route that serves them must allow only their own prefix.
 //
 // Fails closed: no cap, no bucket, a damaged count or a write that keeps failing all refuse the call. A call
 // is counted before it is made, and again if the day or the minute ended while it was being counted, so a
