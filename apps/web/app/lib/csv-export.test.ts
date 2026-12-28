@@ -7,7 +7,7 @@ import { isUnfilteredCsvExport, servedCsvExport } from './csv-export';
 const REFRESHED_AT = '2026-06-13T10:00:00Z';
 const VERSION = '20260613T100000Z';
 // The contracts key carries the format of the file; see FORMATS in csv-export.ts.
-const CONTRACTS_KEY = `csv/contracts/f2/${VERSION}`;
+const CONTRACTS_KEY = `csv/contracts/f3/${VERSION}`;
 const CSV_BODY = '0123456789abcdef\n';
 const CSV_CONTENT_TYPE = 'text/csv; charset=utf-8';
 const MULTIPART_PART_SIZE = 8 * 1024 * 1024;
@@ -586,7 +586,7 @@ describe('csv-export — remaining branches', () => {
     const r2 = new InMemoryR2();
     const stream = vi.fn(() => csvResponse());
     await (await serve(r2, stream, { refreshedAt: null })).text();
-    expect(r2.createMultipartUpload).toHaveBeenCalledWith('csv/contracts/f2/v0', expect.anything());
+    expect(r2.createMultipartUpload).toHaveBeenCalledWith('csv/contracts/f3/v0', expect.anything());
   });
 
   it('stores an empty unfiltered export without uploading a zero-length part', async () => {

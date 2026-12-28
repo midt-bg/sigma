@@ -25,7 +25,8 @@ type ParamBag = Record<string, unknown>;
 // after a deploy that changes the columns or how a cell is written, the file of the same data date is still
 // there. Raise the route's number with every such change. Format 1 is the key without a number.
 const FORMATS: Record<CsvExportRoute, number> = {
-  contracts: 2, // 2: an unknown eu_funded is blank, not 0
+  // 2: an unknown eu_funded is blank, not 0. 3: cpv_code and cpv_description at the end.
+  contracts: 3,
   companies: 1,
   authorities: 1,
 };

@@ -730,12 +730,16 @@ const CSV_COLUMNS = [
   'framework_ceiling_eur',
   // The same quality verdict as the JSON's value.flag: `ok`, or why the value is not to be trusted.
   'value_flag',
+  // New columns go last, so a reader that counts positions keeps working.
+  'cpv_code',
+  'cpv_description',
 ] as const;
 
 interface CsvRow extends ContractRow {
   rowid: number;
   authority_eik: string;
   contractor_eik: string | null;
+  cpv_description: string | null;
 }
 
 /** A streamed text/csv Response honouring the same filters; a 190k-row export never materialises. */
@@ -744,7 +748,8 @@ export function streamContractsCsv(db: D1Database, p: ContractListParams): Respo
   const CHUNK = 1000;
   let afterRowid = 0;
   const where = filters.sql ? filters.sql + ' AND c.rowid > ?' : ' WHERE c.rowid > ?';
-  const sql = `${SELECT}, c.rowid AS rowid, a.bulstat AS authority_eik, b.eik_normalized AS contractor_eik
+  const sql = `${SELECT}, c.rowid AS rowid, a.bulstat AS authority_eik, b.eik_normalized AS contractor_eik,
+         t.cpv_description
         ${FROM}${where} ORDER BY c.rowid LIMIT ?`;
   return csvResponse(
     CSV_COLUMNS,
@@ -777,6 +782,8 @@ export function streamContractsCsv(db: D1Database, p: ContractListParams): Respo
       r.bids_received,
       r.framework === FRAMEWORK_AGREEMENT ? cents(r.signing_value_eur) : null,
       r.value_flag,
+      r.cpv_code,
+      r.cpv_description,
     ],
     'sigma-contracts.csv',
   );

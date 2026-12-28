@@ -387,13 +387,13 @@ describe('streamContractsCsv', () => {
     expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]); // UTF-8 BOM
     const csv = new TextDecoder().decode(bytes);
     expect(csv.split('\n')[0]).toBe(
-      'id,unp,subject,authority,authority_eik,contractor,contractor_eik,kind,sector_code,procedure,signed_at,value_eur,eu_funded,bids_received,framework_ceiling_eur,value_flag',
+      'id,unp,subject,authority,authority_eik,contractor,contractor_eik,kind,sector_code,procedure,signed_at,value_eur,eu_funded,bids_received,framework_ceiling_eur,value_flag,cpv_code,cpv_description',
     );
     expect(csv).toContain('UNP-1');
     expect(csv).toContain('123456789'); // authority_eik column
   });
 
-  it('gives a framework agreement an empty value_eur and its ceiling in the last column', async () => {
+  it('gives a framework agreement an empty value_eur and its ceiling in a column of its own', async () => {
     const agreement = {
       ...csvRow,
       amount_eur: null,
@@ -405,9 +405,9 @@ describe('streamContractsCsv', () => {
     const lines = (await streamContractsCsv(csvDb([[agreement, order], []]).db, {}).text())
       .split('\n')
       .filter(Boolean);
-    // trailing columns: …,value_eur,eu_funded,bids_received,framework_ceiling_eur,value_flag
-    expect(lines[1]).toMatch(/,,0,3,1000000,ok$/); // no summed value; the ceiling stands apart
-    expect(lines[2]).toMatch(/,2000,0,3,,ok$/); // an order under it is an ordinary, summed contract
+    // …,value_eur,eu_funded,bids_received,framework_ceiling_eur,value_flag,cpv_code,cpv_description
+    expect(lines[1]).toMatch(/,,0,3,1000000,ok,45000000,$/); // no summed value; the ceiling stands apart
+    expect(lines[2]).toMatch(/,2000,0,3,,ok,45000000,$/); // an order under it is an ordinary, summed contract
   });
 
   it('rounds money to the cent and carries the value-quality flag the site shows', async () => {
@@ -416,8 +416,8 @@ describe('streamContractsCsv', () => {
     const lines = (await streamContractsCsv(csvDb([[converted, unverified], []]).db, {}).text())
       .split('\n')
       .filter(Boolean);
-    expect(lines[1]).toMatch(/,32138\.79,0,3,,ok$/);
-    expect(lines[2]).toMatch(/,0\.01,0,3,,value_low$/);
+    expect(lines[1]).toMatch(/,32138\.79,0,3,,ok,45000000,$/);
+    expect(lines[2]).toMatch(/,0\.01,0,3,,value_low,45000000,$/);
   });
 
   it.each([
@@ -443,8 +443,8 @@ describe('streamContractsCsv', () => {
   it('renders a blank sector cell and eu flag „1" for a CPV-less EU-funded row', async () => {
     const row = { ...csvRow, cpv_code: null, eu_funded: 1, amount_eur: 1000, bids_received: 3 };
     const csv = await streamContractsCsv(csvDb([[row], []]).db, {}).text();
-    // trailing columns: …,value_eur,eu_funded,bids_received → 1000,1,3 (eu_funded === 1 → '1')
-    expect(csv).toContain(',1000,1,3');
+    // …,sector_code,procedure,… is blank; from value_eur on: 1000,1,3, no ceiling, no flag, no CPV
+    expect(csv).toMatch(/,company,,Открита,2024-01-01,1000,1,3,,ok,,\n$/);
   });
 
   it('folds the filter WHERE into the keyset walk and continues past a full chunk', async () => {
