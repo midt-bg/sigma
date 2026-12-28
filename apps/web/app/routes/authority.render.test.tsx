@@ -652,6 +652,24 @@ describe('/authorities/:eik — the contract counts', () => {
     expect(section('top-contractors')!.querySelector('.share-num')?.textContent).toBe('—');
   });
 
+  it('does not blame the source when only the contracts with a value are gone for a while', async () => {
+    await mount({
+      ...baseData,
+      authority: {
+        ...authority,
+        listedContracts: 1,
+        missingValue: 1,
+        frameworkAgreements: 0,
+        totalsOutdated: true,
+        sectors: [],
+        topContractors: [],
+      },
+    });
+    for (const id of ['trend', 'what', 'top-contractors'])
+      expect(section(id)!.textContent, id).toContain('Данните за договорите се обновяват');
+    expect(section('all')!.textContent).not.toContain('Данните за договорите се обновяват');
+  });
+
   it('says that the lists are being refreshed when the rows are gone and the totals are not yet', async () => {
     await mount({
       ...baseData,

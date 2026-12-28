@@ -154,8 +154,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
       : `Брой договори по вид процедура — всички ${count(mixContracts)} ${plural(mixContracts, 'договор', 'договора')} на институцията, със и без стойност.`;
   // No contract with a value: every sum, share and ranking on the page has nothing to count.
   const unpriced = a.contracts === 0;
-  // The totals are precomputed and the list is read live: while the data is being refreshed it can be empty alone.
-  const emptied = !unpriced && a.listedContracts === 0;
+  // The totals are precomputed and the rest is read live: while the data is being refreshed there can be no live
+  // contract with a value for the sections made of them.
+  const emptied = !unpriced && a.listedContracts - a.missingValue - a.frameworkAgreements <= 0;
   const topSectors = a.sectors
     .slice(0, 3)
     .map((s) => s.short.toLowerCase() + (s.sharePct == null ? '' : ` (${pct(s.sharePct)})`))
