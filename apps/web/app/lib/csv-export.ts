@@ -21,6 +21,21 @@ type CsvExportRoute = keyof typeof FILENAMES;
 type CsvCacheState = 'dynamic' | 'HIT' | 'MISS';
 type ParamBag = Record<string, unknown>;
 
+// The format of each stored export. The data's freshness alone does not say what a stored file looks like:
+// after a deploy that changes the columns or how a cell is written, the file of the same data date is still
+// there. Raise the route's number with every such change. Format 1 is the key without a number.
+const FORMATS: Record<CsvExportRoute, number> = {
+  // 2: an unknown eu_funded is blank, not 0. 3: cpv_code and cpv_description at the end.
+  contracts: 3,
+  companies: 1,
+  authorities: 1,
+};
+
+function exportKey(route: CsvExportRoute, version: string): string {
+  const format = FORMATS[route];
+  return format === 1 ? `csv/${route}/${version}` : `csv/${route}/f${format}/${version}`;
+}
+
 interface CsvExportEnv {
   DB: D1Database;
   CSV_CACHE: R2Bucket;
@@ -197,6 +212,15 @@ export async function freshnessVersion(db: D1Database): Promise<string> {
   return version || 'v0';
 }
 
+/** Whether to send only the part asked for. A download that is resumed names the file it began with in
+ * If-Range; R2 does not look at that header, and a part of another file would be glued to the old one. A date
+ * there never matches, because the exports carry no Last-Modified. */
+async function wantsPart(bucket: R2Bucket, key: string, headers: Headers): Promise<boolean> {
+  if (!headers.has('Range')) return false;
+  const began = headers.get('If-Range');
+  return began === null || (await bucket.head(key))?.httpEtag === began;
+}
+
 export async function servedCsvExport({
   env,
   request,
@@ -212,10 +236,10 @@ export async function servedCsvExport({
   // The CSV streamers order strictly by the keyset id column and ignore `sort`, so the unfiltered
   // export bytes are identical regardless of the URL's `sort`. Keying on `sort` would mint a distinct
   // R2 object per arbitrary value (storage/scan amplification) for no benefit, so it is excluded.
-  const key = `csv/${route}/${version}`;
+  const key = exportKey(route, version);
   // Only pass `range` when the client actually sent a Range header — otherwise R2 (miniflare)
   // returns the full object with `obj.range` set, which would make a plain GET a 206 instead of 200.
-  const wantsRange = request.headers.has('Range');
+  const wantsRange = await wantsPart(env.CSV_CACHE, key, request.headers);
   const getOpts: R2GetOptions = wantsRange
     ? { onlyIf: request.headers, range: request.headers }
     : { onlyIf: request.headers };

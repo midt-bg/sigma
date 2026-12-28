@@ -72,7 +72,10 @@ export function useSite() {
     return { status: response.status, headers: response.headers, body: await response.text() };
   }
 
-  return { get };
+  /** The bindings of the Worker, for a test that has to look behind a response. */
+  const env = () => server.getWorker().getEnv();
+
+  return { get, env };
 }
 
 /** How many requests a minute wrangler.jsonc allows one address on this limiter. */

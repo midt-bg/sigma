@@ -38,13 +38,19 @@ const BATCH: ListedContract[] = Array.from({ length: 32 }, (_, i) => {
 export const CONTRACTS: readonly ListedContract[] = [...SAMPLES, ...BATCH];
 
 /** The last of the batch fills the columns that are empty or zero for SAMPLE. */
-const FRAMEWORK = { id: 'test-32', unp: 'TEST-2021-0001', bids: 4, ceilingEur: 50_000 };
+const FRAMEWORK = {
+  id: 'test-32',
+  unp: 'TEST-2021-0001',
+  bids: 4,
+  ceilingEur: 50_000,
+  cpv: { code: '03110000', description: 'Селскостопански култури' },
+};
 
 const quoted = (value: string | null) => (value === null ? 'NULL' : `'${value}'`);
 export const BATCH_SQL = `INSERT INTO tenders
-  (id, source_id, title, authority_id, cpv_code, procedure_type)
+  (id, source_id, title, authority_id, cpv_code, cpv_description, procedure_type)
 VALUES ('t-test-framework', '${FRAMEWORK.unp}', 'Тестово рамково споразумение', 'auth:999000166',
-  '30190000', 'Открита процедура');
+  '${FRAMEWORK.cpv.code}', '${FRAMEWORK.cpv.description}', 'Открита процедура');
 INSERT INTO contracts
   (id, tender_id, bidder_id, amount, currency, signed_at, contract_subject, amount_eur, value_flag)
 VALUES ${BATCH.map(
@@ -69,15 +75,19 @@ const CONTRACTS_CSV: [column: string, sample: string, framework: string][] = [
   ['contractor', SAMPLE.company.name, 'БЕТА КОНСУЛТ ЕООД'],
   ['contractor_eik', SAMPLE.company.eik, '999000120'],
   ['kind', 'company', 'company'],
-  ['sector_code', '71', '30'],
+  ['sector_code', '71', '03'],
   // seed.sql writes the procedure in lower case, which is not one of the published types.
   ['procedure', 'Неизвестна', 'Открита'],
   ['signed_at', SAMPLE.signedAt, ''],
   ['value_eur', String(SAMPLE.valueEur), ''],
-  ['eu_funded', '0', '1'],
+  // seed.sql leaves the funding of SAMPLE unknown.
+  ['eu_funded', '', '1'],
   ['bids_received', '', String(FRAMEWORK.bids)],
   ['framework_ceiling_eur', '', String(FRAMEWORK.ceilingEur)],
   ['value_flag', 'ok', 'value_low'],
+  ['cpv_code', '71520000', FRAMEWORK.cpv.code],
+  // seed.sql gives SAMPLE no description.
+  ['cpv_description', '', FRAMEWORK.cpv.description],
 ];
 export const CONTRACTS_CSV_COLUMNS = CONTRACTS_CSV.map(([column]) => column);
 export const CONTRACTS_CSV_ROWS = [

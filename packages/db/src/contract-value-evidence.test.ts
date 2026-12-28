@@ -1091,7 +1091,7 @@ describe('contract value evidence across full and daily imports', () => {
           }),
         ]),
       );
-      expect(await streamContractsCsv(d1, {}).text()).toMatch(/,35000,[^\n]*,ok\r?\n/);
+      expect(await streamContractsCsv(d1, {}).text()).toMatch(/,35000,[^\n]*,ok,,\r?\n/);
     },
   );
 

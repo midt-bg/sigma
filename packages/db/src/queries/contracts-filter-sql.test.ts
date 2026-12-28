@@ -3,9 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { d1FromSqlite } from '@sigma/test-support';
 import { listContracts, streamContractsCsv } from './contracts';
+import { getContract } from './details';
 
 // Row-narrowing integration test for the contract list filters (issue #138). The unit tests in
 // contracts.test.ts run against a fake D1 that ignores WHERE clauses, so they prove the plumbing
@@ -80,8 +81,9 @@ describe('contract filters against a real SQLite engine (#138)', () => {
     const singleRows = await csvDataRows(streamContractsCsv(db, { bids: 'one' }));
     expect(singleRows).toHaveLength(1);
     const cells = singleRows[0]!.split(',');
-    // bids_received of the single-bid row, the (empty) framework_ceiling_eur of an ordinary contract, its flag
-    expect(cells.slice(-3)).toEqual(['1', '', 'ok']);
+    // bids_received of the single-bid row, the (empty) framework_ceiling_eur of an ordinary contract, its flag,
+    // the CPV code and the description the tender lacks
+    expect(cells.slice(-5)).toEqual(['1', '', 'ok', '45000000', '']);
     expect(cells).toContain('300'); // the € 300 single-bid contract, not any other row
   });
 
@@ -92,5 +94,67 @@ describe('contract filters against a real SQLite engine (#138)', () => {
     const page = await listContracts(db, { years: ['2024'], bids: 'one', pageSize: 10 });
     expect(page.total).toBe(1);
     expect(page.items[0]!.bidsReceived).toBe(1);
+  });
+});
+
+describe('the CPV columns of the CSV export (#505)', () => {
+  // The code and the description of each tender, and the last two cells the file must hold for them.
+  const TENDERS: [code: string | null, description: string | null, cells: string][] = [
+    ['03110000', 'Селскостопански култури', '03110000,Селскостопански култури'],
+    ['45000000-7', 'Строеж, ремонт', '45000000-7,"Строеж, ремонт"'],
+    ['45000000', 'Обект „А“ и "Б"', '45000000,"Обект „А“ и ""Б"""'],
+    ['45000000', 'Първи ред\nвтори ред', '45000000,"Първи ред\nвтори ред"'],
+    ['45000000', '=1+1', `45000000,"'=1+1"`],
+    ['45000000', null, '45000000,'],
+    [null, null, ','],
+    ['', '', ','],
+  ];
+
+  function cpvDb(): D1Database {
+    const db = realDb();
+    const tender = open!.prepare(
+      `INSERT INTO tenders (id, source_id, title, authority_id, cpv_code, cpv_description, procedure_type)
+       VALUES (?, ?, 'Поръчка', 'auth:100000001', ?, ?, 'открита процедура')`,
+    );
+    const contract = open!.prepare(
+      `INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, amount_eur)
+       VALUES (?, ?, 'eik:200000002', 100, 'EUR', '2023-01-01', 100)`,
+    );
+    TENDERS.forEach(([code, description], i) => {
+      tender.run(`t:cpv-${i}`, `UNP-CPV-${i}`, code, description);
+      contract.run(`c:cpv-${i}`, `t:cpv-${i}`);
+    });
+    return db;
+  }
+
+  it('writes both last, safely quoted, the same in the full and in a filtered file', async () => {
+    const db = cpvDb();
+    const full = await streamContractsCsv(db, {}).text();
+    const filtered = await streamContractsCsv(db, { years: ['2023'] }).text();
+    const header = (csv: string) => csv.slice(0, csv.indexOf('\n'));
+    expect(header(full).split(',').slice(-3)).toEqual([
+      'value_flag',
+      'cpv_code',
+      'cpv_description',
+    ]);
+    expect(header(filtered)).toBe(header(full));
+    TENDERS.forEach(([code, , cells], i) => {
+      const row = `cpv-${i},UNP-CPV-${i},Поръчка,Институция А,100000001,Фирма Х,200000002,company,${code?.slice(0, 2) ?? ''},Неизвестна,2023-01-01,100,,,,ok,${cells}\n`;
+      expect(full, `full ${i}`).toContain(row);
+      expect(filtered, `filtered ${i}`).toContain(row);
+    });
+  });
+
+  it('takes them from where the contract page does, in the one query of the page of rows', async () => {
+    const db = cpvDb();
+    const prepare = vi.spyOn(db, 'prepare');
+    await streamContractsCsv(db, { years: ['2023'] }).text();
+    expect(prepare).toHaveBeenCalledTimes(1);
+
+    const [code, description] = TENDERS[0]!;
+    expect(await getContract(db, 'c:cpv-0')).toMatchObject({
+      cpvCode: code,
+      cpvDescription: description,
+    });
   });
 });

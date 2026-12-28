@@ -6,6 +6,8 @@ import { isUnfilteredCsvExport, servedCsvExport } from './csv-export';
 
 const REFRESHED_AT = '2026-06-13T10:00:00Z';
 const VERSION = '20260613T100000Z';
+// The contracts key carries the format of the file; see FORMATS in csv-export.ts.
+const CONTRACTS_KEY = `csv/contracts/f3/${VERSION}`;
 const CSV_BODY = '0123456789abcdef\n';
 const CSV_CONTENT_TYPE = 'text/csv; charset=utf-8';
 const MULTIPART_PART_SIZE = 8 * 1024 * 1024;
@@ -117,6 +119,11 @@ class InMemoryR2 {
       bytes = stored.bytes.slice(start, start + length);
     }
     return this.objectWithBody(key, stored, bytes, range);
+  });
+
+  head = vi.fn(async (key: string) => {
+    const stored = this.objects.get(key);
+    return stored ? this.objectWithoutBody(key, stored) : null;
   });
 
   put = vi.fn(async (key: string, value: R2PutValue, options?: R2PutOptions) => {
@@ -389,11 +396,11 @@ describe('servedCsvExport', () => {
     expect(stream).toHaveBeenCalledTimes(1);
     expect(r2.put).not.toHaveBeenCalled();
     expect(r2.createMultipartUpload).toHaveBeenCalledTimes(1);
-    expect(r2.createMultipartUpload).toHaveBeenCalledWith(`csv/contracts/${VERSION}`, {
+    expect(r2.createMultipartUpload).toHaveBeenCalledWith(CONTRACTS_KEY, {
       httpMetadata: { contentType: CSV_CONTENT_TYPE },
     });
     expect(r2.lastUploadPartCallCount()).toBe(1);
-    expect(r2.get).toHaveBeenLastCalledWith(`csv/contracts/${VERSION}`, {
+    expect(r2.get).toHaveBeenLastCalledWith(CONTRACTS_KEY, {
       onlyIf: expect.any(Headers),
     });
   });
@@ -518,6 +525,41 @@ describe('servedCsvExport', () => {
     expect(r2.keyCount()).toBe(2);
   });
 
+  it('does not serve or confirm a file stored in an earlier format for the same data date', async () => {
+    const r2 = new InMemoryR2();
+    await r2.put(`csv/contracts/${VERSION}`, 'old format\n');
+    const old = (await r2.get(`csv/contracts/${VERSION}`))!.httpEtag;
+    const conditional = () =>
+      new Request('http://local/contracts.csv', { headers: { 'If-None-Match': old } });
+
+    for (const cache of ['MISS', 'HIT']) {
+      const response = await serve(r2, () => csvResponse(), { request: conditional() });
+      expect(response.status, cache).toBe(200);
+      expect(response.headers.get('X-Csv-Cache')).toBe(cache);
+      expect(response.headers.get('ETag'), cache).not.toBe(old);
+      expect(await response.text(), cache).toBe(CSV_BODY);
+    }
+  });
+
+  it.each(['companies', 'authorities'] as const)(
+    'keeps the key of %s, whose format has not changed',
+    async (route) => {
+      const r2 = new InMemoryR2();
+      const response = await servedCsvExport({
+        env: envWith(r2),
+        request: new Request(`http://local/${route}.csv`),
+        route,
+        params: {},
+        stream: () => csvResponse(),
+      });
+      await response.text();
+      expect(r2.createMultipartUpload).toHaveBeenCalledWith(
+        `csv/${route}/${VERSION}`,
+        expect.anything(),
+      );
+    },
+  );
+
   it('uploads bodies larger than the multipart threshold as multiple parts', async () => {
     const r2 = new InMemoryR2();
     const largeBody = new Uint8Array(MULTIPART_PART_SIZE + 1024 * 1024);
@@ -544,7 +586,7 @@ describe('csv-export — remaining branches', () => {
     const r2 = new InMemoryR2();
     const stream = vi.fn(() => csvResponse());
     await (await serve(r2, stream, { refreshedAt: null })).text();
-    expect(r2.createMultipartUpload).toHaveBeenCalledWith('csv/contracts/v0', expect.anything());
+    expect(r2.createMultipartUpload).toHaveBeenCalledWith('csv/contracts/f3/v0', expect.anything());
   });
 
   it('stores an empty unfiltered export without uploading a zero-length part', async () => {
@@ -639,5 +681,27 @@ describe('servedCsvExport — R2 range shapes', () => {
     expect(response.status).toBe(206);
     expect(response.headers.get('Content-Range')).toBe(`bytes 10-${size - 1}/${size}`);
     expect(await response.text()).toBe(CSV_BODY.slice(10));
+  });
+
+  it('resumes a download only from the file it began with (If-Range)', async () => {
+    const r2 = new InMemoryR2();
+    const resume = (ifRange: string) =>
+      serve(r2, () => csvResponse(), {
+        request: new Request('http://local/contracts.csv', {
+          headers: { Range: 'bytes=10-', 'If-Range': ifRange },
+        }),
+      });
+
+    const first = await resume('"another-file"'); // nothing is stored yet
+    expect([first.status, await first.text()]).toEqual([200, CSV_BODY]);
+
+    const same = await resume(first.headers.get('ETag')!);
+    expect([same.status, await same.text()]).toEqual([206, CSV_BODY.slice(10)]);
+
+    for (const other of ['"another-file"', 'Sat, 13 Jun 2026 10:00:00 GMT']) {
+      const whole = await resume(other);
+      expect([whole.status, await whole.text()], other).toEqual([200, CSV_BODY]);
+      expect(whole.headers.get('Content-Range'), other).toBeNull();
+    }
   });
 });

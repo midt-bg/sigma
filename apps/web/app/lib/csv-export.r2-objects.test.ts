@@ -6,7 +6,7 @@ import { fakeD1 } from '@sigma/test-support';
 import { servedCsvExport } from './csv-export';
 
 const CSV = '0123456789abcdef\n';
-const OBJECT_PATH = 'csv/contracts/20260613T100000Z';
+const OBJECT_PATH = 'csv/contracts/f3/20260613T100000Z';
 const encoder = new TextEncoder();
 
 const db = () =>
