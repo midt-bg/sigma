@@ -624,6 +624,43 @@ test('a verdict on the slot is final, and a read that fails is not one', async (
   assert.deepEqual(s.stamp(), []);
 });
 
+test('a slot whose registers changed after its ship gets no version', async (t) => {
+  const s = builtSlot(t);
+  // The ship finished and its verification was cut.
+  s.overload(VERIFY_ATTEMPTS);
+  await assert.rejects(build(s), /overloaded/);
+  const verify = () =>
+    verifySlot('sigma-test', {
+      read: s.reader(),
+      liveRead: noLiveRegistry,
+      apply: s.apply,
+      runId: 'r',
+      check: passes,
+    });
+  const refused = async (sql, message) => {
+    s.slot.exec(AUTHORITY_REGISTERS);
+    s.slot.exec(sql);
+    const error = await verify().then(
+      () => assert.fail('the verification passed'),
+      (e) => e,
+    );
+    assert.match(error.message, message);
+    assert.ok(verdictEvent(error), 'the same slot gives the same answer: no new attempt');
+    assert.deepEqual(s.stamp(), []);
+  };
+  // The counts are the receipt's in both.
+  await refused(
+    "UPDATE authority_registers SET as_of = '2020-01-01' WHERE register = 'municipalities'",
+    /other authority registers.*: municipalities \(unknown version\)/,
+  );
+  await refused(
+    "UPDATE authority_register_eik SET eik = eik || ' ' WHERE register = 'hospitals'",
+    /other authority registers.*: hospitals \(altered\)/,
+  );
+  s.slot.exec(AUTHORITY_REGISTERS);
+  assert.equal((await verify()).version, 7);
+});
+
 test('a slot refreshed after its ship is named as one, not as a defect of the build', async (t) => {
   const s = builtSlot(t);
   await build(s, { now: () => '2026-11-20T10:00:00.000Z' });

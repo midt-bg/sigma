@@ -89,7 +89,7 @@ export const registerChecksum = (rows) =>
     .map(({ eik }) => Number(`1${eik}`))
     .reduce((sum, n) => sum + (n % 1000003) * (n % 999983), 0);
 
-/** The Agency's enterprises in the seed, without the public bodies kept by hand: those are not enterprises. */
+/** The Agency's enterprises in the seed, without the public bodies kept by hand: those are not on its list. */
 export function publicEnterprises(seed) {
   const day = seed.match(/as of (\d{2})\.(\d{2})\.(\d{4})/);
   const byHand = new Set(PUBLIC_BODIES.map(([eik]) => eik));
@@ -150,26 +150,44 @@ export function registerCheckSql(
   return view[1];
 }
 
+/**
+ * Whether an answer to registerCheckSql() says something about each expected register, once. An empty or cut
+ * answer is a read that failed, never a pass.
+ */
+export const isRegisterCheck = (rows) =>
+  Array.isArray(rows) &&
+  REGISTERS.every(({ register }) => rows.filter((r) => r?.register === register).length === 1) &&
+  rows.every((r) => [r?.unknown, r?.incomplete, r?.altered].every((v) => v === 0 || v === 1));
+
+/** What is wrong with the registers, as `register (why)`. Empty when they are the expected ones. */
+export const registerProblems = (rows) =>
+  rows
+    .filter((r) => r.unknown || r.incomplete || r.altered)
+    .map((r) => {
+      const why = r.unknown ? 'unknown version' : r.incomplete ? 'incomplete' : 'altered';
+      return `${r.register} (${why})`;
+    });
+
 /** Stops unless the database behind `query` holds exactly the registers this code expects. */
 export function assertAuthorityRegisters(query, where, checkSql = registerCheckSql()) {
-  let problems;
+  let rows;
   try {
-    problems = query(checkSql).filter((r) => r.unknown || r.incomplete || r.altered);
+    rows = query(checkSql);
   } catch (error) {
     throw new Error(
       `${where}: the authority registers cannot be read (apply the migrations first): ${error.message}`,
       { cause: error },
     );
   }
+  if (!isRegisterCheck(rows))
+    throw new Error(
+      `${where}: the check of the authority registers gave no full answer for all ${REGISTERS.length}`,
+    );
+  const problems = registerProblems(rows);
   if (problems.length)
     throw new Error(
       `${where}: refusing the authority registers, load scripts/seed-authority-registers.sql: ` +
-        problems
-          .map((r) => {
-            const why = r.unknown ? 'unknown version' : r.incomplete ? 'incomplete' : 'altered';
-            return `${r.register} (${why})`;
-          })
-          .join(', '),
+        problems.join(', '),
     );
 }
 

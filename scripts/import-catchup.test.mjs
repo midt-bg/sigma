@@ -22,6 +22,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { REGISTERS } from './authority-registers.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -90,8 +91,13 @@ process.exit(0);
 
 // Same idea for sqlite3: the --work-db path applies the migrations to a throwaway work DB before it ever
 // reaches the catch-up planning we are testing. Nothing here inspects that DB, so a no-op keeps the test
-// about planning rather than about schema.
+// about planning rather than about schema. Only the check of the authority registers needs an answer: an
+// empty one (CU_NO_REGISTERS) is a refusal.
 const FAKE_SQLITE3 = `#!${process.execPath}
+if (process.argv.at(-1).includes('authority_register_eik') && !process.env.CU_NO_REGISTERS)
+  process.stdout.write(JSON.stringify(${JSON.stringify(
+    REGISTERS.map(({ register }) => ({ register, unknown: 0, incomplete: 0, altered: 0 })),
+  )}));
 process.exit(0);
 `;
 
@@ -313,4 +319,15 @@ test('--work-db catch-up still runs when the plan is a full derive', () => {
   const r = withWorkDb(['--catchup', '--derive=full'], { CU_NO_FRESHNESS: '1', CU_COLD: '1' });
   assert.equal(r.status, 0, `a full-window catch-up must still run:\n${r.stderr}`);
   assert.doesNotMatch(r.stderr, /cannot honour --derive=slice/);
+});
+
+test('--work-db stops before the load when the check of the authority registers answers nothing', () => {
+  const r = withWorkDb(['--catchup', '--derive=full'], {
+    CU_NO_FRESHNESS: '1',
+    CU_COLD: '1',
+    CU_NO_REGISTERS: '1',
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /work DB: the check of the authority registers gave no full answer/);
+  assert.ok(!r.calls.some((c) => c.join(' ').includes('load-eop')));
 });

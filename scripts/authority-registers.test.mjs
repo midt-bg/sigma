@@ -79,21 +79,40 @@ test('the enterprises come from the seed of the Agency list, without the bodies 
 });
 
 test('a check outside a derive names every register that is not the expected one', () => {
-  assert.doesNotThrow(() =>
-    assertAuthorityRegisters(() => [{ register: 'a', unknown: 0, incomplete: 0, altered: 0 }], 'x'),
-  );
+  const good = REGISTERS.map(({ register }) => ({
+    register,
+    unknown: 0,
+    incomplete: 0,
+    altered: 0,
+  }));
+  assert.doesNotThrow(() => assertAuthorityRegisters(() => good, 'x'));
   assert.throws(
     () =>
       assertAuthorityRegisters(
         () => [
-          { register: 'a', unknown: 1, incomplete: 1, altered: 1 },
-          { register: 'b', unknown: 0, incomplete: 1, altered: 1 },
-          { register: 'c', unknown: 0, incomplete: 0, altered: 1 },
+          { ...good[0], unknown: 1, incomplete: 1, altered: 1 },
+          { ...good[1], incomplete: 1, altered: 1 },
+          { ...good[2], altered: 1 },
+          { ...good[0], register: 'other', unknown: 1 },
         ],
         'work DB',
       ),
-    /^Error: work DB: .*a \(unknown version\), b \(incomplete\), c \(altered\)$/,
+    /^Error: work DB: .*: municipalities \(unknown version\), hospitals \(incomplete\), public-enterprises \(altered\), other \(unknown version\)$/,
   );
+  // An answer that says nothing about a register is no pass: wrangler can answer with no rows, or cut.
+  for (const answer of [
+    [],
+    undefined,
+    good.slice(0, 2),
+    [good[0], good[0], good[2]],
+    [...good.slice(0, 2), { register: 'public-enterprises' }],
+    [...good.slice(0, 2), { ...good[2], altered: null }],
+    [{}],
+  ])
+    assert.throws(
+      () => assertAuthorityRegisters(() => answer, 'served D1'),
+      /^Error: served D1: the check of the authority registers gave no full answer for all 3$/,
+    );
   assert.throws(
     () =>
       assertAuthorityRegisters(() => {

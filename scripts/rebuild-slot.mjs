@@ -15,7 +15,12 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { assertAuthorityRegisters } from './authority-registers.mjs';
+import {
+  assertAuthorityRegisters,
+  isRegisterCheck,
+  registerCheckSql,
+  registerProblems,
+} from './authority-registers.mjs';
 import { progress } from './cacbg/progress.mjs';
 import {
   assertD1TargetAuthorized,
@@ -1104,6 +1109,14 @@ export async function verifySlot(
       throw new SlotVerdict(error.message);
     throw error;
   }
+  // Last before the stamp: the version says the categories came from these registers (ADR-0053), and equal
+  // counts do not show a changed date or row.
+  const registers = registerProblems(read(registerCheckSql(), isRegisterCheck));
+  if (registers.length)
+    throw new SlotVerdict(
+      `${name} holds other authority registers than this code expects: ${registers.join(', ')}. ` +
+        'It gets no version: build it again',
+    );
   const at = (now ?? (() => new Date().toISOString()))();
   const rows = Object.values(counts).reduce((a, n) => a + n, 0);
   apply(

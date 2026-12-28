@@ -29,6 +29,8 @@ export function publicEnterprises(seed: string): { asOf: string; rows: RegisterR
 export function seedSql(registers: Register[]): string;
 export function expectedLines(registers: Register[]): string;
 export function registerCheckSql(schema?: string): string;
+export function isRegisterCheck(rows: unknown): boolean;
+export function registerProblems(rows: Record<string, unknown>[]): string[];
 export function assertAuthorityRegisters(
   query: (sql: string) => Record<string, unknown>[],
   where: string,
