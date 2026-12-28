@@ -35,3 +35,20 @@ test('the SBOM workflow runs for release tags, reads only and reaches no deploy 
   ]);
   assert.doesNotMatch(code, /secrets|environment:|github\.token|continue-on-error/);
 });
+
+test('the SBOM workflow lists the tagged commit and fails when there is no file to keep', () => {
+  const { text } = workflows.find(({ name }) => name === 'sbom.yml');
+  const steps = text.split(/^ {6}(?=- )/m).slice(1);
+  const only = (pattern) => {
+    const found = steps.filter((step) => pattern.test(step));
+    assert.equal(found.length, 1, `one step with ${pattern}`);
+    assert.doesNotMatch(found[0], /^ +if:/m);
+    return found[0];
+  };
+  assert.match(text, /^ {6}TAG: \$\{\{ github\.ref_name \}\}$/m);
+  // The whole line: nothing after it that would swallow a failure.
+  only(/^ {10}node scripts\/sbom\.mjs "\$GITHUB_SHA" --version "\$TAG" --out "\$SBOM"$/m);
+  const upload = only(/uses: actions\/upload-artifact@[0-9a-f]{40} /);
+  assert.match(upload, /^ {10}path: \$\{\{ env\.SBOM \}\}$/m);
+  assert.match(upload, /^ {10}if-no-files-found: error$/m);
+});
