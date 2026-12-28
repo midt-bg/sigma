@@ -37,6 +37,16 @@ describe('the shared budget of model calls (issue #135)', () => {
     expect(hasModelQuota({ REPORTS, BGGPT_DAILY_CALLS: '500' })).toBe(true);
   });
 
+  it('refuses a limit a minute that is set to anything but a positive whole number', async () => {
+    const env = { REPORTS: memoryBucket().bucket, BGGPT_DAILY_CALLS: '5' };
+    for (const BGGPT_RATE_LIMIT_RPM of ['', '0', '-5', '1 ', '1.5', '1e3', 'много']) {
+      expect(hasModelQuota({ ...env, BGGPT_RATE_LIMIT_RPM })).toBe(false);
+      expect(await take({ ...env, BGGPT_RATE_LIMIT_RPM })).toBe('quota_unset');
+    }
+    expect(hasModelQuota({ ...env, BGGPT_RATE_LIMIT_RPM: '1' })).toBe(true);
+    expect(hasModelQuota(env)).toBe(true);
+  });
+
   it('refuses when there is nowhere to count', async () => {
     expect(hasModelQuota({ BGGPT_DAILY_CALLS: '5' })).toBe(false);
     expect(await take({ BGGPT_DAILY_CALLS: '5' })).toBe('quota_unset');
