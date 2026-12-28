@@ -60,6 +60,7 @@ One line each; the linked document is the only full definition, so change a rule
   - **A named organisation is not free either.** A curated list that IS the data — the Agency's public-enterprise list, a seed file, a fixture that cannot work without the real ЕИК — is fine and belongs here. Reaching for one real company or institution to ILLUSTRATE a defect is not: „this company's rows are broken", „this authority's id is malformed" attaches the suggestion to a named business, for no gain the invented name would not give.
   - Aim for **no concrete entity at all**: invent the name („Община Тест", „ТЕСТ ГРУП ЕООД"), or describe the shape („an authority whose id is not an ЕИК"). A real municipality is the mildest case and is tolerated where a test genuinely needs one — a municipality is not a business and the example says nothing against it — but invent even then if the test works either way, which it almost always does.
   - Check the whole change before opening a PR, including the commit messages, and check what you ADD after an earlier clean-up — a real name reintroduced later looks clean in the history that precedes it.
+- Do not edit an applied migration: a schema change is a new file in `packages/db/migrations/` and a new line in `packages/db/migrations.lock` ([docs/deploy.md, „Схемата“](docs/deploy.md#схемата)).
 - Do not amend commits that have already been pushed.
 - Do not force-push to a branch someone else might be reading.
 - Do not delete branches you didn't create.
