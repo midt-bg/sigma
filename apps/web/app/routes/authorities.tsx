@@ -1,10 +1,12 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
-import { count, money, moneyBare, plural } from '@sigma/shared';
+import { count, hasSearchableTerms, money, moneyBare, plural } from '@sigma/shared';
+import { AUTHORITY_TYPES } from '@sigma/config';
 import { getAuthorityFacets, listAuthorities, getDb } from '@sigma/db';
 import type { AuthorityListItem } from '@sigma/api-contract';
 import type { Route } from './+types/authorities';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { DataStateNotice } from '../components/DataStateNotice';
 import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
@@ -13,14 +15,17 @@ import { DataTable, type Column } from '../components/DataTable';
 import { Callout, Chip } from '../components/ui';
 import {
   authorityListFilters,
+  ALL_SECTORS,
   buildSectorGroup,
   filledParams,
   leaderboardRankOffset,
   pageNav,
+  searchHref,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
 import { activeFilters } from '../lib/active-filters';
+import { dataState, isUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { coverageRange, getCoverageMeta, yearOptions } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
@@ -50,11 +55,17 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     getAuthorityFacets(db),
     getCoverageMeta(db),
   ]);
-  return { page, facets, coverage };
+  // The list itself is read from the totals: while they are missing, they are why a search finds nothing.
+  const noTotals = facets.types.length === 0;
+  const noMatch = !noTotals && page.total === 0 && hasSearchableTerms(params.q ?? '');
+  const state = await dataState(db, context, { noTotals, noMatch });
+  return { page, facets, coverage, state };
 }
 
 export default function Authorities({ loaderData }: Route.ComponentProps) {
-  const { page, facets, coverage } = loaderData;
+  const { page, facets, coverage, state } = loaderData;
+  const noCounts = isUnknown(state) && facets.types.length === 0;
+  const noTotal = isUnknown(state) && page.total === 0;
   const range = coverageRange(coverage.coverageEndYear);
   const sp = filledParams(useSearchParams()[0]);
   const filters = authorityListFilters(sp);
@@ -76,10 +87,15 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
       label: 'Вид институция',
       type: 'checkbox',
       selected: filters.types,
-      options: facets.types.map((t) => ({ value: t.value, label: t.label, count: t.count })),
+      options: noCounts
+        ? Object.entries(AUTHORITY_TYPES).map(([value, label]) => ({ value, label, count: null }))
+        : facets.types.map((t) => ({ value: t.value, label: t.label, count: t.count })),
     },
     buildSectorGroup(
-      facets.sectors.map((s) => ({ value: s.value, label: s.label })),
+      (noCounts && !facets.sectors.length ? ALL_SECTORS : facets.sectors).map((s) => ({
+        value: s.value,
+        label: s.label,
+      })),
       filters.sectors,
     ),
     {
@@ -147,7 +163,7 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
       <Breadcrumbs items={[{ label: 'Начало', to: '/' }, { label: 'Институции' }]} />
       <main id="main">
         <PageHeader
-          kicker={`${count(page.total)} ${plural(page.total, 'възложител', 'възложители')}`}
+          kicker={`${noTotal ? '—' : count(page.total)} ${plural(page.total, 'възложител', 'възложители')}`}
           title="Институции"
           lede="Всяка институция, възложила поне един договор. Подреди ги по обща стойност на договорите, по брой договори или по средна стойност. Филтрите остават в адреса."
         />
@@ -172,16 +188,22 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
               ]}
               count={
                 <>
-                  Показани са <strong>{page.items.length}</strong> от{' '}
-                  <strong>{count(page.total)}</strong>{' '}
+                  Показани са <strong>{noTotal ? '—' : page.items.length}</strong> от{' '}
+                  <strong>{noTotal ? '—' : count(page.total)}</strong>{' '}
                   {plural(page.total, 'намерена институция', 'намерени институции')}
                 </>
               }
             />
+            <DataStateNotice
+              state={state}
+              page="authorities"
+              withoutSearch={`/authorities${searchHref(sp, '')}`}
+            />
             <ActiveFilterNotes applied={applied} ignored={ignored} />
             {page.items.length === 0 ? (
               <p className="muted">
-                Няма резултати за избраните филтри. <Link to="/authorities">Изчисти филтрите</Link>
+                {state === 'ready' && 'Няма резултати за избраните филтри. '}
+                <Link to="/authorities">Изчисти филтрите</Link>
               </p>
             ) : (
               <div aria-busy={busy || undefined}>

@@ -325,8 +325,8 @@ async function rollupSummary(
       )
       .bind(...where.params)
       .first<{ grand: number | null; total: number; eur: number; suspect: number }>();
-    // A rollup without its all-open row is one the refresh has not filled: count live.
-    if (row?.grand == null) return null;
+    // A rollup without its all-open row, or with a zero in it, is one the refresh has not filled: count live.
+    if (!row?.grand) return null;
     return { total: row.total, valueEur: row.eur, suspect: row.suspect };
   } catch (e) {
     if (missingRollup(e)) return null;
@@ -428,7 +428,7 @@ async function drivingFilter(
   if (!options.length) return null;
   // The walk's range: the bound's own contracts when the sort is bounded, else every listed one.
   const counts = [rollupWhere(bound?.only ?? OPEN), ...options.map((o) => rollupWhere(o.only))];
-  // `grand` is NULL until the refresh fills the rollup; every m<i> is a COALESCEd count, never NULL.
+  // `grand` is NULL or 0 until the refresh fills the rollup; every m<i> is a COALESCEd count, never NULL.
   let row: ({ grand: number | null } & Record<`m${number}`, number>) | null;
   try {
     row = await db
@@ -446,7 +446,7 @@ async function drivingFilter(
     if (missingRollup(e)) return null;
     throw e;
   }
-  if (row?.grand == null) return null;
+  if (!row?.grand) return null;
   const range = row.m0!;
   const walk = Math.min(range, ((pageSize + 1) * range) / matched);
   if (walk <= WALK_BUDGET) return null;

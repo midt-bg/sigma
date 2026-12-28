@@ -198,6 +198,12 @@ export function singleSelectFilters(
   };
 }
 
+/** Every sector, for a rail whose own list of them is not there while the totals are missing. */
+export const ALL_SECTORS: readonly Choice[] = CPV_SECTORS.map((s) => ({
+  value: s.code,
+  label: s.short ?? s.label,
+}));
+
 interface SectorFacet {
   value: string;
   label: string;

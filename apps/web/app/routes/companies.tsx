@@ -1,10 +1,18 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
-import { count, money, moneyBare, parseConsortiumMembers, plural } from '@sigma/shared';
+import {
+  count,
+  hasSearchableTerms,
+  money,
+  moneyBare,
+  parseConsortiumMembers,
+  plural,
+} from '@sigma/shared';
 import { getCompanyFacets, listCompanies, getDb } from '@sigma/db';
 import type { CompanyListItem } from '@sigma/api-contract';
 import type { Route } from './+types/companies';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { DataStateNotice } from '../components/DataStateNotice';
 import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
@@ -12,16 +20,19 @@ import { Pagination } from '../components/Pagination';
 import { DataTable, type Column } from '../components/DataTable';
 import { Callout, Chip, OwnershipChip } from '../components/ui';
 import {
+  ALL_SECTORS,
   buildSectorGroup,
   COMPANY_COUNT_BUCKETS,
   companyListFilters,
   filledParams,
   leaderboardRankOffset,
   pageNav,
+  searchHref,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
 import { activeFilters } from '../lib/active-filters';
+import { dataState, isUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { getCoverageMeta, yearOptions } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
@@ -50,7 +61,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     getCompanyFacets(db),
     getCoverageMeta(db),
   ]);
-  return { page, facets, coverage };
+  // The list itself is read from the totals: while they are missing, they are why a search finds nothing.
+  const noTotals = facets.kinds.every((kind) => kind.count === 0);
+  const noMatch = !noTotals && page.total === 0 && hasSearchableTerms(params.q ?? '');
+  const state = await dataState(db, context, { noTotals, noMatch });
+  return { page, facets, coverage, state };
 }
 
 function subtitle(c: CompanyListItem) {
@@ -64,7 +79,9 @@ function subtitle(c: CompanyListItem) {
 }
 
 export default function Companies({ loaderData }: Route.ComponentProps) {
-  const { page, facets, coverage } = loaderData;
+  const { page, facets, coverage, state } = loaderData;
+  const noCounts = isUnknown(state) && facets.kinds.every((kind) => kind.count === 0);
+  const noTotal = isUnknown(state) && page.total === 0;
   const sp = filledParams(useSearchParams()[0]);
   const filters = companyListFilters(sp);
   const { sort } = filters;
@@ -81,7 +98,10 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
 
   const rail: FilterGroup[] = [
     buildSectorGroup(
-      facets.sectors.map((s) => ({ value: s.value, label: s.label })),
+      (noCounts && !facets.sectors.length ? ALL_SECTORS : facets.sectors).map((s) => ({
+        value: s.value,
+        label: s.label,
+      })),
       filters.sectors,
     ),
     {
@@ -89,7 +109,11 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
       label: 'Вид субект',
       type: 'checkbox',
       selected: filters.kinds,
-      options: facets.kinds.map((k) => ({ value: k.value, label: k.label, count: k.count })),
+      options: facets.kinds.map((k) => ({
+        value: k.value,
+        label: k.label,
+        count: noCounts ? null : k.count,
+      })),
     },
     {
       key: 'count',
@@ -172,7 +196,7 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
       <Breadcrumbs items={[{ label: 'Начало', to: '/' }, { label: 'Компании' }]} />
       <main id="main">
         <PageHeader
-          kicker={`${count(page.total)} ${plural(page.total, 'изпълнител', 'изпълнители')}`}
+          kicker={`${noTotal ? '—' : count(page.total)} ${plural(page.total, 'изпълнител', 'изпълнители')}`}
           title="Компании"
           lede="Всяка компания, която е спечелила поне един договор по обществена поръчка. По подразбиране е подреден по общата стойност на спечелените договори."
         />
@@ -197,16 +221,22 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
               ]}
               count={
                 <>
-                  Показани са <strong>{page.items.length}</strong> от{' '}
-                  <strong>{count(page.total)}</strong>{' '}
+                  Показани са <strong>{noTotal ? '—' : page.items.length}</strong> от{' '}
+                  <strong>{noTotal ? '—' : count(page.total)}</strong>{' '}
                   {plural(page.total, 'намерена компания', 'намерени компании')}
                 </>
               }
             />
+            <DataStateNotice
+              state={state}
+              page="companies"
+              withoutSearch={`/companies${searchHref(sp, '')}`}
+            />
             <ActiveFilterNotes applied={applied} ignored={ignored} />
             {page.items.length === 0 ? (
               <p className="muted">
-                Няма резултати за избраните филтри. <Link to="/companies">Изчисти филтрите</Link>
+                {state === 'ready' && 'Няма резултати за избраните филтри. '}
+                <Link to="/companies">Изчисти филтрите</Link>
               </p>
             ) : (
               <div aria-busy={busy || undefined}>

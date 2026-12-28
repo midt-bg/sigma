@@ -9,8 +9,9 @@ export function edgeTtl(headers: Headers): number {
   return Number.isSafeInteger(seconds) ? Math.min(seconds, MAX_SERVING_MS / 1000) : 0;
 }
 
-// What a page can be served without: today only the footer's coverage figures (app/root.tsx).
-export type DegradedPart = 'footer';
+// What a page can be served without: the footer's coverage figures (app/root.tsx), or the data of the home page and
+// the lists while the database is empty or being refreshed (app/lib/data-state.ts). A page without both names one.
+export type DegradedPart = 'footer' | 'data';
 
 // As long as a 503 asks a client to wait (Retry-After, app.ts): long enough to shield an overloaded
 // D1 from the same page again, short enough that the full page is back soon after it recovers.

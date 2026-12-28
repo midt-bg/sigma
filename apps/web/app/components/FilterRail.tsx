@@ -6,7 +6,8 @@ import { withParams } from '../lib/filters';
 export interface FilterOption {
   value: string;
   label: string;
-  count?: number;
+  /** Null while it is not known: shown as missing, not as a zero. */
+  count?: number | null;
 }
 
 export interface FilterCategory {
@@ -26,6 +27,11 @@ export interface FilterGroup {
   allLabel?: string; // radio groups: the „Всички" (clear) option label
   allCount?: number; // radio groups: the count beside that option, when it is not simply everything
   hint?: string; // a short explanation under the group's options
+}
+
+function OptionCount({ count }: Pick<FilterOption, 'count'>) {
+  if (count === undefined) return null;
+  return <span className="muted small">{count === null ? '—' : fmtCount(count)}</span>;
 }
 
 // Sticky filter rail. Filters live in the URL (shareable). A `<Form method="get">` auto-submits on
@@ -120,7 +126,7 @@ export function FilterRail({
         ))}
         {groups.map((g) => {
           const counted = [...(g.options ?? []), ...(g.categories ?? [])].some(
-            (o) => o.count != null,
+            (o) => o.count !== undefined,
           );
           const scopeId = countScope && counted ? `${id}-${g.key}` : undefined;
           return (
@@ -193,12 +199,10 @@ export function FilterRail({
                                 value={o.value}
                                 checked={g.selected.includes(o.value)}
                                 onChange={() => {}}
-                                aria-describedby={o.count != null ? scopeId : undefined}
+                                aria-describedby={o.count !== undefined ? scopeId : undefined}
                               />{' '}
                               {o.label}
-                              {o.count != null && (
-                                <span className="muted small">{fmtCount(o.count)}</span>
-                              )}
+                              <OptionCount count={o.count} />
                             </label>
                           ))}
                         </details>
@@ -213,10 +217,10 @@ export function FilterRail({
                         value={o.value}
                         checked={g.selected.includes(o.value)}
                         onChange={() => {}}
-                        aria-describedby={o.count != null ? scopeId : undefined}
+                        aria-describedby={o.count !== undefined ? scopeId : undefined}
                       />{' '}
                       {o.label}
-                      {o.count != null && <span className="muted small">{fmtCount(o.count)}</span>}
+                      <OptionCount count={o.count} />
                     </label>
                   ))}
               {g.hint && <p className="small muted filter-hint">{g.hint}</p>}

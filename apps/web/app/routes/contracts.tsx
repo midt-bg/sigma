@@ -1,9 +1,11 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
-import { count, date, money, moneyBare, plural } from '@sigma/shared';
+import { PROCEDURE_GROUPS } from '@sigma/config';
+import { count, date, hasSearchableTerms, money, moneyBare, plural } from '@sigma/shared';
 import { contractsSummary, getContractFacets, listContracts, getDb } from '@sigma/db';
 import type { Route } from './+types/contracts';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { DataStateNotice } from '../components/DataStateNotice';
 import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
@@ -16,10 +18,12 @@ import {
   filledParams,
   leaderboardRankOffset,
   pageNav,
+  searchHref,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
 import { activeFilters } from '../lib/active-filters';
+import { dataState, isUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
@@ -49,7 +53,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const { env } = context.cloudflare;
   const db = getDb(env);
   // Page `Cache-Control` (publicCache(1800)) memoises full responses at the edge — no per-query cache.
-  return withDbRetry(async () => {
+  const { result, facets } = await withDbRetry(async () => {
     const [summary, facets] = await Promise.all([
       contractsSummary(db, params),
       getContractFacets(db),
@@ -57,10 +61,18 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const result = await listContracts(db, params, summary);
     return { result, facets };
   });
+  const state = await dataState(db, context, {
+    noTotals: facets.procedures.length === 0,
+    noMatch: result.total === 0 && hasSearchableTerms(params.q ?? ''),
+  });
+  return { result, facets, state };
 }
 
 export default function Contracts({ loaderData }: Route.ComponentProps) {
-  const { result, facets } = loaderData;
+  const { result, facets, state } = loaderData;
+  const noCounts = isUnknown(state) && facets.procedures.length === 0;
+  // The contracts are counted live without the totals, so that zero is one; without the search index it is not.
+  const noTotal = isUnknown(state) && state !== 'totals-missing' && result.total === 0;
   const sp = filledParams(useSearchParams()[0]);
   const filters = contractListFilters(sp);
   const { sort } = filters;
@@ -94,7 +106,9 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
       label: 'Процедура',
       type: 'checkbox',
       selected: filters.procedureGroups,
-      options: facets.procedures.map((p) => ({ value: p.value, label: p.label, count: p.count })),
+      options: noCounts
+        ? PROCEDURE_GROUPS.map((p) => ({ value: p.key, label: p.label, count: null }))
+        : facets.procedures.map((p) => ({ value: p.value, label: p.label, count: p.count })),
     },
     {
       key: 'year',
@@ -136,7 +150,7 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
       <Breadcrumbs items={[{ label: 'Начало', to: '/' }, { label: 'Договори' }]} />
       <main id="main">
         <PageHeader
-          kicker={`${count(result.total)} ${plural(result.total, 'договор', 'договора')}${fOneOffer ? ' с една оферта' : ''}`}
+          kicker={`${noTotal ? '—' : count(result.total)} ${plural(result.total, 'договор', 'договора')}${fOneOffer ? ' с една оферта' : ''}`}
           title="Договори"
           lede="Всеки сключен договор по обществена поръчка. Всяко обобщение другаде в платформата — обща сума за институция, за компания или поток между двете — се свежда точно до този списък. Филтрите остават в адреса."
         />
@@ -163,9 +177,9 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
               count={
                 <>
                   {plural(result.total, 'Намерен', 'Намерени')}{' '}
-                  <strong>{count(result.total)}</strong>{' '}
+                  <strong>{noTotal ? '—' : count(result.total)}</strong>{' '}
                   {plural(result.total, 'договор', 'договора')} ·{' '}
-                  <strong>{money(result.valueEur)}</strong>
+                  <strong>{noTotal ? '—' : money(result.valueEur)}</strong>
                   {result.suspect > 0 && (
                     <>
                       {' '}
@@ -236,11 +250,18 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
               </p>
             )}
 
+            <DataStateNotice
+              state={state}
+              page="contracts"
+              withoutSearch={`/contracts${searchHref(sp, '')}`}
+            />
             <ActiveFilterNotes applied={applied} ignored={ignored} />
 
             {result.items.length === 0 ? (
               <p className="muted">
-                Няма резултати за избраните филтри. <Link to="/contracts">Изчисти филтрите</Link>
+                {(state === 'ready' || state === 'totals-missing') &&
+                  'Няма резултати за избраните филтри. '}
+                <Link to="/contracts">Изчисти филтрите</Link>
               </p>
             ) : (
               <div className="table-wrap tbl-cards" aria-busy={busy || undefined}>
