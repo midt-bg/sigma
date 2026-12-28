@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 
 // The integration lane (#94): the production build of the Worker in local workerd, on a D1 with every
 // migration. Apart from the unit suite, so it neither slows it down nor enters its coverage figures. Run it with
-//   pnpm --filter @sigma/web exec vitest run --config vitest.integration.config.ts
+//   pnpm test:integration
 export default defineConfig({
   test: {
     environment: 'node',

@@ -98,7 +98,7 @@ jobs:
       - name: Integration tests
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: pnpm --filter @sigma/web exec vitest run --config vitest.integration.config.ts
+        run: pnpm test:integration
       # Coverage ratchet (#93): per-workspace lines/branches may not drop below
       # coverage-baseline.json (0.5pp tolerance). The checker self-tests first,
       # so the gate is itself gated — same pattern as the docs check below.

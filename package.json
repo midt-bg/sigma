@@ -12,6 +12,7 @@
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:integration": "pnpm --filter @sigma/web test:integration",
     "test:e2e": "pnpm --filter @sigma/web test:e2e",
     "lint": "prettier --check .",
     "check:docs": "node scripts/check-docs.mjs",

@@ -62,7 +62,7 @@ pnpm test           # тестове (или само засегнатия па�
 pnpm lint           # форматиране (Prettier); pnpm format поправя
 
 # готовата сборка на сайта с локална D1 (страници, износ, карти на сайта, ограничения, кеш)
-pnpm --filter @sigma/web exec vitest run --config vitest.integration.config.ts
+pnpm test:integration
 ```
 
 ## Какво да не правите
