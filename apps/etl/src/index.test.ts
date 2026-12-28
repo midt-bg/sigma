@@ -941,7 +941,11 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
   // Every step runs for real, except: `dieAt` throws before its body (the batch never starts, as when a
   // D1 error rolls the whole group back); `after[name]` runs once the step's body has committed.
   const runner = (
-    opts: { dieAt?: string; after?: Record<string, () => Promise<void> | void> } = {},
+    opts: {
+      dieAt?: string;
+      after?: Record<string, () => Promise<void> | void>;
+      steps?: string[];
+    } = {},
   ): WorkflowStep =>
     ({
       async sleep(_name: string, _duration: unknown) {},
@@ -950,6 +954,7 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
         configOrCallback: Record<string, unknown> | (() => Promise<T>),
         maybeCallback?: () => Promise<T>,
       ): Promise<T> {
+        opts.steps?.push(name);
         if (name === opts.dieAt) throw new Error('D1_ERROR: out of memory: SQLITE_NOMEM');
         const callback =
           typeof configOrCallback === 'function'
@@ -1135,37 +1140,87 @@ describe('RefreshWorkflow — the as-of date and the generation move with the se
       "UPDATE authorities SET type_group = 'агенция'; UPDATE authority_totals SET type_group = 'агенция';",
     );
 
-  it('registers that change after the first check stop the run before it writes a category', async () => {
+  const loadRegisters = (db: DatabaseSync) =>
+    db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+  const emptyRegisters = (db: DatabaseSync) =>
+    db.exec('DELETE FROM authority_register_eik; DELETE FROM authority_registers;');
+
+  it.each(['derive-slice:authority-registers', 'load-fx', 'derive-slice:setup'])(
+    'registers emptied after %s change nothing in the run that checked them, and stop the next one',
+    async (after) => {
+      const db = freshServedDb();
+      stubTwoBuckets();
+      await firstRun(db);
+      storeOtherCategory(db);
+
+      const result = await makeWorkflow(db).run(
+        eventFor(NEXT_TODAY),
+        runner({ after: { [after]: () => emptyRegisters(db) } }),
+      );
+      expect(result.integrity).toBe('ok');
+      expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+      expect(served(db)).toMatchObject({ asOf: NEXT_CONTRACT_DATE, contracts: 3 });
+      expect(pending(db)).toBe(0);
+
+      const state = () => [
+        served(db),
+        categories(db),
+        db
+          .prepare('SELECT * FROM parties ORDER BY party_key')
+          .all()
+          .map((r) => ({ ...r })),
+      ];
+      const before = state();
+      await expect(makeWorkflow(db).run(eventFor(NEXT_TODAY, 'next'), runner())).rejects.toThrow(
+        /authority registers of an unknown version/,
+      );
+      expect(state()).toEqual(before);
+      expect(pending(db)).toBe(1);
+    },
+  );
+
+  const noBuckets = () =>
+    vi.stubGlobal('fetch', async () => new Response('no bucket', { status: 404 }));
+
+  it('an empty window whose registers were emptied after the first check does not finish', async () => {
     const db = freshServedDb();
     stubTwoBuckets();
     await firstRun(db);
+    noBuckets();
+    await expect(
+      makeWorkflow(db).run(
+        eventFor(NEXT_TODAY),
+        runner({ after: { 'pending-touched': () => emptyRegisters(db) } }),
+      ),
+    ).rejects.toThrow(/authority registers changed since the first check/);
+    expect(pending(db)).toBe(1);
+    expect(verdict(db)?.verdict).not.toBe('skipped');
+  });
+
+  it('an empty window renews categories that came from other registers, once', async () => {
+    const db = freshServedDb();
+    stubTwoBuckets();
+    await firstRun(db);
+    // As the version before left them.
     storeOtherCategory(db);
-    const load = () =>
-      db.exec(readFileSync(resolve(root, 'scripts/seed-authority-registers.sql'), 'utf8'));
+    db.exec("INSERT OR REPLACE INTO authority_category_basis VALUES (1, 'hospitals 2020-01-01 1')");
+    loadRegisters(db);
+    noBuckets();
 
-    for (const [instance, after] of [
-      ['a', 'derive-slice:authority-registers'],
-      ['b', 'load-fx'],
-    ] as const) {
-      await expect(
-        makeWorkflow(db).run(
-          eventFor(NEXT_TODAY, instance),
-          runner({
-            after: {
-              [after]: () =>
-                db.exec("DELETE FROM authority_register_eik WHERE register = 'hospitals'"),
-            },
-          }),
-        ),
-      ).rejects.toThrow(/authority registers are incomplete/);
-      expect(categories(db)).toEqual([{ stored: 'агенция', total: 'агенция' }]);
-      expect(pending(db)).toBeGreaterThan(0);
-      load();
-    }
-
-    const next = await makeWorkflow(db).run(eventFor(NEXT_TODAY, 'c'), runner());
-    expect(next.integrity).toBe('ok');
+    const first = await makeWorkflow(db).run(eventFor(NEXT_TODAY), runner());
+    expect(first).toMatchObject({ staged: 0, integrity: 'ok' });
     expect(categories(db)).toEqual([{ stored: 'друго', total: 'друго' }]);
+    expect(served(db)).toMatchObject({ asOf: CONTRACT_DATE, contracts: 2 });
+    expect(pending(db)).toBe(0);
+
+    // The same version, loaded again as every deploy does: nothing to renew, no derive.
+    loadRegisters(db);
+    const steps: string[] = [];
+    const second = await makeWorkflow(db).run(eventFor(NEXT_TODAY, 'second'), runner({ steps }));
+    expect(second).toMatchObject({ staged: 0, derived: 0 });
+    expect(second.integrity).toBeUndefined();
+    expect(steps).toContain('settle-windows-empty');
+    expect(steps).not.toContain('derive-slice:setup');
     expect(pending(db)).toBe(0);
   });
 

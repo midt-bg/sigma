@@ -43,6 +43,7 @@ const { ingest, eop, eopCatalog, integrity } = vi.hoisted(() => ({
     dropTransientStaging: vi.fn(async () => {}),
     EOP_ACTIVE_TENDER_STATUS_CODES: [1, 5, 2, 6] as const,
     refreshDerivedContractCount: vi.fn(async () => 42),
+    authorityCategoriesAreCurrent: vi.fn(async () => true),
     pendingTouchedRows: vi.fn(async () => ({ contracts: 0, bidders: 0, authorities: 0, total: 0 })),
     refreshSliceStatementGroups: vi.fn(() => [
       { name: 'authority-registers', statements: ['r'] },

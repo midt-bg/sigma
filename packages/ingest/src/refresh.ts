@@ -300,6 +300,25 @@ export async function pendingTouchedRows(db: D1Database): Promise<PendingTouched
   return { contracts, bidders, authorities, total: contracts + bidders + authorities };
 }
 
+/**
+ * For a run that would finish without a derive: whether the stored categories came from the registers this code
+ * expects (ADR-0053). Throws when those registers are not loaded any more. The answer is one row, so it is
+ * whole or missing, and a missing one is a refusal.
+ */
+export async function authorityCategoriesAreCurrent(db: D1Database): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS answers, SUM(unknown OR incomplete OR altered) AS refused, MAX(stale) AS stale
+       FROM raw_authority_register_check`,
+    )
+    .first<{ answers: number; refused: number | null; stale: number | null }>();
+  if (!row?.answers || row.refused !== 0)
+    throw new Error(
+      'authority registers changed since the first check, load scripts/seed-authority-registers.sql',
+    );
+  return row.stale === 0;
+}
+
 // ── refresh lease ──────────────────────────────────────────────────────────────────────────────────
 // Refresh writers were never serialised: the cron fires every six hours and a run takes under a
 // minute, so overlap needs a manual trigger landing during a cron run — but when it does, the two

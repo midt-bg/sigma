@@ -10,6 +10,7 @@ import {
   dropTransientStaging,
   EOP_ACTIVE_TENDER_STATUS_CODES,
   loadFxRates,
+  authorityCategoriesAreCurrent,
   pendingTouchedRows,
   pendingWindows,
   recordPendingWindow,
@@ -403,7 +404,8 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
         });
       };
       // Before anything else, an empty window included: with registers other than the ones this code expects
-      // (ADR-0053) the run writes nothing served and settles no window.
+      // (ADR-0053) the run writes nothing served and settles no window. The categories below come from the copy
+      // this batch makes, so a load that runs beside this one cannot stop it half-way or change what it writes.
       await runGroup(registers);
 
       // One step per bucket day, oldest first: a failure late in the window repeats that day, not
@@ -432,7 +434,16 @@ export class RefreshWorkflow extends WorkflowEntrypoint<Env, RefreshParams> {
       // an earlier run is never certified by "nothing staged today" — that run's work may be
       // half-applied or never verified (its derive can finish and its gate still fail), so the
       // derive and the gate run over whatever this window holds, and only they may clear the record.
-      if (staged === 0 && pending.total === 0 && unsettled.length === 0) {
+      // Nor when the categories came from other registers: then the derive runs once and renews them. The
+      // question checks the registers again, right before the run would finish without using them.
+      if (
+        staged === 0 &&
+        pending.total === 0 &&
+        unsettled.length === 0 &&
+        (await step.do('authority-registers-recheck', async () =>
+          authorityCategoriesAreCurrent(this.env.DB),
+        ))
+      ) {
         console.warn(JSON.stringify({ level: 'warn', event: 'etl_zero_ingest', fetchedAt, plan }));
         // Nothing staged, nothing pending, nothing inherited: this run's own window held no data,
         // and its own promise is settled by its own (empty) coverage.
