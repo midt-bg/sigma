@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -50,14 +51,16 @@ function runSetup(t, { failOn = '', symlinked = false } = {}) {
   for (const dir of ['scripts', 'apps/web']) mkdirSync(join(checkout, dir), { recursive: true });
   const script = join(checkout, 'scripts/setup.mjs');
   copyFileSync(join(import.meta.dirname, 'setup.mjs'), script);
-  copyFileSync(join(import.meta.dirname, 'seed.sql'), join(checkout, 'scripts/seed.sql'));
+  for (const file of readdirSync(import.meta.dirname).filter((name) => name.endsWith('.sql')))
+    copyFileSync(join(import.meta.dirname, file), join(checkout, 'scripts', file));
   const log = join(checkout, 'calls.jsonl');
   const entry = join(checkout, 'pnpm.cjs');
   writeFileSync(
     entry,
     `const args = process.argv.slice(2);
 require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd() }) + '\\n');
-if (${JSON.stringify(failOn)} && args.includes(${JSON.stringify(failOn)})) process.exit(1);\n`,
+if (${JSON.stringify(failOn)} && args.includes(${JSON.stringify(failOn)})) process.exit(1);
+if (args.includes('--json')) console.log(JSON.stringify([{ results: [{ old_samples: 0, other_contracts: 0 }] }]));\n`,
   );
   const link = join(checkout, '../link');
   if (symlinked) symlinkSync(checkout, link);
@@ -93,6 +96,10 @@ test('a failed step is named, with the command that runs this script and not pnp
   for (const [failOn, step] of [
     ['install', 'pnpm install'],
     ['migrations', 'pnpm exec wrangler d1 migrations apply sigma --local'],
+    [
+      '--json',
+      'pnpm exec wrangler d1 execute sigma --local --json --file ../../scripts/setup-state.sql',
+    ],
   ]) {
     const { status, stderr, calls } = runSetup(t, { failOn });
     assert.equal(status, 1);
