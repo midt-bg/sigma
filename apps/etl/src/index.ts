@@ -37,6 +37,7 @@ import {
 import { finalizeActiveTendersSyncToD1, syncActiveTendersForStatusToD1 } from './eop-catalog';
 import { incompleteCheck, runServedIntegrityGate } from './integrity';
 import { readScheduledPause } from './pause';
+import { DECLARATIONS_CRON, REGISTRY_START_DELAY_MS } from './schedule';
 import {
   acquireRegistryLease,
   completeEntryBaseline,
@@ -672,9 +673,6 @@ interface RegistryParams {
   startDelayMs?: number;
 }
 
-// A refresh takes 1–3 minutes on the same tick. Both writing at once is what overloads D1 (7429).
-export const REGISTRY_START_DELAY_MS = 5 * 60_000;
-
 interface RegistryResult {
   skipped?: 'not-configured' | 'lease-held';
   changeDays: number;
@@ -982,10 +980,6 @@ export class RegistryWorkflow extends WorkflowEntrypoint<Env, RegistryParams> {
   }
 }
 
-/** The daily declarations tick. Sundays always run. Other days can make up a failed or stale run
- * or process a newly read requested deed. The non-production render can shift the minute
- * (SIGMA_ETL_CRON_MINUTE), so `scheduled` compares the rest of the expression. */
-export const DECLARATIONS_CRON = '0 3 * * *';
 const DECLARATIONS_MAX_AGE_MS = 7 * 24 * 3_600_000;
 export function declarationsDue(
   last: { state: string; startedAt: number; finishedAt?: string } | undefined | 'unknown',

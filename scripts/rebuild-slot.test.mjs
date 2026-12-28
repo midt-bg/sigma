@@ -162,8 +162,7 @@ test('the refresh still carries the ownership statements the rebuild replays, an
   for (const f of readdirSync('packages/db/migrations').sort())
     if (f.endsWith('.sql')) db.exec(readFileSync(`packages/db/migrations/${f}`, 'utf8'));
   db.exec(readFileSync('scripts/seed-state-owned.sql', 'utf8'));
-  db.exec(`CREATE TABLE public_owned_eik (eik TEXT PRIMARY KEY, ownership_kind TEXT);
-    INSERT INTO public_owned_eik VALUES ('100000001','municipal');
+  db.exec(`INSERT INTO public_owned_eik VALUES ('100000001','municipal');
     INSERT INTO bidders (id, name, kind, eik_normalized, eik_valid) VALUES
       ('eik:100000001','ОБЩИНСКО','company','100000001',1),('eik:121031861','ДКК','company','121031861',1),
       ('eik:200000002','ЧАСТНО','company','200000002',1);`);
@@ -1577,10 +1576,9 @@ test('a ship receipt that does not describe the slot is refused, not passed', as
     .prepare('INSERT OR REPLACE INTO rebuild_state VALUES (?,?,?,?)')
     .run('ship', 'run-c', stray.done_at, stray.detail);
   s.slot.exec('DELETE FROM bidders');
-  // A table only the ship's own schema file makes is missing too, which refuses it before the counts can.
   await assert.rejects(
     runRebuild({}, slotRun(s, { runId: 'run-c' }).ops),
-    /no such table: state_owned_eik|counts differ from the snapshot/,
+    /counts differ from the snapshot/,
   );
   assert.deepEqual(s.stamp(), []);
 });
@@ -2572,6 +2570,11 @@ test('every table the build leaves is either taken by the slot or left out by na
     const shipped = shippedTables(left, staging);
     for (const t of SHIPPED_UNMIGRATED.keys())
       assert.ok(shipped.includes(t), `${t} is left by the build and taken by the slot`);
+    assert.deepEqual(
+      [...SHIPPED_UNMIGRATED.keys()].filter((t) => migratedTables().has(t)),
+      [],
+      'a table a migration makes needs no entry in SHIPPED_UNMIGRATED',
+    );
     for (const t of migratedTables())
       if (!NOT_SHIPPED.some(([pattern]) => pattern.test(t)))
         assert.ok(shipped.includes(t), `${t}, a served table, is taken by the slot`);

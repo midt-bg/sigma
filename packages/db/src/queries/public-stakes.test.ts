@@ -1,7 +1,11 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { d1FromSqlite } from '@sigma/test-support';
 import { DOCUMENTED_PUBLIC_STAKES } from '@sigma/shared';
+import { PUBLIC_OWNERSHIP_SQL } from '../../../../apps/etl/src/public-ownership';
 import { getPublicStakes, publicStakeEiks } from './public-stakes';
 
 it('reads the public stake from the owners the register records, the Agency list and the documented stakes', async () => {
@@ -121,5 +125,57 @@ it('tells which companies have a public stake, however small, and none without t
     expect([...(await publicStakeEiks(d1FromSqlite(db), []))]).toEqual([]);
   } finally {
     db.close();
+  }
+});
+
+// The import and the ETL fill the ownership tables, the site reads them. Only they used to create them, so a
+// database built from the migrations alone failed a person's page with „no such table“.
+function migrated(): DatabaseSync {
+  const dir = resolve(dirname(fileURLToPath(import.meta.url)), '../../migrations');
+  const db = new DatabaseSync(':memory:');
+  for (const file of readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort())
+    db.exec(readFileSync(resolve(dir, file), 'utf8'));
+  return db;
+}
+
+it('answers on a database the migrations alone built, where nobody holds a public stake yet', async () => {
+  const db = migrated();
+  try {
+    const d1 = d1FromSqlite(db);
+    expect(await getPublicStakes(d1, ['999000113'])).toEqual({});
+    expect(await publicStakeEiks(d1, ['999000113'])).toEqual(new Set());
+    db.exec("INSERT INTO state_owned_eik VALUES ('999000113', 'state', 'ТЕСТ ГРУП ЕАД')");
+    expect(await publicStakeEiks(d1, ['999000113'])).toEqual(new Set(['999000113']));
+  } finally {
+    db.close();
+  }
+});
+
+it('the migrations define the ownership tables as the ETL does', () => {
+  const tables = (db: DatabaseSync) =>
+    db
+      .prepare(
+        `SELECT name, sql FROM sqlite_master
+         WHERE name IN ('state_owned_eik', 'public_owned_eik') ORDER BY name`,
+      )
+      .all()
+      .map((r) => [
+        r.name,
+        String(r.sql)
+          .replace(/\s+/g, ' ')
+          .replace(/ ?([()]) ?/g, '$1'),
+      ]);
+  const ours = migrated();
+  const etl = new DatabaseSync(':memory:');
+  try {
+    for (const sql of PUBLIC_OWNERSHIP_SQL.filter((s) => s.startsWith('CREATE TABLE')))
+      etl.exec(sql);
+    expect(tables(ours)).toHaveLength(2);
+    expect(tables(ours)).toEqual(tables(etl));
+  } finally {
+    ours.close();
+    etl.close();
   }
 });

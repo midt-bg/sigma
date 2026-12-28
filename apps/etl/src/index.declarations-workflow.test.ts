@@ -5,14 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { d1FromSqlite } from '@sigma/test-support';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { NonRetryableError } from 'cloudflare:workflows';
-import worker, {
-  declarationsDue,
-  DeclarationsWorkflow,
-  DECLARATIONS_CRON,
-  RebuildWorkflow,
-} from './index';
+import worker, { declarationsDue, DeclarationsWorkflow, RebuildWorkflow } from './index';
 import type { Env } from './index';
 import { SCHEDULED_PAUSE_KEY } from './pause';
+import { DECLARATIONS_CRON } from './schedule';
 
 // `scheduled` tells the weekly tick from the six-hourly one by comparing the platform's cron string to
 // DECLARATIONS_CRON, so the deployed schedule and the constant must be the same string. The tick is daily:
@@ -26,6 +22,14 @@ it('deploys the very cron the weekly branch compares against', () => {
   expect(crons, 'no crons in wrangler.toml').toBeDefined();
   expect(crons).toContain(`"${DECLARATIONS_CRON}"`);
   expect(DECLARATIONS_CRON.split(' ').at(-1), 'the tick is daily').toBe('*');
+});
+
+// workerd takes every named export of the entry module for a handler and refuses to start on a plain value.
+it('exports nothing but functions and classes from the worker entry', async () => {
+  const plain = Object.entries(await import('./index')).filter(
+    ([name, value]) => name !== 'default' && typeof value !== 'function',
+  );
+  expect(plain).toEqual([]);
 });
 
 // dev and the deployed Workers must run the same compatibility date: the declarations container reaches

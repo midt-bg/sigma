@@ -32,7 +32,8 @@ vi.mock('@sigma/ingest', async (importOriginal) => ({
 vi.mock('./registry', () => reg);
 import { RegistryError } from '@sigma/ingest';
 import { NonRetryableError } from 'cloudflare:workflows';
-import worker, { REGISTRY_START_DELAY_MS, RegistryWorkflow, type Env } from './index';
+import worker, { RegistryWorkflow, type Env } from './index';
+import { REGISTRY_START_DELAY_MS } from './schedule';
 function run() {
   const wf = new RegistryWorkflow(
     {} as ExecutionContext,
