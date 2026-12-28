@@ -144,8 +144,9 @@ jobs:
           pnpm check:docs
 
   # Browser checks (#95): the production build in local workerd, on a database of invented records, driven by
-  # Chromium: search, filters, CSV, a contract, the phone menu, and axe on every kind of page. It reaches no
-  # Cloudflare account and needs no secret. A job of its own, so `check` does not wait for a browser.
+  # Chromium: search, filters, CSV, a contract, the phone menu, and axe on the pages in apps/web/e2e/pages.ts
+  # (the two detail pages under /plans are not among them). It reaches no Cloudflare account and needs no
+  # secret. A job of its own, so `check` does not wait for a browser.
   browser:
     runs-on: ubuntu-latest
     # A ceiling for a hung download or browser, set without a measured run on GitHub.

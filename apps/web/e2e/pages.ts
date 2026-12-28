@@ -12,7 +12,8 @@ export interface SitePage {
 }
 
 /**
- * Every kind of page with an address of its own, each with records on it where the invented data has any.
+ * The pages the checks open, each with records on it where the invented data has any. The two detail pages of the
+ * plans, `/plans/tender/:tenderId` and `/plans/item/:itemId`, are not covered: the invented data has no plans.
  *
  * A defect found by a check is not switched off for the whole site: it is written here, on its page, with the
  * element and the cause.
