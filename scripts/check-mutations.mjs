@@ -6,9 +6,12 @@
 //   2. Then each mutation is applied to a temporary copy of its own and the same command runs there.
 //   3. The check fails when a mutation no longer applies, when its tests still pass, or when they fail with
 //      another message than the recorded one: a script that does not start turns every test red too.
+//      Any other failure, of a test or of a hook, makes the run unusable on clean and on mutated code.
 //
-// The working tree is only ever read. Copies, test output and the tests' own temporary files live in one
-// folder under the system temp directory, removed at the end and on SIGINT, SIGTERM and SIGHUP.
+// This script writes nothing into the working tree: the edits land in copies of the sources, and the copies,
+// the test output and the tests' own temporary files live in one folder under the system temp directory,
+// removed at the end and on SIGINT, SIGTERM and SIGHUP. Installed dependencies are not copied but linked, so
+// the tests read them where they are, as in an ordinary run. An edit through such a link is refused.
 //
 //   node scripts/check-mutations.mjs [--only=<id>,<id>] [--jobs=3] [--timeout-s=300]
 //
@@ -35,7 +38,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPORTER = join(HERE, 'mutations/node-reporter.mjs');
+const REPORTERS = {
+  node: join(HERE, 'mutations/node-reporter.mjs'),
+  vitest: join(HERE, 'mutations/vitest-reporter.mjs'),
+};
 
 // ── pure helpers ───────────────────────────────────────────────────────────────
 
@@ -43,6 +49,12 @@ const isInside = (parent, path) => {
   const rel = relative(parent, path);
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 };
+
+/**
+ * A pattern that ends with the expression assert.match() did not find. It says only what is absent, and any
+ * crash before that point leaves it absent too.
+ */
+const NAMES_NO_CAUSE = /^\^?The input did not match the regular expression [^]*\\\/[a-z]*$/;
 
 /** What is wrong with a recorded list, before anything runs. */
 export function listErrors(mutations) {
@@ -59,12 +71,21 @@ export function listErrors(mutations) {
     for (const path of [...edits.map((e) => e.file), ...runs.map((r) => r.test)])
       if (!path || !isInside('/tree', resolve('/tree', path)))
         errors.push(`${id}: ${path} is not a path inside the repository`);
+    for (const { file } of edits)
+      if (
+        relative('/tree', resolve('/tree', file ?? ''))
+          .split(sep)
+          .includes('node_modules')
+      )
+        errors.push(`${id}: ${file} is an installed dependency, which is linked and not copied`);
     for (const { test, runner, fails = [] } of runs) {
       if (!['node', 'vitest'].includes(runner)) errors.push(`${id}: unknown runner ${runner}`);
       if (fails.length === 0) errors.push(`${id}: names no test of ${test} that must fail`);
       for (const { name, message } of fails)
         if (!name || !(message instanceof RegExp) || message.test(''))
           errors.push(`${id}: "${name}" needs a pattern for its failure message`);
+        else if (NAMES_NO_CAUSE.test(message.source))
+          errors.push(`${id}: "${name}" must also say what the mutated code prints instead`);
     }
   }
   return errors;
@@ -81,20 +102,40 @@ export function applyEdit(text, { file, from, to }) {
 /** Every test a run names: those that must fail and those that must keep passing. */
 const namesOf = (run) => [...run.fails.map((f) => f.name), ...(run.passes ?? [])];
 
-/** Why a run on clean code is no baseline. `results` maps a test name to { status, message }. */
-export function cleanProblems(run, results) {
-  return namesOf(run).flatMap((name) => {
-    const got = results.get(name);
+/**
+ * What a finished run says beyond the named tests. `run` ended with `code` or `signal` and reported
+ * `results`, a list of { name, status, message } where a failed hook is an entry too.
+ */
+function strayProblems({ code, signal, results, tail }, expected) {
+  if (signal) return [`the tests were stopped by ${signal}`];
+  const problems = results
+    .filter((r) => r.status === 'failed')
+    // Each expected failure is good for one entry: a second one under the same name is another failure.
+    .filter((r) => !expected.includes(r.name) || r !== results.find((x) => x.name === r.name))
+    .map((r) => `unexpected failure of "${r.name}": ${firstLines(r.message)}`);
+  if (expected.length === 0 && code !== 0 && problems.length === 0)
+    problems.push(`exit code ${code} without a failed test:\n      ${tail.trim()}`);
+  if (expected.length > 0 && code === 0) problems.push('exit code 0 in spite of the mutation');
+  return problems;
+}
+
+const resultOf = ({ results }, name) => results.find((r) => r.name === name);
+
+/** Why a run on clean code is no baseline. */
+export function cleanProblems(run, ended) {
+  const named = namesOf(run).flatMap((name) => {
+    const got = resultOf(ended, name);
     if (!got) return [`"${name}" did not run`];
     return got.status === 'passed' ? [] : [`"${name}" ${got.status}: ${firstLines(got.message)}`];
   });
+  return named.length > 0 ? named : strayProblems(ended, []);
 }
 
 /** Why a run on mutated code does not show that the tests notice the mutation. */
-export function mutantProblems(run, results) {
+export function mutantProblems(run, ended) {
   const problems = [];
   for (const { name, message } of run.fails) {
-    const got = results.get(name);
+    const got = resultOf(ended, name);
     if (!got) problems.push(`"${name}" did not run`);
     else if (got.status === 'passed') problems.push(`SURVIVED: "${name}" still passes`);
     else if (got.status !== 'failed') problems.push(`"${name}" ${got.status}`);
@@ -104,13 +145,18 @@ export function mutantProblems(run, results) {
       );
   }
   for (const name of run.passes ?? []) {
-    const got = results.get(name);
+    const got = resultOf(ended, name);
     if (got?.status !== 'passed')
       problems.push(
         `"${name}" must keep passing, but ${got ? `${got.status}: ${firstLines(got.message)}` : 'did not run'}`,
       );
   }
-  return problems;
+  return problems.length > 0
+    ? problems
+    : strayProblems(
+        ended,
+        run.fails.map((f) => f.name),
+      );
 }
 
 const firstLines = (text) => text.trim().split('\n').slice(0, 6).join('\n      ') || '(no message)';
@@ -123,10 +169,10 @@ export function commandOf(run, output) {
   if (run.runner === 'node')
     return {
       dir: '.',
+      // Without --test the file runs in the process started here, so its exit code and signal are its own.
       args: [
-        '--test',
         `--test-name-pattern=${pattern}`,
-        `--test-reporter=${pathToFileURL(REPORTER)}`,
+        `--test-reporter=${pathToFileURL(REPORTERS.node)}`,
         `--test-reporter-destination=${output}`,
         run.test,
       ],
@@ -140,32 +186,21 @@ export function commandOf(run, output) {
       'run',
       relative(dir, run.test),
       `--testNamePattern=${pattern}`,
-      '--reporter=json',
+      `--reporter=${REPORTERS.vitest}`,
       `--outputFile=${output}`,
       '--maxWorkers=1',
     ],
   };
 }
 
-function readResults(runner, output) {
-  if (!existsSync(output)) return new Map();
-  const text = readFileSync(output, 'utf8');
-  if (runner === 'node')
-    return new Map(
-      text
+/** What the reporter wrote, one JSON line per entry. */
+const readResults = (output) =>
+  existsSync(output)
+    ? readFileSync(output, 'utf8')
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line))
-        .map((t) => [t.name, t]),
-    );
-  return new Map(
-    JSON.parse(text)
-      .testResults.flatMap((file) => file.assertionResults)
-      // Tests left out by the name pattern are listed as skipped or pending; they are not results.
-      .filter((t) => t.status === 'passed' || t.status === 'failed')
-      .map((t) => [t.fullName, { status: t.status, message: t.failureMessages.join('\n') }]),
-  );
-}
+    : [];
 
 // ── the copy ───────────────────────────────────────────────────────────────────
 
@@ -211,10 +246,13 @@ function linkModules(root, to, dir) {
   }
 }
 
-function mutate(dir, edits) {
+/** Applies the edits to the copy in `dir`, and to nothing a link in it leads to. */
+export function mutate(dir, edits) {
   for (const edit of edits) {
     const file = join(dir, edit.file);
     if (!existsSync(file)) throw new Error(`${edit.file} does not exist`);
+    if (!isInside(realpathSync(dir), realpathSync(file)))
+      throw new Error(`${edit.file} leads out of the copy`);
     writeFileSync(file, applyEdit(readFileSync(file, 'utf8'), edit));
   }
 }
@@ -271,21 +309,25 @@ function execute({ copy, temp, run, timeoutMs, output }) {
         // already gone
       }
     }, timeoutMs);
-    const finish = (error) => {
+    const finish = (error, code, signal) => {
       clearTimeout(timer);
       running.delete(child);
       if (error) return done({ problem: `could not start: ${error.message}` });
       if (timedOut) return done({ problem: `no result after ${timeoutMs / 1000} s` });
       let results;
       try {
-        results = readResults(run.runner, output);
+        results = readResults(output);
       } catch (cause) {
         return done({ problem: `unreadable test results: ${cause.message}` });
       }
-      done(results.size === 0 ? { problem: `no test ran:\n      ${tail.trim()}` } : { results });
+      if (results.length === 0 && (code !== 0 || signal))
+        return done({
+          problem: `no test ran, ${signal ?? `exit code ${code}`}:\n      ${tail.trim()}`,
+        });
+      done({ ended: { code, signal, results, tail } });
     };
     child.on('error', finish);
-    child.on('close', () => finish());
+    child.on('close', (code, signal) => finish(null, code, signal));
   });
 }
 
@@ -321,8 +363,8 @@ async function check({ root, mutations, jobs, timeoutMs, temp, log }) {
     return async () => {
       const { run, settle } = entry;
       const started = performance.now();
-      const { problem, results } = await attempt(clean, run);
-      const problems = problem ? [problem] : cleanProblems(run, results);
+      const { problem, ended } = await attempt(clean, run);
+      const problems = problem ? [problem] : cleanProblems(run, ended);
       log(
         `  ${problems.length ? 'RED ON CLEAN CODE' : 'clean'}  ${run.test} (${seconds(started)}): ` +
           namesOf(run).join('; '),
@@ -342,9 +384,9 @@ async function check({ root, mutations, jobs, timeoutMs, temp, log }) {
       try {
         mutate(copy, edits);
         for (const run of runs) {
-          const { problem, results } = await attempt(copy, run);
+          const { problem, ended } = await attempt(copy, run);
           problems.push(
-            ...(problem ? [problem] : mutantProblems(run, results)).map((p) => `${run.test}: ${p}`),
+            ...(problem ? [problem] : mutantProblems(run, ended)).map((p) => `${run.test}: ${p}`),
           );
         }
       } catch (error) {

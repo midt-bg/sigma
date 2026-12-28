@@ -18,7 +18,10 @@ on:
       - 'scripts/cacbg/progress.mjs'
       - 'packages/ingest/**'
       - 'packages/db/migrations/**'
+      - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'tsconfig.base.json'
+      - 'vitest.shared.ts'
   pull_request:
     paths:
       - '.github/workflows/mutations.yml'
@@ -28,7 +31,10 @@ on:
       - 'scripts/cacbg/progress.mjs'
       - 'packages/ingest/**'
       - 'packages/db/migrations/**'
+      - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'tsconfig.base.json'
+      - 'vitest.shared.ts'
 
 concurrency:
   group: mutations-${{ github.ref }}

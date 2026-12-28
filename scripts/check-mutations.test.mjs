@@ -15,9 +15,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, matchesGlob, resolve } from 'node:path';
+import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyEdit, listErrors } from './check-mutations.mjs';
+import { applyEdit, listErrors, mutate } from './check-mutations.mjs';
 import { MUTATIONS } from './mutations/recorded.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -41,18 +41,58 @@ test('every recorded mutation is complete and still applies', () => {
   }
 });
 
-test('the workflow runs when a mutated file or one of its tests changes', () => {
+/** The file and every source it imports from this repository, relative to the root. */
+function sourcesOf(file, seen = new Set()) {
+  if (seen.has(file)) return seen;
+  seen.add(file);
+  if (!/\.(?:mjs|ts)$/.test(file)) return seen;
+  const text = readFileSync(join(ROOT, file), 'utf8');
+  for (const [, name] of text.matchAll(/^(?:import|export|\}).*? ?from ['"]([^'"]+)['"]/gm)) {
+    const [scope, workspace] = name.split('/');
+    // Any file of a workspace package may matter, its package.json stands for all of them.
+    if (scope === '@sigma') seen.add(`packages/${workspace}/package.json`);
+    if (!name.startsWith('.')) continue;
+    const path = relative(ROOT, resolve(ROOT, dirname(file), name));
+    const found = [path, `${path}.ts`, `${path}/index.ts`].find(
+      (p) => /\.\w+$/.test(p) && existsSync(join(ROOT, p)),
+    );
+    assert.ok(found, `${file} imports ${name}, which was not found`);
+    sourcesOf(found, seen);
+  }
+  return seen;
+}
+
+test('the workflow runs when anything the check runs or reads changes', () => {
   const workflow = readFileSync(join(ROOT, '.github/workflows/mutations.yml'), 'utf8');
   const lists = [...workflow.matchAll(/^ {4}paths:.*\n((?: {6}.*\n)+)/gm)].map(([, block]) =>
     [...block.matchAll(/^ {6}- '?([^'\n]+)'?$/gm)].map(([, pattern]) => pattern),
   );
   assert.equal(lists.length, 2, 'one list for push and one for pull_request');
   assert.deepEqual(lists[0], lists[1]);
-  const files = MUTATIONS.flatMap((m) => [
-    ...m.edits.map((e) => e.file),
-    ...m.runs.map((r) => r.test),
-  ]);
-  for (const file of files)
+  const files = [
+    '.github/workflows/mutations.yml',
+    'scripts/mutations/node-reporter.mjs',
+    'scripts/mutations/vitest-reporter.mjs',
+    'scripts/mutations/recorded.mjs',
+    // The command itself and "type": "module"; the installed versions. pnpm-workspace.yaml and .npmrc change
+    // an installation only together with the lockfile, `--frozen-lockfile` refuses anything else.
+    'package.json',
+    'pnpm-lock.yaml',
+    // The ship reads the triggers from the migrations.
+    'packages/db/migrations/0003_related_persons_foundation.sql',
+    ...sourcesOf('scripts/check-mutations.mjs'),
+    ...MUTATIONS.flatMap((m) => m.edits.flatMap((e) => [...sourcesOf(e.file)])),
+    ...MUTATIONS.flatMap((m) => m.runs.flatMap((r) => [...sourcesOf(r.test)])),
+  ];
+  // vitest takes the settings of the package, and those of the root through them.
+  for (const { runner, test: file } of MUTATIONS.flatMap((m) => m.runs)) {
+    if (runner !== 'vitest') continue;
+    const dir = file.split('/').slice(0, 2).join('/');
+    files.push(`${dir}/package.json`, `${dir}/tsconfig.json`, 'tsconfig.base.json');
+    files.push(...sourcesOf(`${dir}/vitest.config.ts`));
+  }
+  assert.ok(files.includes('vitest.shared.ts'), 'the settings of vitest were not followed');
+  for (const file of new Set(files))
     assert.ok(
       lists[0].some((pattern) => matchesGlob(file, pattern)),
       `${file} is in no path of the workflow`,
@@ -78,12 +118,24 @@ test('a list that could not prove anything is refused', () => {
     errorsWith({ edits: [{ file: '/etc/a', from: 'x', to: 'y' }] }),
     /not a path inside/,
   );
+  // An installed dependency is a link to the real one, so the edit would not stay in the copy.
+  for (const file of [
+    'node_modules/x/i.mjs',
+    'packages/a/node_modules/x/i.mjs',
+    'a/../node_modules/x',
+  ])
+    assert.match(errorsWith({ edits: [{ file, from: 'x', to: 'y' }] }), /installed dependency/);
   assert.match(errorsWith({ runs: [] }), /runs no test/);
   const runWith = (change) => errorsWith({ runs: [{ ...good.runs[0], ...change }] });
   assert.match(runWith({ runner: 'jest' }), /unknown runner/);
   assert.match(runWith({ fails: [] }), /names no test/);
   // A pattern that an empty message satisfies accepts any failure at all.
   assert.match(runWith({ fails: [{ name: 'n', message: /.*/ }] }), /needs a pattern/);
+  // So does one that only repeats which text assert.match() did not find: any crash leaves it out.
+  const absent = /^The input did not match the regular expression \/FAILED\//;
+  assert.match(runWith({ fails: [{ name: 'n', message: absent }] }), /must also say/);
+  const cause = /^The input did not match the regular expression \/FAILED\/[^]*short by one/;
+  assert.equal(runWith({ fails: [{ name: 'n', message: cause }] }), '');
 });
 
 // ── the script over small trees of its own ─────────────────────────────────────
@@ -228,7 +280,7 @@ test('fails for a mutation that is not applied, not noticed, or noticed for anot
   assert.match(output, /✖ gone .*\n +NOT APPLIED: the fragment is in guard\.mjs 0 times/);
   assert.match(output, /✖ ambiguous .*\n +NOT APPLIED: the fragment is in guard\.mjs 2 times/);
   assert.match(output, /✖ survivor .*\n.*SURVIVED: "refuses above the limit" still passes/);
-  assert.match(output, /✖ does-not-start .*\n.*"refuses above the limit" did not run/);
+  assert.match(output, /✖ does-not-start .*\n.*no test ran, exit code [1-9][^]*SyntaxError/);
   assert.match(output, /✖ throws .*\n.*failed for another reason, expected .*: boom/);
   assert.match(output, /✖ breaks-more .*\n.*"labels a number" must keep passing, but failed/);
   assert.match(output, /6 of 7 mutations not caught/);
@@ -247,6 +299,128 @@ test('fails when a named test is red or missing on clean code', async (t) => {
     /✖ red .*\n +clean code, guard\.test\.mjs: "labels a number" failed: the label is wrong/,
   );
   assert.match(output, /✖ renamed .*\n +clean code, guard\.test\.mjs: "renamed since" did not run/);
+});
+
+test('fails when clean code is red outside the named tests', async (t) => {
+  const outside = {
+    'a hook after the tests':
+      "import { after } from 'node:test'; after(() => { throw new Error('boom'); });",
+    'an error after the tests': "setTimeout(() => { throw new Error('boom'); }, 50);",
+    'an exit code': "process.on('exit', () => { process.exitCode = 3; });",
+    'a signal': "process.on('exit', () => process.kill(process.pid, 'SIGKILL'));",
+  };
+  const expected = {
+    'a hook after the tests': /clean code, guard\.test\.mjs: unexpected failure of ".*": boom/,
+    'an error after the tests': /unexpected failure of "\(after the tests\)": .*boom/,
+    'an exit code': /clean code, guard\.test\.mjs: exit code 3 without a failed test/,
+    'a signal': /clean code, guard\.test\.mjs: the tests were stopped by SIGKILL/,
+  };
+  for (const [what, source] of Object.entries(outside)) {
+    const tree = fixture(t, [mutation('no-limit', NO_LIMIT, [LIMIT])], {
+      guardTest: `${GUARD_TEST}${source}\n`,
+    });
+    const { status, output } = await run(tree);
+    assert.equal(status, 1, `${what}: ${output}`);
+    assert.match(output, expected[what]);
+    assert.match(output, /1 of 1 mutations not caught/);
+  }
+});
+
+test('fails when mutated code also breaks something no one named', async (t) => {
+  // Each of these is quiet on clean code. The named test fails as recorded, so only the rest can object.
+  const onMutated = {
+    'a hook after the tests':
+      "import { after } from 'node:test'; after(() => { if (allowed(9)) throw new Error('boom'); });",
+    'a hook of a suite':
+      "import { after, describe } from 'node:test'; describe('suite', () => { after(() => { if (allowed(9)) throw new Error('boom'); }); test('labels a number', () => {}); });",
+    'an error after the tests':
+      "if (allowed(9)) setTimeout(() => { throw new Error('boom'); }, 50);",
+    'a signal':
+      "process.on('exit', () => { if (allowed(9)) process.kill(process.pid, 'SIGKILL'); });",
+  };
+  for (const [what, source] of Object.entries(onMutated)) {
+    const tree = fixture(t, [mutation('no-limit', NO_LIMIT, [LIMIT], [LABEL.name])], {
+      guardTest: `${GUARD_TEST}${source}\n`,
+    });
+    const { status, output } = await run(tree);
+    assert.equal(status, 1, `${what}: ${output}`);
+    assert.doesNotMatch(output, /RED ON CLEAN CODE/, what);
+    assert.match(
+      output,
+      what === 'a signal'
+        ? /the tests were stopped by SIGKILL/
+        : /unexpected failure of ".*": .*boom/,
+    );
+  }
+});
+
+test('reads vitest the same way: names, messages, and the hooks its json report leaves out', async (t) => {
+  const suite = (hook) => `import { afterAll, describe, expect, it } from 'vitest';
+import { allowed } from './guard.mjs';
+describe('guard', () => {
+  ${hook}
+  it('refuses above the limit', () => expect(allowed(9), 'the limit is gone').toBe(false));
+  it('is left out', () => expect(1).toBe(2));
+});
+`;
+  const caught = {
+    ...mutation('no-limit', NO_LIMIT, []),
+    runs: [
+      {
+        runner: 'vitest',
+        test: 'guard.test.mjs',
+        fails: [
+          { name: 'guard refuses above the limit', message: /^AssertionError: the limit is gone/ },
+        ],
+      },
+    ],
+  };
+  const tree = (hook) => {
+    const made = fixture(t, [caught], { guardTest: suite(hook) });
+    symlinkSync(
+      realpathSync(join(ROOT, 'node_modules/vitest')),
+      join(made.root, 'node_modules/vitest'),
+    );
+    return made;
+  };
+  const [good, clean, mutated] = await Promise.all([
+    run(tree('')),
+    run(tree("afterAll(() => { throw new Error('boom'); });")),
+    run(tree("afterAll(() => { if (allowed(9)) throw new Error('boom'); });")),
+  ]);
+  assert.equal(good.status, 0, good.output);
+  assert.equal(clean.status, 1, clean.output);
+  assert.match(
+    clean.output,
+    /clean code, guard\.test\.mjs: unexpected failure of "guard": Error: boom/,
+  );
+  assert.equal(mutated.status, 1, mutated.output);
+  assert.match(
+    mutated.output,
+    /✖ no-limit .*\n +guard\.test\.mjs: unexpected failure of "guard": Error: boom/,
+  );
+});
+
+test('an edit cannot reach the original through a link', async (t) => {
+  const edit = { file: 'node_modules/external/i.mjs', from: '1', to: '2' };
+  const tree = fixture(t, [{ ...mutation('dependency', {}, [LIMIT]), edits: [edit] }]);
+  mkdirSync(join(tree.root, 'node_modules/external'));
+  writeFileSync(join(tree.root, edit.file), 'export const one = 1;\n');
+  // run() compares the whole tree before and after.
+  const { status, output } = await run(tree);
+  assert.equal(status, 1, output);
+  assert.match(output, /node_modules\/external\/i\.mjs is an installed dependency/);
+
+  // And should a link ever get into a copy by another way, the write itself refuses.
+  const copy = join(tree.dir, 'copy');
+  mkdirSync(copy);
+  symlinkSync(tree.root, join(copy, 'linked'));
+  const before = snapshot(tree.root);
+  assert.throws(
+    () => mutate(copy, [{ file: 'linked/guard.mjs', ...NO_LIMIT }]),
+    /leads out of the copy/,
+  );
+  assert.deepEqual(snapshot(tree.root), before);
 });
 
 test('fails when a test does not finish in time', async (t) => {
