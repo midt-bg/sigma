@@ -37,7 +37,8 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('a cursor made before the filters changed their meaning', () => {
-  /** The place after the last of `total` rows, signed as the code before this change signed it. */
+  /** The place after the last of `total` rows, signed as the code before this change signed it: with the
+   *  values of the address, and without the filters it did not have. */
   const old = (sortCol: string, idCol: string, filters: object) =>
     encodeCursor(
       'after',
@@ -55,7 +56,7 @@ describe('a cursor made before the filters changed their meaning', () => {
   ])('opens the first page of the companies: %j', async (params) => {
     const first = await listCompanies(db, { ...params, pageSize: 2 });
     expect(first.items).toHaveLength(2);
-    const cursor = old('won_eur', 'bidder_id', { ...params, q: '' });
+    const cursor = old('won_eur', 'bidder_id', { ...params });
     expect(await listCompanies(db, { ...params, pageSize: 2, cursor })).toEqual(first);
     // Not because no row is after it: the token itself is refused.
     const inside = cursor.replace(/:.*/, '') + ':' + encodeInside(cursor);
@@ -65,7 +66,7 @@ describe('a cursor made before the filters changed their meaning', () => {
   it('opens the first page of the authorities', async () => {
     const params: AuthorityListParams = { types: ['община', 'bogus'], pageSize: 2 };
     const first = await listAuthorities(db, params);
-    const cursor = old('spent_eur', 'authority_id', { types: params.types, q: '' });
+    const cursor = old('spent_eur', 'authority_id', { types: params.types });
     expect(
       await listAuthorities(db, { ...params, cursor: `after:${encodeInside(cursor)}` }),
     ).toEqual(first);
