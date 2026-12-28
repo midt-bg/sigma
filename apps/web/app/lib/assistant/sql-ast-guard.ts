@@ -289,6 +289,9 @@ function denyDisallowedFunction(node: unknown): string | null {
     const name = calledFunction(obj);
     if (!ALLOWED_FUNCTIONS.has(name)) return `function not allowed: ${name || 'unrecognised'}`;
   }
+  // The two operators that SQLite carries out as JSON functions.
+  if (obj.operator === '->' || obj.operator === '->>')
+    return `function not allowed: ${obj.operator}`;
   for (const key of Object.keys(obj)) {
     const r = denyDisallowedFunction(obj[key]);
     if (r) return r;
@@ -390,6 +393,13 @@ export function guardSelect(sql: string, maxRows = MAX_ROWS): GuardResult {
   // Recursive CTEs can loop unbounded; the parser exposes no reliable recursive flag, so refuse the
   // keyword up front (the structural layer has already stripped comments).
   if (/\bwith\s+recursive\b/iu.test(sql)) return deny('recursive queries are not allowed');
+
+  // Apart from FROM, SQLite reads a table in one more place: `x IN persons`, also with the name in quotes, which
+  // the parser takes for a text. So IN must be followed by a parenthesis. Checked in the text, where the two
+  // cannot differ: without quoted parts, only a letter, digit, "_" or "$" next to IN makes it another word.
+  if (/(?<![\w$])in(?![\w$]|\s*\()/i.test(sql.replace(/'[^']*'|"[^"]*"|`[^`]*`/g, "''"))) {
+    return deny('IN takes a list or a sub-query in parentheses');
+  }
 
   let parsed: AST | AST[];
   try {

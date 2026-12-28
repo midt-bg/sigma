@@ -272,6 +272,39 @@ describe('guardSelect', () => {
     }
   });
 
+  // `x IN name` reads a table outside FROM. In quotes the parser takes the name for a text.
+  it.each([
+    'id IN "persons"',
+    "id IN 'persons'",
+    'id IN persons',
+    'id NOT IN "persons"',
+    '(id, name) in\n"persons"',
+    `id = 1 OR ('a')IN"persons"`,
+    'id IN "json_each"(name)',
+    `name = 'it''s' AND id IN "persons"`,
+    'id IN (SELECT id FROM bidders WHERE id IN "persons")',
+  ])('rejects a table named after IN: %s', (condition) => {
+    for (const sql of [
+      `SELECT id FROM authorities WHERE ${condition}`,
+      `SELECT (${condition}) AS found FROM authorities`,
+      `SELECT a.id FROM authorities a JOIN bidders b ON a.id = b.id AND ${condition}`,
+    ]) {
+      expect(guardSelect(sql), sql).toMatchObject({ ok: false });
+    }
+  });
+
+  it('accepts IN with a list or a sub-query, and the word itself in a text or a name', () => {
+    for (const condition of [
+      `id IN ('a', 'b')`,
+      `id NOT IN('a')`,
+      'id in\n (SELECT id FROM bidders)',
+      `name = 'внос IN "persons"' OR name LIKE '% in %'`,
+    ]) {
+      const sql = `SELECT id, name AS in_name FROM authorities WHERE ${condition}`;
+      expect(guardSelect(sql), sql).toMatchObject({ ok: true });
+    }
+  });
+
   it('tells the model how to name a CTE', () => {
     expect(guardSelect('WITH "по години" AS (SELECT 1 AS a) SELECT a FROM "по години"')).toEqual({
       ok: false,
@@ -464,6 +497,11 @@ describe('the function allowlist (issue #227)', () => {
     ]) {
       expect(guard(sql), sql).toEqual({ ok: false, reason: 'function not allowed: hex' });
     }
+  });
+
+  it.each(['->', '->>'])('refuses the operator %s, a JSON function by another name', (operator) => {
+    const sql = `SELECT name ${operator} '$.a' AS a FROM authorities`;
+    expect(guardSelect(sql)).toEqual({ ok: false, reason: `function not allowed: ${operator}` });
   });
 
   it('refuses what the old blocklist named, what it missed, and names nobody has heard of', () => {
