@@ -16,7 +16,8 @@
 //
 // Bindings required at runtime (add to wrangler.jsonc; see assistant/README.md): `AI` (Workers AI)
 // and `VECTORIZE` (a 1024-dim, cosine Vectorize index). Typed structurally below so this module is
-// deploy-independent and unit-testable; `env.AI` / `env.VECTORIZE` satisfy these interfaces.
+// deploy-independent and unit-testable; `env.VECTORIZE` satisfies VectorIndex as it is and `env.AI`
+// becomes an EmbeddingRunner in bindings.ts, so the compiler checks both against the real bindings.
 
 import { CANONICAL_QUERIES, DATA_TRAPS, TABLES } from './describe-schema';
 
@@ -34,14 +35,15 @@ export const SCHEMA_NS = 'schema-v1';
 export const ENTITY_NS = 'entity-v1';
 
 export interface EmbeddingRunner {
-  run(model: string, inputs: { text: string[] }): Promise<{ data: number[][] }>;
+  run(model: typeof EMBED_MODEL, inputs: { text: string[] }): Promise<{ data: number[][] }>;
 }
 export interface VectorRecord {
   id: string;
   values: number[];
   namespace?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, string | number | boolean | string[]>;
 }
+/** What the assistant uses of Vectorize. No `filter`: it matches nothing without a metadata index. */
 export interface VectorIndex {
   upsert(vectors: VectorRecord[]): Promise<unknown>;
   query(

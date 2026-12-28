@@ -121,6 +121,7 @@ const ERROR_CODES = new Set([
 // D1 and embed() put the kind of failure only in the message. The message is searched, never copied.
 const MESSAGE_CODES: [RegExp, string][] = [
   [/^embed: expected \d+ vectors/, 'embedding_count_mismatch'],
+  [/^embed: unexpected response$/, 'embedding_unexpected_response'],
   [/D1 DB is overloaded|Requests queued for too long/, 'd1_overloaded'],
   [/no such column/, 'd1_no_such_column'],
   [/no such table/, 'd1_no_such_table'],

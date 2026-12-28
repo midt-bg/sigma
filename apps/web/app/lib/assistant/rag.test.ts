@@ -143,6 +143,19 @@ describe('the namespaces of the index (issue #317)', () => {
   });
 });
 
+describe('the types of the bindings (issue #316)', () => {
+  it('are met by Vectorize as it is, and refuse a filter and another model', () => {
+    const typed = (vectorize: VectorizeIndex, ai: EmbeddingRunner) => {
+      const index: VectorIndex = vectorize;
+      // @ts-expect-error -- a metadata filter matches nothing without a metadata index
+      void index.query([], { topK: 1, filter: { ns: 'entity' } });
+      // @ts-expect-error -- the vectors in the index come from EMBED_MODEL
+      void ai.run('@cf/baai/bge-small-en-v1.5', { text: [] });
+    };
+    expect(typed).toBeTypeOf('function'); // checked by tsc, never run
+  });
+});
+
 describe('rag — embed mismatch and metadata mapping', () => {
   const runner = (data: unknown): EmbeddingRunner =>
     ({ run: async () => ({ data }) }) as unknown as EmbeddingRunner;

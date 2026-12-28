@@ -434,6 +434,29 @@ describe('a stream that breaks off keeps the conversation from whoever reads it'
   );
 });
 
+describe('a failing AI or Vectorize binding (issue #316)', () => {
+  const vectors = { run: async () => ({ data: [[0.1]] }) };
+  const broken = { ...vectorize, query: vi.fn().mockRejectedValue(new Error(`bad: ${LATEST}`)) };
+
+  it.each([
+    ['answers in text', { run: async () => LATEST }, vectorize, 'embedding_unexpected_response'],
+    [
+      'answers with nothing',
+      { run: async () => ({ data: [] }) },
+      vectorize,
+      'embedding_count_mismatch',
+    ],
+    ['cannot search', vectors, broken, undefined],
+  ])('that %s leaves one line, and the turn goes on', async (_case, AI, VECTORIZE, code) => {
+    provider.model = answering([finish('stop')]);
+    const { status, text } = await post({ AI, VECTORIZE });
+    expect(status).toBe(200);
+    expect(text).not.toContain(UNAVAILABLE);
+    const line = { evt: 'assistant.error', step: 'schema_context', requestId: RAY, type: 'Error' };
+    expect(safeLines()).toEqual([code ? { ...line, code } : line]);
+  });
+});
+
 describe('the shared budget of model calls (issue #135)', () => {
   const DAY_SPENT = 'Дневният лимит на асистента е изчерпан. Готовите справки остават.';
   const sse = (...deltas: object[]) => {

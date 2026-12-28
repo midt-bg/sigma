@@ -15,6 +15,7 @@
 | `sql-ast-guard.ts`          | AST guard: read-only, таблици и функции по списък, LIMIT      | §9.4         | unit      |
 | `describe-schema.ts`        | Куриран речник на данните с капаните                          | §9.2         | unit      |
 | `rag.ts`                    | Vectorize + Workers AI RAG (grounding + semantic search)      | _добавка_    | unit      |
+| `bindings.ts`               | Workers AI → `EmbeddingRunner` без преобразуване на типа      | _добавка_    | unit      |
 | `system-prompt.ts`          | emit-report политика, values-by-reference, data-trust, скелет | §4/§7/§9.10  | unit      |
 | `tool-results.ts`           | D1 редове → хендълнат `QueryResult`                           | §7           | unit      |
 | `eop-fetch.ts`              | `eop_fetch` — валидация + fixed base (no SSRF) + cap          | §9.7         | unit      |
