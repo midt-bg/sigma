@@ -62,7 +62,8 @@ export async function getPublicStakes(
           (SELECT p.ownership_kind FROM public_owned_eik p WHERE p.eik = r.subject_id) owner_public,
           (SELECT s.ownership_kind FROM state_owned_eik s WHERE s.eik = r.subject_id) owner_listed,
           -- A contracting authority with no partida of a trade company is a public body.
-          (SELECT a.type_group FROM authorities a WHERE a.id = 'auth:' || r.subject_id) owner_body,
+          -- The first nine digits: what a district administration owns is its municipality's (ADR-0053).
+          (SELECT a.type_group FROM authorities a WHERE a.id = 'auth:' || substr(r.subject_id, 1, 9)) owner_body,
           EXISTS (SELECT 1 FROM authorities a WHERE a.id = 'auth:' || r.subject_id)
             AND NOT EXISTS (SELECT 1 FROM registry_deeds d WHERE d.eik = r.subject_id AND d.outcome = 'ok')
             owner_is_body

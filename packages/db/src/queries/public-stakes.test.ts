@@ -17,7 +17,9 @@ it('reads the public stake from the owners the register records, the Agency list
       CREATE TABLE state_owned_eik(eik,ownership_kind,canonical_name);
       CREATE TABLE authorities(id,type_group);
       CREATE TABLE registry_deeds(eik,outcome);
-      INSERT INTO authorities VALUES('auth:900000001','община'),('auth:900000002','министерство'),('auth:900000009',NULL);
+      INSERT INTO authorities VALUES('auth:900000001','община'),('auth:900000002','министерство'),('auth:900000009',NULL),
+        -- A district administration: not a municipality, and what it owns is its municipality's.
+        ('auth:9000000010011','друго');
       INSERT INTO registry_deeds VALUES('900000009','ok');
       INSERT INTO public_owned_eik VALUES('900000003','state');
       INSERT INTO state_owned_eik VALUES('100000006','state','Тест');
@@ -33,6 +35,7 @@ it('reads the public stake from the owners the register records, the Agency list
         ('100000008','sole_owner','entity','800000002','ЧАСТНА ТЕСТ ООД',NULL,NULL,NULL),
         -- A contracting authority that has a trade partida is a company, not a public body.
         ('100000009','sole_owner','entity','900000009','ТЕСТ ВОДА АД',NULL,NULL,NULL),
+        ('100000011','sole_owner','entity','9000000010011','РАЙОН ТЕСТ',NULL,NULL,NULL),
         -- An owner whose holding ended is no owner.
         ('100000010','sole_owner','entity','900000002','МИНИСТЕРСТВО НА ТЕСТА',NULL,'2020-01-01',NULL);`);
     const stakes = await getPublicStakes(d1FromSqlite(db), [
@@ -46,6 +49,7 @@ it('reads the public stake from the owners the register records, the Agency list
       '100000008',
       '100000009',
       '100000010',
+      '100000011',
       DOC!.eik,
     ]);
     expect(stakes['100000001']!.direct).toEqual([
@@ -53,6 +57,9 @@ it('reads the public stake from the owners the register records, the Agency list
     ]);
     expect(stakes['100000002']!.direct).toEqual([
       { name: 'ОБЩИНА ТЕСТОВО', kind: 'municipal', pct: 100 },
+    ]);
+    expect(stakes['100000011']!.direct).toEqual([
+      { name: 'РАЙОН ТЕСТ', kind: 'municipal', pct: 100 },
     ]);
     // Through a public company: indirect, and never a direct stake.
     expect(stakes['100000003']).toMatchObject({

@@ -827,6 +827,32 @@ describe('derivePublicOwnership', () => {
       { eik: '100000005', ownership_kind: 'state' },
       { eik: '100000007', ownership_kind: 'state' },
     ]);
+    // A district administration is not a municipality (ADR-0053); what it owns still is municipal, and only
+    // because the authority its ЕИК begins with is one.
+    sqlite.exec(`
+      INSERT INTO authorities (id, name, type, type_group) VALUES
+        ('auth:999000300', 'Кмет на община Тест', 'Местен орган', 'община'),
+        ('auth:9990003000011', 'РАЙОН ТЕСТ', 'Местен орган', 'друго'),
+        ('auth:9990002000011', 'КЛОН ТЕСТ', 'Местен орган', 'друго');
+      INSERT INTO registry_roles (eik, sub_uic, field_ident, role, subject_kind, subject_id, subject_name, share, entry_number, added_on) VALUES
+        ${[
+          role('100000011', 'sole_owner', '9990003000011', 'РАЙОН ТЕСТ', null),
+          role('100000012', 'sole_owner', '9990002000011', 'КЛОН ТЕСТ', null),
+        ].join(',')};
+    `);
+    expect(await derivePublicOwnership(db)).toBe(7);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT eik, ownership_kind FROM public_owned_eik WHERE eik > '100000010' ORDER BY 1",
+        )
+        .all()
+        .map((r) => ({ ...r })),
+    ).toEqual([
+      { eik: '100000011', ownership_kind: 'municipal' },
+      { eik: '100000012', ownership_kind: 'state' },
+    ]);
+    sqlite.exec("DELETE FROM registry_roles WHERE eik > '100000010'");
     // Rebuilt, not accumulated.
     sqlite.exec("DELETE FROM registry_roles WHERE eik = '100000005'");
     expect(await derivePublicOwnership(db)).toBe(4);
