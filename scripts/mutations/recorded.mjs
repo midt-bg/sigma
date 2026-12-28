@@ -156,7 +156,7 @@ export const MUTATIONS = [
           {
             name: 'the probe covers every table the SQL clears, not a subset',
             message:
-              /^probe is missing search_index: SELECT \(SELECT EXISTS\(SELECT 1 FROM contracts\)\) AS "contracts"$/,
+              /^probe is missing authority_category_basis: SELECT \(SELECT EXISTS\(SELECT 1 FROM contracts\)\) AS "contracts"$/,
           },
         ],
         passes: ['refuses a partial-window full derive over a populated corpus, before the load'],
