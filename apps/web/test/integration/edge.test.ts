@@ -13,8 +13,9 @@ describe('rate limits', () => {
 
   /**
    * Sends the requests one after the other and compares each answer at once. The limiter counts by the clock's
-   * minute, so a new minute in the middle may let through a request that had to be refused. Only that is tried
-   * again, from new addresses and at most twice; any other status fails there and then.
+   * minute, so only a series inside one minute proves anything: one that a new minute cuts in two is tried
+   * again, from new addresses and at most twice. The new minute can let through a request that had to be
+   * refused; any other unexpected status fails there and then.
    */
   async function inOneMinute(steps: () => Step[]): Promise<Answer[]> {
     const minute = () => Math.floor(Date.now() / 60_000);
@@ -24,8 +25,10 @@ describe('rate limits', () => {
       const answers: Answer[] = [];
       for (const [path, status, from] of steps()) {
         const answer = await get(path, { address: from ? another : address });
-        if (status === 429 && answer.status === 200 && minute() !== began) continue attempts;
-        expect(answer.status, `request ${answers.length + 1}, ${path}`).toBe(status);
+        const cut = minute() !== began;
+        if (!(cut && status === 429 && answer.status === 200))
+          expect(answer.status, `request ${answers.length + 1}, ${path}`).toBe(status);
+        if (cut) continue attempts;
         answers.push(answer);
       }
       return answers;
