@@ -76,58 +76,20 @@ const hiddenFields = (page: Page, html?: string) =>
     return [...fields].map(({ name, value }) => `${name}=${value}`).join('&');
   }, html);
 
-test.describe('the address of a filtered list', () => {
-  // The Worker renders the page for the address with its parameters in alphabetical order (workers/cache-key.ts),
-  // here `sort` before `year`. The search form of the list repeats them as hidden fields in the order of the
-  // address (ListControls.tsx), so the browser expects another order than it received, and React drops the
-  // finished HTML and builds the page again (error 418). What the visitor ends up with is right.
-  test.use({
-    knownErrors: [
-      'Error: Minified React error #418; visit https://react.dev/errors/418?args[]=HTML&args[]= for the full message or use the non-minified dev environment for full errors and additional helpful warnings.',
-    ],
+// The Worker renders the page for the canonical query: parameters in alphabetical order, unknown ones dropped
+// (workers/cache-key.ts). The browser has the address as it was typed. Fields that followed it made React throw the
+// finished HTML away and build the page again (error 418), which fails every check here as an error in the console.
+for (const [name, address, fields] of [
+  ['as the filter writes it', FILTERED, FILTERED_SORTED],
+  ['in alphabetical order', FILTERED_SORTED, FILTERED_SORTED],
+  ['with a parameter the site does not know', 'year=2022&utm_source=letter', 'year=2022'],
+] as const)
+  test(`the address of a filtered list ${name} opens the same list`, async ({ page }) => {
+    const html = await openFiltered(page, `/contracts?${address}`);
+    expect(await hiddenFields(page, html), 'fields from the server').toBe(fields);
+    expect(await hiddenFields(page), 'fields from React').toBe(fields);
+    await expect(page).toHaveURL(`/contracts?${address}`);
   });
-
-  test('opens the same list with the filter ticked', async ({ page }) => {
-    const html = await openFiltered(page, `/contracts?${FILTERED}`);
-    // The cause of the known error: one order from the server, another from React. Without this difference the
-    // error has another cause, although its text is the same.
-    expect(await hiddenFields(page, html), 'fields from the server').toBe(FILTERED_SORTED);
-    await expect.poll(() => hiddenFields(page), 'fields from React').toBe(FILTERED);
-  });
-});
-
-test.describe('the address of a filtered list with the known cause taken away', () => {
-  // `route.fetch` checks the certificate of the local server itself.
-  test.use({ ignoreHTTPSErrors: true });
-
-  // The answer of the server, changed only in the order of the hidden fields before React sees it. Any error left
-  // has another cause, which the known error above would hide: the browser reports only the first difference.
-  test('opens without an error', async ({ page }) => {
-    await page.route(`**/contracts?${FILTERED}`, async (route) => {
-      const response = await route.fetch();
-      const html = await response.text();
-      const form = html.slice(html.indexOf('class="table-search"')).split('</form>')[0];
-      const fields = form.match(/<input[^>]*type="hidden"[^>]*>/g) ?? [];
-      const body = html.replace(
-        form,
-        form.replace(fields.join(''), [...fields].reverse().join('')),
-      );
-      await route.fulfill({ response, body });
-    });
-    const html = await openFiltered(page, `/contracts?${FILTERED}`);
-    expect(await hiddenFields(page, html), 'fields as sent to React').toBe(FILTERED);
-  });
-});
-
-// The same list without the cause, so without any error: a difference between the server and the browser that has
-// another cause fails here.
-test('the address of a filtered list in alphabetical order opens it without an error', async ({
-  page,
-}) => {
-  const html = await openFiltered(page, `/contracts?${FILTERED_SORTED}`);
-  expect(await hiddenFields(page, html), 'fields from the server').toBe(FILTERED_SORTED);
-  await expect.poll(() => hiddenFields(page), 'fields from React').toBe(FILTERED_SORTED);
-});
 
 test('the CSV holds the contracts of the filtered list', async ({ page }) => {
   await open(page, '/contracts?year=2022');

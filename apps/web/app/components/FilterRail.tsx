@@ -1,5 +1,5 @@
 import type { ChangeEvent, FormEvent } from 'react';
-import { Form, Link, useNavigate, useSearchParams } from 'react-router';
+import { Form, Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { count as fmtCount } from '@sigma/shared';
 import { withParams } from '../lib/filters';
 
@@ -49,6 +49,8 @@ export function FilterRail({
 }) {
   const [sp] = useSearchParams();
   const navigate = useNavigate();
+  // A GET form replaces the query, so the action leaves it out: the server knows it in another order.
+  const { pathname } = useLocation();
   // Filters that have no control in the rail but narrow the list: the no-JS submit must carry them, or
   // „само една оферта" (/contracts?bids=1) silently became the whole list.
   const preservedScope = ['authority', 'bidder', 'bids'].flatMap((key) =>
@@ -103,7 +105,7 @@ export function FilterRail({
       <label htmlFor="filter-rail-toggle" className="filter-rail-summary">
         Филтри
       </label>
-      <Form method="get" onChange={onChange}>
+      <Form method="get" action={pathname} onChange={onChange}>
         <input type="hidden" name="sort" value={sort} />
         {/* Preserve an active in-table search when filters change without JS (the JS path already
             carries `q` through withParams). */}

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Form, Link, useNavigation, useSubmit } from 'react-router';
+import { Form, Link, useLocation, useNavigation, useSubmit } from 'react-router';
 import { hasSearchableTerms, MAX_QUERY_CHARS } from '@sigma/shared';
 import { searchHref, sortHref } from '../lib/filters';
+import { canonicalSearch } from '../lib/query-params';
 import { isComposingAfter, shouldAdoptUrlQ, shouldSubmitLive } from '../lib/tableSearch';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 
@@ -18,6 +19,7 @@ const SEARCH_DEBOUNCE_MS = 300;
 // `q` only. `searchLabel` names the search landmark so it's distinct from the site-wide header search.
 function TableSearch({ base, searchLabel }: { base: URLSearchParams; searchLabel: string }) {
   const submit = useSubmit();
+  const { pathname } = useLocation();
   const urlQ = base.get('q') ?? '';
   const [value, setValue] = useState(urlQ);
   const debounced = useDebouncedValue(value, SEARCH_DEBOUNCE_MS);
@@ -53,6 +55,7 @@ function TableSearch({ base, searchLabel }: { base: URLSearchParams; searchLabel
   return (
     <Form
       method="get"
+      action={pathname}
       role="search"
       aria-label={searchLabel}
       className="table-search"
@@ -100,8 +103,10 @@ function TableSearch({ base, searchLabel }: { base: URLSearchParams; searchLabel
         }}
       />
       {/* No-JS preservation: carry every active param except q/cursor/page. Omitting cursor/page
-          means a native GET drops them, so a search resets to page 1 without JS too. */}
-      {Array.from(base.entries())
+          means a native GET drops them, so a search resets to page 1 without JS too. The Worker renders
+          the canonical query (workers/cache-key.ts), the browser has the address as typed: fields in the
+          order of the address, or for a param the page does not read, would fail hydration (error 418). */}
+      {Array.from(canonicalSearch(pathname, base))
         .filter(([key]) => key !== 'q' && key !== 'cursor' && key !== 'page')
         .map(([key, val], i) => (
           <input key={`${key}-${i}-${val}`} type="hidden" name={key} value={val} />

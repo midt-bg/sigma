@@ -5,7 +5,8 @@
 // the address when navigation happens elsewhere — but never under the reader's cursor. The strip below it
 // says when the list is loading.
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider, useSearchParams } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ListControls } from './ListControls';
@@ -209,5 +210,34 @@ describe('ListControls — the result strip', () => {
       ['стойност ↓', 'true'],
     ]);
     expect(strip.querySelector('a[aria-current] strong')!.textContent).toBe('стойност ↓');
+  });
+});
+
+describe('ListControls — hydration', () => {
+  // The Worker renders the page for the canonical query (workers/cache-key.ts); the browser has the address as typed.
+  it.each([
+    ['a filter before the sort', '?year=2022&sort=value-desc', '?sort=value-desc&year=2022'],
+    ['a param no page reads', '?utm_source=x&year=2022', '?year=2022'],
+  ])('takes over the HTML of the server for %s', async (_, typed, canonical) => {
+    const at = (search: string) => {
+      router = createMemoryRouter([{ path: '/contracts', Component: List }], {
+        initialEntries: [`/contracts${search}`],
+      });
+      return <RouterProvider router={router} />;
+    };
+    const host = document.createElement('div');
+    host.innerHTML = renderToString(at(canonical));
+    const form = host.querySelector('form')!;
+    const errors: unknown[] = [];
+    const complaint = vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
+    let hydrated!: Root;
+    await act(async () => {
+      hydrated = hydrateRoot(host, at(typed), { onRecoverableError: (e) => errors.push(e) });
+    });
+    expect(errors).toEqual([]);
+    expect(host.querySelector('form')).toBe(form);
+    expect(router.state.location.search).toBe(typed);
+    act(() => hydrated.unmount());
+    complaint.mockRestore();
   });
 });
