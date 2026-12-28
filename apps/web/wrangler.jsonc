@@ -42,7 +42,9 @@
     "AI_GATEWAY_BASE_URL": "",
     "BGGPT_MODEL": "bggpt-gemma-3-27b-fp8",
     "MAX_STEPS": "6",
-    // Reserved for the launch-gate global circuit-breaker — declared but NOT yet read by any code.
+    // Model calls a minute for the whole site (app/lib/assistant/model-quota.ts). The daily cap,
+    // BGGPT_DAILY_CALLS, is deliberately not set: it is the owner's decision, and without it the assistant
+    // answers 503 even with a key.
     "BGGPT_RATE_LIMIT_RPM": "120",
     // Per-turn D1 rows-read budget — Denial-of-Wallet guard (issue #122). D1 bills on rows READ, not
     // returned, and LIMIT caps only returned rows; once a chat turn's cumulative rows_read crosses
@@ -89,9 +91,8 @@
       },
       {
         // Per-IP throttle for POST /assistant/chat — each call runs embeddings + the BgGPT agent loop
-        // (review #80). Tight, since it is far costlier than a page view. A global (account-wide) budget
-        // / circuit-breaker is a launch-gate TODO: BGGPT_RATE_LIMIT_RPM (below) is declared for it but
-        // not yet read — only this per-IP limiter is active today.
+        // (review #80). Tight, since it is far costlier than a page view. The budget shared by all
+        // visitors is BGGPT_RATE_LIMIT_RPM and BGGPT_DAILY_CALLS (above).
         "name": "ASSISTANT_RATE_LIMITER",
         "type": "ratelimit",
         // namespace_id must be unique per limiter — a duplicate silently disables one (no deploy error).

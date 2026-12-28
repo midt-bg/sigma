@@ -77,6 +77,7 @@ describe('runAssistant (SDK wiring)', () => {
     expect(createOpenAIMock).toHaveBeenCalledWith({
       baseURL: 'https://gw.example/v1',
       apiKey: 'k',
+      fetch: expect.any(Function), // draws on the shared budget (assistant.chat.test.ts)
     });
     expect(chatMock).toHaveBeenCalledWith('custom-model');
     const opts = streamTextMock.mock.calls[0]![0];
@@ -90,6 +91,7 @@ describe('runAssistant (SDK wiring)', () => {
     expect(createOpenAIMock).toHaveBeenCalledWith({
       baseURL: 'https://api.bggpt.ai/v1',
       apiKey: 'k',
+      fetch: expect.any(Function),
     });
     expect(chatMock).toHaveBeenCalledWith('bggpt-gemma-3-27b-fp8');
   });

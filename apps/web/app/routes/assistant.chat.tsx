@@ -13,6 +13,7 @@ import {
 } from '../lib/assistant/rag';
 import { resolveRowsReadBudget, type ToolContext } from '../lib/assistant/tools';
 import { selectClientMessages } from '../lib/assistant/chat-input';
+import { hasModelQuota } from '../lib/assistant/model-quota';
 import { firstPartyRejection } from '../lib/assistant/request-guard';
 import { logAssistantError, requestIdOf } from '../lib/assistant/log-safety';
 
@@ -101,6 +102,11 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
   // generic mid-stream BgGPT 401 indistinguishable from a real outage (review #80).
   if (!(env as unknown as AgentEnv).BGGPT_API_KEY) {
     console.error('[assistant] BGGPT_API_KEY is not set — endpoint not provisioned');
+    return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
+  }
+  // Nor without a shared budget to count the calls against (issue #135).
+  if (!hasModelQuota(env as unknown as AgentEnv)) {
+    console.error('[assistant] BGGPT_DAILY_CALLS or REPORTS is not set — endpoint not provisioned');
     return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
   }
   const ai = env.AI as unknown as EmbeddingRunner | undefined;

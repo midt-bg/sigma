@@ -11,9 +11,8 @@ interface AssistantRateLimitEnv {
 // errors, the paid agent loop is rejected with a 503 rather than running unthrottled. What makes the route
 // paid is the model key, not the way the bundle was built, so a development build that was given a key is
 // closed too (issue #155). Without a key, dev/preview still degrades to a no-op: the route itself answers
-// 503 before it reaches the model. A global (account-wide) budget / circuit-breaker is a
-// remaining launch-gate TODO: the `BGGPT_RATE_LIMIT_RPM` var is declared for it but is NOT yet read or
-// enforced — only this per-IP limiter is active today.
+// 503 before it reaches the model. This limiter bounds one visitor; the budget that all of them share is
+// taken per model call (app/lib/assistant/model-quota.ts).
 export async function rateLimitAssistantRoute(
   request: Request,
   env: AssistantRateLimitEnv,

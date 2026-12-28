@@ -20,6 +20,7 @@ vi.mock('@ai-sdk/openai', async (importActual) => {
 });
 
 import * as route from './assistant.chat';
+import { memoryBucket } from '../lib/assistant/fixtures/memory-bucket';
 
 type DoStream = NonNullable<ConstructorParameters<typeof MockLanguageModelV3>[0]>['doStream'];
 
@@ -70,7 +71,12 @@ async function send(env: Record<string, unknown>, path: string, signal?: AbortSi
   });
   // Descriptors, not a spread: a getter that throws must do so where the route reads it.
   const bindings = Object.defineProperties(
-    { BGGPT_API_KEY: 'test', DB: throwingD1().db },
+    {
+      BGGPT_API_KEY: 'test',
+      BGGPT_DAILY_CALLS: '100',
+      REPORTS: memoryBucket().bucket,
+      DB: throwingD1().db,
+    },
     Object.getOwnPropertyDescriptors(env),
   );
   return createRequestHandler(build, 'production')(request, {
@@ -426,4 +432,77 @@ describe('a stream that breaks off keeps the conversation from whoever reads it'
       expect(written).toEqual([]);
     },
   );
+});
+
+describe('the shared budget of model calls (issue #135)', () => {
+  const DAY_SPENT = 'Дневният лимит на асистента е изчерпан. Готовите справки остават.';
+  const sse = (...deltas: object[]) => {
+    const chunks = deltas.map((choice) => ({ id: 'c', object: 'chunk', choices: [choice] }));
+    const body = [...chunks.map((chunk) => JSON.stringify(chunk)), '[DONE]'];
+    return new Response(body.map((data) => `data: ${data}\n\n`).join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  };
+  const report = () => {
+    const input = {
+      title: 'Първа справка',
+      question: 'q',
+      blocks: [{ type: 'text', md: 'Готово.' }],
+    };
+    const call = { name: 'emit_report', arguments: JSON.stringify(input) };
+    const tool_calls = [{ index: 0, id: 't1', type: 'function', function: call }];
+    return sse(
+      { index: 0, delta: { role: 'assistant', tool_calls } },
+      { index: 0, delta: {}, finish_reason: 'tool_calls' },
+    );
+  };
+  const text = () => sse({ index: 0, delta: { content: 'Край.' }, finish_reason: 'stop' });
+  const busy = () => new Response('{}', { status: 429, headers: { 'retry-after-ms': '1' } });
+  const answerWith = (...answers: (() => Response)[]) => {
+    const fetchMock = vi.fn(async () => answers.shift()!());
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  };
+  const recorded = (objects: Map<string, string>) =>
+    [...objects.values()].map((value) => JSON.parse(value).calls);
+
+  it('never starts a turn without a cap or without a place to count', async () => {
+    const fetchMock = answerWith(text, text);
+    const AI = { run: vi.fn() };
+    for (const missing of [{ BGGPT_DAILY_CALLS: undefined }, { REPORTS: undefined }]) {
+      const { status, text: body } = await post({ ...missing, AI, VECTORIZE: vectorize });
+      expect(status).toBe(503);
+      expect(body).toContain('Асистентът все още не е конфигуриран.');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(AI.run).not.toHaveBeenCalled();
+  });
+
+  it('counts every step and every retry', async () => {
+    const { bucket, objects } = memoryBucket();
+    const fetchMock = answerWith(busy, report, busy, text);
+    expect((await post({ REPORTS: bucket })).text).toContain('Край.');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(recorded(objects)).toEqual([4]);
+  });
+
+  it('refuses the step over the cap and leaves the finished report', async () => {
+    const { bucket, objects } = memoryBucket();
+    const fetchMock = answerWith(report, text);
+    const { status, text: body } = await post({ REPORTS: bucket, BGGPT_DAILY_CALLS: '1' });
+    expect(status).toBe(200);
+    expect(body).toContain('"ok":true,"report":{"title":"Първа справка"');
+    expect(body).toContain(DAY_SPENT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(recorded(objects)).toEqual([1]);
+    expect(safeLines()).toEqual([
+      expect.objectContaining({ type: 'ModelQuotaError', code: 'quota_day_spent' }),
+    ]);
+  });
+
+  it('refuses the retry over the cap', async () => {
+    const fetchMock = answerWith(busy, text);
+    expect((await post({ BGGPT_DAILY_CALLS: '1' })).text).toContain(DAY_SPENT);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

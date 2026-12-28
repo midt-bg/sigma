@@ -51,6 +51,8 @@ const ERROR_TYPES = new Set([
   // Workers AI
   'AiError',
   'InferenceUpstreamError',
+  // model-quota.ts
+  'ModelQuotaError',
   // AI SDK
   'AI_APICallError',
   'AI_DownloadError',
@@ -109,6 +111,11 @@ const ERROR_CODES = new Set([
   'rate_limit_exceeded',
   'server_error',
   'timeout',
+  // ModelQuotaError.reason
+  'quota_day_spent',
+  'quota_minute_spent',
+  'quota_unavailable',
+  'quota_unset',
 ]);
 
 // D1 and embed() put the kind of failure only in the message. The message is searched, never copied.
