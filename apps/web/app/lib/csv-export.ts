@@ -211,6 +211,15 @@ export async function freshnessVersion(db: D1Database): Promise<string> {
   return version || 'v0';
 }
 
+/** Whether to send only the part asked for. A download that is resumed names the file it began with in
+ * If-Range; R2 does not look at that header, and a part of another file would be glued to the old one. A date
+ * there never matches, because the exports carry no Last-Modified. */
+async function wantsPart(bucket: R2Bucket, key: string, headers: Headers): Promise<boolean> {
+  if (!headers.has('Range')) return false;
+  const began = headers.get('If-Range');
+  return began === null || (await bucket.head(key))?.httpEtag === began;
+}
+
 export async function servedCsvExport({
   env,
   request,
@@ -229,7 +238,7 @@ export async function servedCsvExport({
   const key = exportKey(route, version);
   // Only pass `range` when the client actually sent a Range header — otherwise R2 (miniflare)
   // returns the full object with `obj.range` set, which would make a plain GET a 206 instead of 200.
-  const wantsRange = request.headers.has('Range');
+  const wantsRange = await wantsPart(env.CSV_CACHE, key, request.headers);
   const getOpts: R2GetOptions = wantsRange
     ? { onlyIf: request.headers, range: request.headers }
     : { onlyIf: request.headers };

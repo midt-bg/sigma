@@ -121,6 +121,11 @@ class InMemoryR2 {
     return this.objectWithBody(key, stored, bytes, range);
   });
 
+  head = vi.fn(async (key: string) => {
+    const stored = this.objects.get(key);
+    return stored ? this.objectWithoutBody(key, stored) : null;
+  });
+
   put = vi.fn(async (key: string, value: R2PutValue, options?: R2PutOptions) => {
     if (value instanceof ReadableStream) {
       throw new TypeError(
@@ -676,5 +681,27 @@ describe('servedCsvExport — R2 range shapes', () => {
     expect(response.status).toBe(206);
     expect(response.headers.get('Content-Range')).toBe(`bytes 10-${size - 1}/${size}`);
     expect(await response.text()).toBe(CSV_BODY.slice(10));
+  });
+
+  it('resumes a download only from the file it began with (If-Range)', async () => {
+    const r2 = new InMemoryR2();
+    const resume = (ifRange: string) =>
+      serve(r2, () => csvResponse(), {
+        request: new Request('http://local/contracts.csv', {
+          headers: { Range: 'bytes=10-', 'If-Range': ifRange },
+        }),
+      });
+
+    const first = await resume('"another-file"'); // nothing is stored yet
+    expect([first.status, await first.text()]).toEqual([200, CSV_BODY]);
+
+    const same = await resume(first.headers.get('ETag')!);
+    expect([same.status, await same.text()]).toEqual([206, CSV_BODY.slice(10)]);
+
+    for (const other of ['"another-file"', 'Sat, 13 Jun 2026 10:00:00 GMT']) {
+      const whole = await resume(other);
+      expect([whole.status, await whole.text()], other).toEqual([200, CSV_BODY]);
+      expect(whole.headers.get('Content-Range'), other).toBeNull();
+    }
   });
 });
