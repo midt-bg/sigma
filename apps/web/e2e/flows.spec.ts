@@ -4,7 +4,7 @@ import { expectAccessible } from './axe';
 import { expect, open, test } from './visitor';
 
 // The paths of a citizen through the records of scripts/seed.sql (three contracts of 2022) and e2e/seed.sql
-// (sixteen of 2024), all invented.
+// (one of 2010, sixteen of 2024, 105 of 2020), all invented.
 const MICROSCOPES = 'Доставка на микроскопи за училищна лаборатория';
 // Newest first, as the list orders them.
 const CONTRACTS_2022 = [
@@ -45,7 +45,7 @@ test('search says so when nothing matches', async ({ page }) => {
 test('a filter narrows the list and goes into the address', async ({ page }) => {
   await open(page, '/contracts');
   await expect(titles(page)).toHaveCount(15);
-  await expect(page.locator('#results')).toContainText('Намерени 20 договора');
+  await expect(page.locator('#results')).toContainText('Намерени 125 договора');
 
   const year = page.getByRole('group', { name: 'Година' }).getByRole('checkbox', { name: '2022' });
   // click, not check: the box follows the address, so it is ticked only once the filtered list has arrived.
@@ -111,29 +111,27 @@ test('the CSV holds the contracts of the filtered list', async ({ page }) => {
     expect(supervision).toContain(value);
 });
 
-test('the list has a second page with the rest of the contracts, and a way back', async ({
-  page,
-}) => {
+test('the list has a second page with the next contracts, and a way back', async ({ page }) => {
   await open(page, '/contracts');
   const pager = page.getByRole('navigation', { name: 'Навигация по страници' });
-  await expect(pager).toContainText('Страница 1 от 2');
+  await expect(pager).toContainText('Страница 1 от 9');
   await expect(titles(page)).toHaveCount(15);
   const first = await titles(page).allTextContents();
 
   await pager.getByRole('link', { name: 'Следваща' }).click();
-  await expect(pager).toContainText('Страница 2 от 2');
-  await expect(titles(page)).toHaveCount(5);
+  await expect(pager).toContainText('Страница 2 от 9');
+  await expect(titles(page)).toHaveCount(15);
   const second = await titles(page).allTextContents();
   expect(second).toContain(MICROSCOPES);
-  expect(new Set([...first, ...second]).size).toBe(20);
+  expect(new Set([...first, ...second]).size).toBe(30);
 
   await pager.getByRole('link', { name: 'Предишна' }).click();
-  await expect(pager).toContainText('Страница 1 от 2');
+  await expect(pager).toContainText('Страница 1 от 9');
   await expect(titles(page)).toHaveText(first);
 });
 
 test('a contract opens from the list with its parties, value and annex', async ({ page }) => {
-  await open(page, '/contracts?sort=date-asc');
+  await open(page, '/contracts?sort=date-asc&year=2024');
   await page.getByRole('link', { name: MICROSCOPES }).click();
 
   await expect(page).toHaveURL('/contracts/e2e-01');
@@ -152,6 +150,73 @@ test('a contract opens from the list with its parties, value and annex', async (
   await expect(page).toHaveURL('/authorities/999000155');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Община Пример');
 });
+
+test('a company with contracts of its own also shows the ones it won in a group', async ({
+  page,
+}) => {
+  await open(page, '/companies/999000113');
+  const main = page.getByRole('main');
+  // One contract of 2022 and five of 2024 are its own; the group's contract is not among them.
+  const facts = main.locator('dl').first();
+  await expect(facts).toContainText(/Брой договори\s*6(?!\d)/);
+  const joint = main.getByRole('region', { name: 'Съвместно изпълнение', exact: true });
+  await expect(joint).toContainText('индивидуален дял от тях не е установен');
+
+  const jump = facts.getByRole('link', { name: '1 договор', exact: true });
+  await jump.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL('/companies/999000113#joint-contracts');
+  await expect(joint).toBeInViewport();
+
+  const table = joint.getByRole('table', { name: 'Договори за съвместно изпълнение' });
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table).toContainText('АЛФА СТРОЙ ООД; ГАМА ИНВЕСТ АД');
+  await table.getByRole('link', { name: 'Ремонт на покриви, обект 14' }).click();
+  await expect(page).toHaveURL('/contracts/e2e-14');
+});
+
+for (const width of [320, 1280])
+  test(`the joint contracts of a company have pages that work with the keyboard at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page, '/companies/999000145');
+    const main = page.getByRole('main');
+    // The agreement is in the list of 105 and not in the number of joint contracts.
+    const facts = main.locator('dl').first();
+    await expect(facts.getByRole('link', { name: '104 договора', exact: true })).toBeVisible();
+    await expect(facts).toContainText('извън този брой: 1 рамково споразумение');
+    const joint = main.getByRole('region', { name: 'Съвместно изпълнение', exact: true });
+    const rows = joint.locator('tbody tr');
+    await expect(joint).toContainText('Показани са 1–100 от 105.');
+    await expect(rows).toHaveCount(100);
+    await expect(rows.nth(0)).toContainText(/10\sхил\.\s€\s*заменена с прогнозната/);
+    await expect(rows.nth(1)).toContainText('стойността в източника изглежда грешна');
+    await expect(rows.nth(2)).toContainText(/рамково споразумение[^]*таван\s90\sхил\.\s€/);
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth);
+    expect(await fits()).toBeLessThanOrEqual(width);
+    await expectAccessible(page);
+
+    const pager = joint.getByRole('navigation', { name: 'Навигация по страници' });
+    await pager.getByRole('link', { name: 'Следваща' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL('/companies/999000145?page=2#joint-contracts');
+    await expect(pager).toContainText('Страница 2 от 2');
+    await expect(rows).toHaveCount(5);
+    // The reader stays at the list: its heading has the focus, on the screen.
+    const heading = joint.getByRole('heading', { name: 'Съвместно изпълнение' });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    expect(await fits()).toBeLessThanOrEqual(width);
+    await expectAccessible(page);
+
+    // The address alone opens the same page.
+    await page.reload();
+    await expect(rows).toHaveCount(5);
+    await pager.getByRole('link', { name: 'Предишна' }).press('Enter');
+    await expect(pager).toContainText('Страница 1 от 2');
+    await expect(rows).toHaveCount(100);
+  });
 
 test('the search works with the keyboard alone', async ({ page }) => {
   await open(page, '/');

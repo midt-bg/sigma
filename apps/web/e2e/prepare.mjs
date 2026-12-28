@@ -45,6 +45,6 @@ writeFileSync(
 );
 const answer = d1('execute', 'sigma', '--json', '--file', records);
 const [total] = JSON.parse(answer.slice(answer.indexOf('['))).at(-1).results;
-if (total?.contracts !== 20)
-  throw new Error(`Expected 20 contracts in the rollups, found ${total?.contracts}`);
-console.log('Browser check database: 20 invented contracts, rollups built.');
+if (total?.contracts !== 125)
+  throw new Error(`Expected 125 contracts in the rollups, found ${total?.contracts}`);
+console.log('Browser check database: 125 invented contracts, rollups built.');

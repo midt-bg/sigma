@@ -45,6 +45,18 @@ function List() {
   );
 }
 
+// A list inside a profile: its pager names the section in the hash.
+function Profile() {
+  const [sp] = useSearchParams();
+  return (
+    <main id="main">
+      <h1>Фирма</h1>
+      <h2 id="joint-contracts">Съвместно изпълнение</h2>
+      <div className="paging-status">Страница {sp.get('page') ?? 1} от 3</div>
+    </main>
+  );
+}
+
 beforeEach(() => {
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
     cb(0);
@@ -60,6 +72,7 @@ beforeEach(() => {
         children: [
           { path: '/contracts', Component: List },
           { path: '/companies', Component: () => <h1>Компании</h1> },
+          { path: '/companies/:eik', Component: Profile },
         ],
       },
     ],
@@ -93,6 +106,17 @@ describe('useRouteFocus', () => {
     await act(() => router.navigate('/contracts?cursor=c3&page=3'));
     expect(document.activeElement).toBe(container.querySelector('h1'));
     expect(live()).toBe('Страница 3 от 9');
+  });
+
+  it('moves focus to the section of a list that is paged inside a profile', async () => {
+    await act(() => router.navigate('/companies/999000113'));
+    expect(document.activeElement).toBe(container.querySelector('h1'));
+    await act(() => router.navigate('/companies/999000113?page=2#joint-contracts'));
+    expect(document.activeElement).toBe(container.querySelector('h2'));
+    expect(live()).toBe('Страница 2 от 3');
+    // A hash that names nothing on the page falls back to the heading.
+    await act(() => router.navigate('/companies/999000113?page=3#gone'));
+    expect(document.activeElement).toBe(container.querySelector('h1'));
   });
 
   it('keeps focus on a filter change, which drops the paging', async () => {

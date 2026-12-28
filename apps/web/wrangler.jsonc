@@ -26,14 +26,16 @@
     { "binding": "REPORTS", "bucket_name": "sigma-reports" },
   ],
   // AI assistant (docs/spec/ai-assistant.md): Workers AI for RAG embeddings + a Vectorize index for
-  // schema-grounding and semantic search. The BgGPT API key is a SECRET — set with
-  // `wrangler secret put BGGPT_API_KEY`, never committed.
+  // schema-grounding and semantic search.
   //
   // ⚠️ DEPLOY GATE (review #80): these bindings reference resources that must EXIST before
-  // `wrangler deploy` — the Vectorize index `sigma-assistant`, the R2 bucket `sigma-reports`, and the
-  // BGGPT_API_KEY secret. Deploying before provisioning them fails the deploy and blocks the team's
-  // CD. Provision first (see app/lib/assistant/README.md → „Provisioning gate"); until then the
-  // assistant route degrades to a 503 rather than crashing.
+  // `wrangler deploy` — the Vectorize index `sigma-assistant` and the R2 bucket `sigma-reports`. Deploying
+  // before provisioning them fails the deploy and blocks the team's CD (see app/lib/assistant/README.md →
+  // „Provisioning gate").
+  //
+  // The BgGPT API key is NOT needed for a deploy: without it the assistant route answers 503 and the rest of
+  // the site works. It is a SECRET, never committed, and stays unset in production until the conditions in
+  // the same README are met.
   "ai": { "binding": "AI" },
   "vectorize": [{ "binding": "VECTORIZE", "index_name": "sigma-assistant" }],
   // Public config for the assistant. AI_GATEWAY_BASE_URL routes BgGPT through the Cloudflare AI
