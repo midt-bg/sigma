@@ -207,35 +207,61 @@ function rankCompanies(rows: HitRow[], query: string): HitRow[] {
   return [...rows].sort((a, b) => key(a) - key(b)); // stable: bm25 order within a tier
 }
 
-// Prepositions and conjunctions come twice in many a single name („Дирекция на … на …"): no sign of a list.
-const FUNCTION_WORDS = new Set('и или на за по от до с със в във към при'.split(' '));
+/** What is compared for „the name equal to the query": the terms the index is asked for, without a legal form.
+ *  The search box sends the text as typed and /search only its terms, and both come to the same key. */
+function authorityNameKey(text: string): string {
+  return companyNameStem((searchMatchQuery(text) ?? '').replaceAll('*', ''));
+}
 
-/** As the index folds a word: lower case, without diacritics. */
-function foldWord(word: string): string {
-  return word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+/** As the index folds a text: lower case, without diacritics. */
+function foldText(text: string): string {
+  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+const words = (folded: string): string[] => folded.match(/[\p{L}\p{N}]+/gu) ?? [];
+
+// Where one item of a list ends: a comma and the like, a bracket, a dash that is not inside a word, „и".
+const LIST_BREAK = /[,;:/+()\n]|[–—]|\s-\s|\sи\s/u;
+// A kindergarten or a school at the start of an item, and what is left of the item: which one it is.
+const SCHOOL =
+  /^(\d+ )?(?:(?:(?:общинска|държавна|частна|обединена|целодневна|полудневна|специална) )*детска (?:градина|ясла)|(?:(?:общинско|държавно|частно|обединено|начално|основно|средно|общообразователно|професионално|спортно|специално|помощно) )*училище|(?:(?:държавна|частна|национална|профилирана|професионална|езикова|математическа|хуманитарна) )*гимназия|дг|цдг|одз|дя|ну|оу|соу|су|пг)( .+)?$/u;
+// One institution may name its branches, its buildings or what it was called before.
+const PARTS_OF_ONE = /^(?:филиал|клон|баз|сград|корпус|бивш|правоприемни)/u;
+const LIST_OF = 3;
+
+/** Whether the name lists several schools or kindergartens, each with a name of its own („Община … - детска
+ *  градина А, детска градина Б, детска градина В"). Anything less certain is one institution: a word that
+ *  comes twice in a name, as in the school of a village called like it, says nothing. */
+function listsInstitutions(folded: string): boolean {
+  if (words(folded).some((w) => PARTS_OF_ONE.test(w))) return false;
+  const names: string[] = [];
+  for (const item of folded.split(LIST_BREAK)) {
+    const [, number = '', rest = ''] = SCHOOL.exec(words(item).join(' ')) ?? [];
+    const name = `${number}${rest.trim()} `;
+    // The same name again, with or without its town, is the same institution.
+    if (name !== ' ' && !names.some((n) => n.startsWith(name) || name.startsWith(n)))
+      names.push(name);
+  }
+  return names.length >= LIST_OF;
 }
 
 /** Whether a word the query asks for occurs in the name more than once. */
-function repeatsQuery(title: string, terms: string[]): boolean {
-  const seen = new Set<string>();
-  for (const word of foldWord(title).match(/[\p{L}\p{N}]+/gu) ?? []) {
-    if (FUNCTION_WORDS.has(word) || !terms.some((t) => word.startsWith(t))) continue;
-    if (seen.has(word)) return true;
-    seen.add(word);
-  }
-  return false;
+function repeatsQuery(folded: string, terms: string[]): boolean {
+  const asked = words(folded).filter((w) => terms.some((t) => w.startsWith(t)));
+  return new Set(asked).size < asked.length;
 }
 
-// The name equal to the query first, then the names that say the searched words once, then those that repeat
-// them. Length alone costs nothing: a long name with one match keeps its bm25 place among the others.
+// The name equal to the query first and a list of institutions that repeats the searched words last. Every other
+// name keeps its bm25 place, however long it is and whatever it repeats.
 function rankAuthorities(rows: HitRow[], query: string, match: string): HitRow[] {
-  const stem = companyNameStem(query);
-  const terms = match.split(' ').map((term) => foldWord(term.slice(0, -1)));
+  const key = authorityNameKey(query);
+  const terms = match.split(' ').map((term) => foldText(term.slice(0, -1)));
   const tier = new Map(
-    rows.map((r) => [
-      r,
-      stem && companyNameStem(r.title) === stem ? 0 : repeatsQuery(r.title, terms) ? 2 : 1,
-    ]),
+    rows.map((r) => {
+      if (key && authorityNameKey(r.title) === key) return [r, 0];
+      const folded = foldText(r.title);
+      return [r, repeatsQuery(folded, terms) && listsInstitutions(folded) ? 2 : 1];
+    }),
   );
   return [...rows].sort((a, b) => tier.get(a)! - tier.get(b)!); // stable: bm25 order within a tier
 }

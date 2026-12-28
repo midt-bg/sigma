@@ -262,7 +262,7 @@ describe('the ranked read returns what the per-kind statements returned', () => 
 
 // Issue #25: bm25 rewards a word each time it occurs, so an authority whose name lists several institutions came
 // before the institutions themselves. All names are invented.
-describe('search() puts the authorities that say the searched words once before a name that repeats them', () => {
+describe('search() puts a list of institutions after the institutions themselves', () => {
   const LIST =
     'Община Тестово - детска градина Перце, детска градина Листец, детска градина Камъче, детска градина Капка';
   const LONG =
@@ -330,13 +330,40 @@ describe('search() puts the authorities that say the searched words once before 
     expect((await shown(many, 'детска градина'))[0]).toBe(LONG);
   });
 
-  // „на" twice is grammar, not a list.
-  it('does not take a repeated preposition for a list', async () => {
-    const twice = 'Дирекция на приходите на Тестово';
-    const once = 'Дирекция за опазване на горите, водите, въздуха и почвите в район Примерен';
-    const sqlite = authorities([once, twice]);
-    expect(byRank(sqlite, 'authority', 'дирекция* на*')).toEqual([twice, once]);
-    expect(await shown(sqlite, 'дирекция на')).toEqual([twice, once]);
+  it.each([
+    ['детска градина', 'Детска градина Перце, детска градина Листец и детска градина Камъче'],
+    [
+      'детска градина',
+      'Община Тестово (целодневна детска градина № 1, детска градина № 2, детска градина № 3)',
+    ],
+    ['детска градина', 'Детска градина Перце – Тестово, детска градина Листец, детска ясла Камъче'],
+    ['дг', 'ДГ „Перце“; ДГ „Листец“; ДГ „Камъче“'],
+    ['училище', 'Община Тестово - основно училище Перце, средно училище Листец, училище Камъче'],
+  ])('knows a list by its items: %s, %s', async (query, list) => {
+    const clean = `Общинска ${query} Звънче за музикално и художествено развитие в район Примерен`;
+    const sqlite = authorities([clean, list]);
+    const match = query.replace(/(?= |$)/g, '*');
+    expect(byRank(sqlite, 'authority', match)).toEqual([list, clean]);
+    expect(await shown(sqlite, query)).toEqual([clean, list]);
+  });
+
+  // Each repeats a searched word and is one institution, or may be. Seven rows, so the last one is not shown.
+  it.each([
+    ['средно', 'Средно училище, с. Средно Село'],
+    ['средно', 'СРЕДНО УЧИЛИЩЕ – СРЕДНО СЕЛО'],
+    ['дирекция на', 'Дирекция на приходите на Тестово'],
+    ['дирекция', 'Областна дирекция Тестово, дирекция Контрол, дирекция Приходи, дирекция Архив'],
+    ['център', 'Център за грижа: дневен център Перце, център Листец, център Камъче'],
+    ['училище', 'Средно училище Перце, основно училище Листец'],
+    ['училище', 'Средно училище Перце, училище Перце, Тестово, основно училище Перце'],
+    ['училище', 'Училище Перце с филиали: училище Листец, училище Камъче, училище Капка'],
+    ['училище', 'Училище Перце, бивше училище Листец, училище Камъче, училище Капка'],
+  ])('leaves one institution where bm25 put it: %s, %s', async (query, name) => {
+    const others = Array.from({ length: 6 }, (_, i) => `${query} Пример тест ${i}`);
+    const sqlite = authorities([...others, name]);
+    const before = byRank(sqlite, 'authority', query.replace(/(?= |$)/g, '*')).slice(0, 6);
+    expect(before).toContain(name);
+    expect(await shown(sqlite, query)).toEqual(before);
   });
 
   it('leaves the contracts, the companies and the people in their bm25 order', async () => {
