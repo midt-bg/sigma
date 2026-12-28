@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { DATA_TRAPS } from './describe-schema';
 import { ALLOWED_FUNCTIONS, ALLOWED_TABLES, guardSelect } from './sql-ast-guard';
 import { assertReadOnlySelect, type GuardResult } from './sql-guard';
 import { CANONICAL_QUERIES } from './describe-schema';
@@ -437,6 +438,16 @@ describe('the function allowlist (issue #227)', () => {
     }
   });
 
+  it('tells the model about the functions it is likely to try', () => {
+    const rule = DATA_TRAPS.find((trap) => trap.includes('`group_concat`')) ?? '';
+    const named = [...rule.matchAll(/`([a-z_]+)`/g)].map(([, name]) => name!);
+    const functions = named.filter((name) => name !== 'run_sql');
+    expect(functions.length).toBeGreaterThan(5);
+    expect(functions.filter((name) => ALLOWED_FUNCTIONS.has(name))).toEqual([]);
+    expect(rule).toContain('`json_*`');
+    expect([...ALLOWED_FUNCTIONS].filter((name) => name.startsWith('json_'))).toEqual([]);
+  });
+
   it('refuses table-valued functions through the FROM check', () => {
     for (const sql of [
       "SELECT * FROM pragma_table_info('contracts')",
@@ -471,6 +482,8 @@ describe('the function allowlist (issue #227)', () => {
       "date('now', '-1 year')",
       "CAST(julianday('now') - julianday(signed_at) AS INTEGER)",
       'CURRENT_DATE',
+      "timediff('now', signed_at)",
+      'octet_length(contract_subject)',
       "replace(lower(trim(contract_subject)), 'а', 'a')",
       "instr(upper(contract_subject), 'X') > 0",
       'rank() OVER (PARTITION BY currency ORDER BY amount_eur)',

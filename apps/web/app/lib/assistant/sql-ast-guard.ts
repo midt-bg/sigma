@@ -49,10 +49,21 @@ export const ALLOWED_FUNCTIONS: ReadonlySet<string> = new Set([
   // conditions; the parser reports EXISTS (…) as a call
   ...['coalesce', 'ifnull', 'nullif', 'iif', 'exists', 'typeof'],
   // text
-  ...['length', 'instr', 'substr', 'substring', 'upper', 'lower', 'trim', 'ltrim', 'rtrim'],
+  ...[
+    'length',
+    'octet_length',
+    'instr',
+    'substr',
+    'substring',
+    'upper',
+    'lower',
+    'trim',
+    'ltrim',
+    'rtrim',
+  ],
   ...['replace', 'like', 'glob', 'unicode', 'char'],
   // dates
-  ...['date', 'time', 'datetime', 'julianday', 'unixepoch', 'strftime'],
+  ...['date', 'time', 'datetime', 'julianday', 'unixepoch', 'strftime', 'timediff'],
   ...['current_date', 'current_time', 'current_timestamp'],
   // numbers
   ...['abs', 'sign', 'round', 'ceil', 'ceiling', 'floor', 'trunc', 'mod'],
