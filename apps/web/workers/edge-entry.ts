@@ -10,9 +10,9 @@ export function edgeTtl(headers: Headers): number {
 }
 
 // What a page can be served without: the footer's coverage figures (app/root.tsx), a company's joint contracts
-// (app/routes/company.tsx), the totals of a contract's parties (app/routes/contract.tsx), or the data of the home
-// page and the lists while the database is empty or being refreshed (app/lib/data-state.ts). A page without
-// several of them names one.
+// (app/routes/company.tsx), the totals of a contract's parties (app/routes/contract.tsx), or the data of a
+// page while the database is empty or being refreshed (app/lib/data-state.ts, the two profiles and the
+// methodology). A page without several of them names one.
 export type DegradedPart = 'footer' | 'joint-contracts' | 'party-totals' | 'data';
 
 // As long as a 503 asks a client to wait (Retry-After, app.ts): long enough to shield an overloaded

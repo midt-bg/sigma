@@ -98,10 +98,10 @@ describe('ContractMiniTable', () => {
     expect(unverified.querySelector('.sr-only')?.textContent).toContain(UNVERIFIED_HINT);
   });
 
-  it('says why the newest-first list is empty instead of showing an empty table', () => {
+  it('says that a list is empty instead of showing an empty table', () => {
     const c = render([], 'authority');
     expect(c.querySelector('table')).toBeNull();
-    expect(c.textContent).toContain('дата на сключване в бъдещето');
+    expect(c.textContent).toBe('Няма договори за показване.');
   });
 
   it('shows a framework agreement as its ceiling, not as a missing or unverified value', () => {

@@ -33,7 +33,8 @@ const DB = {
     first: vi.fn(async () => ({ as_of: '2026-09-01', refreshed_at: '2026-09-02' })),
   })),
 };
-const context = { cloudflare: { env: { DB } } };
+const markDegraded = vi.fn();
+const context = { cloudflare: { env: { DB } }, markDegraded };
 const call = (eik: string | undefined) => loader({ params: { eik }, context } as never);
 
 afterEach(() => {
@@ -62,6 +63,12 @@ describe('authority loader', () => {
     expect(q.procedureCompetition).toHaveBeenCalledWith(DB, { authorityId: 'auth:000000000' });
     expect(q.getAuthorityConflictSummary).toHaveBeenCalledWith(DB, 'auth:000000000');
     expect(q.getAuthorityPlansAndActive).toHaveBeenCalledWith(DB, '000000000');
+  });
+
+  it.each([true, false])('keeps totals of an older state only briefly: %s', async (outdated) => {
+    q.getAuthority.mockResolvedValue({ slug: '000000000', totalsOutdated: outdated });
+    await call('000000000');
+    expect(markDegraded.mock.calls).toEqual(outdated ? [['data']] : []);
   });
 
   it('skips plans lookup for non-numeric synthetic authority slugs', async () => {

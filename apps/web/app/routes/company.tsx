@@ -138,8 +138,10 @@ export async function loader({ params, request, context }: Route.LoaderArgs) {
         },
       );
     }
-    // The worker keeps a page without them at the edge only briefly (workers/edge-entry.ts).
+    // The worker keeps a page without them, or with totals of an older state, at the edge only briefly
+    // (workers/edge-entry.ts).
     if (!jointContracts) context.markDegraded?.('joint-contracts');
+    if (company.totalsOutdated) context.markDegraded?.('data');
     const declarants =
       company.eik && ties.center?.conflictsHref ? await getCompanyDeclarants(db, company.eik) : [];
     return data(

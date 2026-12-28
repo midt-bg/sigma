@@ -274,6 +274,12 @@ describe('company loader', () => {
     expect(data.tieLayout.nodes.map((n) => n.valueEur)).toEqual([3000, 500]);
   });
 
+  it.each([true, false])('keeps totals of an older state only briefly: %s', async (outdated) => {
+    q.getCompany.mockResolvedValue({ ...company, totalsOutdated: outdated });
+    await call('123456789');
+    expect(markDegraded.mock.calls).toEqual(outdated ? [['data']] : []);
+  });
+
   it('still fails when the company itself cannot be read', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     q.getCompany.mockRejectedValue(new Error('D1_ERROR: synthetic lasting fault'));
