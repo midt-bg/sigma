@@ -265,6 +265,16 @@ describe.each(PATHS)(
         /registers are altered/,
       ],
       [
+        'an ЕИК with a space after it',
+        `UPDATE authority_register_eik SET eik = eik || ' ' WHERE eik = '${MUNICIPALITY}';`,
+        /registers are altered/,
+      ],
+      [
+        'an ЕИК with a letter after it',
+        `UPDATE authority_register_eik SET eik = eik || 'А' WHERE eik = '${ONCOLOGY}';`,
+        /registers are altered/,
+      ],
+      [
         'a substituted row',
         `UPDATE authority_register_eik SET eik = '${CENTRE}' WHERE eik = '${DISPENSARY}';`,
         /registers are altered/,

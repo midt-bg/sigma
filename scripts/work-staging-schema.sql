@@ -501,14 +501,16 @@ WITH expected (register, type_group, as_of, eiks, checksum) AS (
     ('public-enterprises', 'държавна компания', '2026-06-18', 260, 71975129964040)
 ), held AS (
   SELECT register, COUNT(*) AS eiks, MIN(type_group) AS first_group, MAX(type_group) AS last_group,
-    SUM((CAST('1' || eik AS INTEGER) % 1000003) * (CAST('1' || eik AS INTEGER) % 999983)) AS checksum
+    SUM((CAST('1' || eik AS INTEGER) % 1000003) * (CAST('1' || eik AS INTEGER) % 999983)) AS checksum,
+    -- The conversion above stops at the first character that is not a digit, so it cannot see one.
+    SUM(LENGTH(eik) NOT IN (9, 13) OR eik GLOB '*[^0-9]*') AS malformed
   FROM authority_register_eik
   GROUP BY register
 )
 SELECT e.register,
   r.as_of IS NOT e.as_of AS unknown,
   h.eiks IS NOT e.eiks OR r.expected_rows IS NOT e.eiks AS incomplete,
-  h.checksum IS NOT e.checksum OR h.first_group IS NOT e.type_group OR h.last_group IS NOT e.type_group
+  h.checksum IS NOT e.checksum OR h.malformed IS NOT 0 OR h.first_group IS NOT e.type_group OR h.last_group IS NOT e.type_group
     AS altered
 FROM expected e
 LEFT JOIN authority_registers r ON r.register = e.register
