@@ -68,7 +68,7 @@ const OPTIONS = {
   'target-slot': slot,
   'target-slot-id': uuid,
 };
-const BOOKMARK = [/^[0-9a-f]+(-[0-9a-f]+)+$/, 'bookmark от стъпката „Schema apply“'];
+const BOOKMARK = [/^([0-9a-f]{8}-){3}[0-9a-f]{32}$/, 'bookmark от стъпката „Schema apply“'];
 const WITHDRAWALS = [/^(none|present)$/, 'none или present'];
 const AS_OF = [/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?Z$/, 'час по UTC като 2026-01-31T05:00:00Z'];
 const CHECKED = [/^(yes|no)$/, 'yes или no'];
@@ -83,6 +83,12 @@ const USAGE = `node scripts/rollback-plan.mjs ${Object.keys(OPTIONS)
 const dataGoesBack = (values) =>
   values['live-slot'] !== values['target-slot'] || values.bookmark !== undefined;
 
+/** Whether a UTC time is on the calendar. Date.parse moves 31 February on to March instead of refusing it. */
+function exists(utc) {
+  const at = Date.parse(utc);
+  return !Number.isNaN(at) && new Date(at).toISOString().startsWith(utc.slice(0, -1));
+}
+
 /** The arguments, or an Error that says which one is wrong. An answer about withdrawals is refused, not wrong. */
 export function parseArgs(argv) {
   const shapes = {
@@ -92,16 +98,21 @@ export function parseArgs(argv) {
     'target-as-of': AS_OF,
     'target-checked': CHECKED,
   };
-  const { values } = parseOptions({
+  const { values, tokens } = parseOptions({
     args: argv,
     options: Object.fromEntries(Object.keys(shapes).map((name) => [name, { type: 'string' }])),
+    tokens: true,
   });
+  // The parser keeps the last answer, so „present“ followed by „none“ would read as „none“.
+  const given = tokens.filter(({ kind }) => kind === 'option').map(({ name }) => name);
+  const repeated = given.find((name, i) => given.indexOf(name) !== i);
+  if (repeated) throw new Error(`--${repeated} е подаден повече от веднъж`);
   for (const [name, [pattern, meaning]] of Object.entries(shapes)) {
     if (values[name] === undefined) {
       if (name in OPTIONS) throw new Error(`липсва --${name}: ${meaning}`);
     } else if (!pattern.test(values[name])) throw new Error(`--${name} не е ${meaning}`);
   }
-  if (values['target-as-of'] && Number.isNaN(Date.parse(values['target-as-of'])))
+  if (values['target-as-of'] && !exists(values['target-as-of']))
     throw new Error('--target-as-of не е съществуващ час');
   return values;
 }

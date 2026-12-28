@@ -204,8 +204,14 @@ test('an argument that is missing or not of its shape never reaches a command', 
     { withdrawals: 'не' },
     { 'target-as-of': '2026-03-01' },
     { 'target-as-of': '2026-13-01T00:00:00Z' },
+    { 'target-as-of': '2026-02-31T05:00:00Z' },
+    { 'target-as-of': '2026-02-29T05:00Z' },
+    { 'target-as-of': '2026-02-28T24:00:00Z' },
     { 'target-checked': 'да' },
     { bookmark: '$(id)' },
+    { ...SAME_SLOT, bookmark: 'a-b' },
+    { ...SAME_SLOT, bookmark: BOOKMARK.slice(0, -1) },
+    { ...SAME_SLOT, bookmark: `${BOOKMARK}-00000001` },
     { 'live-slot': 'sigma-stage-blue' },
     { 'to-commit': 'b'.repeat(12) },
     { 'to-version': `${uuid('b')}\n` },
@@ -214,6 +220,44 @@ test('an argument that is missing or not of its shape never reaches a command', 
     const { code, out } = plan(values);
     assert.deepEqual([code, out], [2, ''], JSON.stringify(values));
   }
+});
+
+test('an argument given twice is refused, whichever answer comes last', () => {
+  const asked = { ...LARGE, ...SAME_SLOT, bookmark: BOOKMARK };
+  const run = (extra) => {
+    const out = [];
+    const err = [];
+    const code = main([...argv(asked), ...extra], {
+      history: () => CLEAN,
+      now: NOW,
+      log: (text) => out.push(text),
+      error: (text) => err.push(text),
+    });
+    return { code, out, err: err.join('\n') };
+  };
+  assert.equal(run([]).code, 0);
+  for (const [name, value] of Object.entries(asked))
+    for (const extra of [[`--${name}`, value], [`--${name}=${value}`]]) {
+      const { code, out, err } = run(extra);
+      assert.deepEqual([code, out], [2, []], name);
+      assert.match(err, new RegExp(`--${name} е подаден повече от веднъж`));
+    }
+  for (const answers of [{ withdrawals: 'present' }, { 'target-checked': 'no' }]) {
+    const { code, out } = plan(answers);
+    assert.deepEqual([code, out], [1, '']);
+    const twice = main([...argv(answers), ...argv(asked)], {
+      history: () => CLEAN,
+      now: NOW,
+      log: () => assert.fail('printed a plan'),
+      error: () => {},
+    });
+    assert.equal(twice, 2);
+  }
+});
+
+test('a time on the calendar is taken with and without its seconds', () => {
+  for (const at of ['2028-02-29T05:00:00Z', '2026-02-28T23:59Z'])
+    assert.equal(parseArgs(argv({ ...LARGE, 'target-as-of': at }))['target-as-of'], at);
 });
 
 test('the history is read from git: takedowns, migrations, data versions and the order of the commits', () => {
