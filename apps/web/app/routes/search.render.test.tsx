@@ -76,7 +76,7 @@ describe('/search', () => {
       request: new Request('http://x/search?q=Тест+групи'),
       context: { cloudflare: { env: {} } },
     } as Parameters<typeof loader>[0]);
-    expect(search).toHaveBeenCalledWith({}, 'тест групи');
+    expect(search).toHaveBeenCalledWith({}, 'тест групи', 'Тест групи');
     expect(out.results.query).toBe('тест');
   });
 
@@ -173,7 +173,7 @@ describe('/search', () => {
 
     it('keeps the typed text and states the normalised terms', async () => {
       await renderUrl(`/search?q=${encodeURIComponent('Ремонт, на ПЪТ 5 А')}`);
-      expect(search).toHaveBeenCalledWith(expect.anything(), 'ремонт на път');
+      expect(search).toHaveBeenCalledWith(expect.anything(), 'ремонт на път', 'Ремонт, на ПЪТ 5 А');
       expect(input().value).toBe('Ремонт, на ПЪТ 5 А');
       expect(el.querySelector('h1')!.textContent).toBe('Ремонт, на ПЪТ 5 А');
       expect(el.textContent).toContain('Търсено по думите: „ремонт на път“');

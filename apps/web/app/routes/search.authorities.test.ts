@@ -54,8 +54,29 @@ async function found(typed: string) {
 
 const VILLAGES = ['Перце', 'Листец', 'Камъче', 'Капка', 'Звънче', 'Щурче'];
 
-// The school of a village called like the school: seven rows for each query, and six are shown.
-describe('an authority whose own name repeats a word', () => {
+// Seven rows for each query, the one meant last, and six are shown.
+describe('the authority named exactly as typed is first in the box and on the page', () => {
+  const long = (village: string) => `Общински център за подкрепа на деца от район ${village}`;
+  it.each([
+    ['a number', VILLAGES.map((_, i) => `Детска градина № ${i + 1}`), 'Детска градина № 7'],
+    ['the ninth word', VILLAGES.map(long), long('Тестово')],
+    [
+      'an initial',
+      VILLAGES.map((v) => `Училище „Перце“ Тестово, ${v} Тестово`),
+      'Училище „Перце“, с. Тестово',
+    ],
+  ])('%s', async (_, others, name) => {
+    index([...others, name]);
+    for (const typed of [name, name.toUpperCase(), name.replace(/[„“,.]/g, ' ')]) {
+      const { box, page } = await found(typed);
+      expect(box[0], typed).toBe(name);
+      expect(page[0], typed).toBe(name);
+    }
+  });
+});
+
+// The school of a village called like the school.
+describe('an authority whose own name repeats a word stays first', () => {
   const NAME = 'Средно училище, с. Средно Село';
   const SHORT = 'СУ „Средно“ – с. Средно Село';
   it.each([
@@ -65,7 +86,7 @@ describe('an authority whose own name repeats a word', () => {
     ['quotes', SHORT, SHORT],
     ['other quotes', SHORT, 'СУ "СРЕДНО" - СРЕДНО СЕЛО'],
     ['an abbreviation', SHORT, 'су средно'],
-  ])('stays first in the box and on the page: %s', async (_, name, typed) => {
+  ])('%s', async (_, name, typed) => {
     const type = name === NAME ? 'Средно училище' : 'СУ „Средно“';
     index([...VILLAGES.map((village) => `${type}, село ${village} на Община Тестово`), name]);
     const { box, page } = await found(typed);
@@ -74,16 +95,11 @@ describe('an authority whose own name repeats a word', () => {
   });
 });
 
-it('puts the name equal to the query first in both, over names that say its words more often', async () => {
-  const name = 'Училище „Перце“, с. Тестово';
-  // Six schools the index ranks above it.
-  index([
-    ...Array.from({ length: 6 }, (_, i) => `Училище Перце Тестово, Перце Тестово ${i}`),
-    name,
-  ]);
-  for (const typed of [name, 'УЧИЛИЩЕ ПЕРЦЕ - С. ТЕСТОВО', 'училище перце тестово']) {
-    const { box, page } = await found(typed);
-    expect(box[0], typed).toBe(name);
-    expect(page[0], typed).toBe(name);
-  }
+it('does not take „Детска градина № 8“ for the name „детска градина“', async () => {
+  const names = [...VILLAGES.map((v) => `Детска градина ${v}`), 'Детска градина № 8'];
+  index(names);
+  const { box, page } = await found('детска градина');
+  // All rank the same: the order of the index.
+  expect(box).toEqual(names.slice(0, 4));
+  expect(page).toEqual(names.slice(0, 6));
 });

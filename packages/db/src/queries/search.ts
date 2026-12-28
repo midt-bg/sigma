@@ -13,6 +13,7 @@ import {
   allOfficesFormer,
   parseConsortiumMembers,
   searchTokens,
+  searchWords,
   type OfficeFiling,
 } from '@sigma/shared';
 import { hrefForEntity } from './identity';
@@ -104,8 +105,10 @@ export function deHomoglyph(q: string): string {
 export function searchMatchQuery(q: string): string | null {
   const terms = searchTokens(q);
   if (terms.length === 0) return null;
-  return terms.map((t) => `${CYRILLIC.test(t) ? deHomoglyph(t) : t}*`).join(' ');
+  return terms.map((t) => `${asIndexed(t)}*`).join(' ');
 }
+
+const asIndexed = (word: string): string => (CYRILLIC.test(word) ? deHomoglyph(word) : word);
 
 export function searchMoreHref(kind: SearchKind, query: string): string {
   const group = GROUPS.find((g) => g.kind === kind);
@@ -138,10 +141,11 @@ interface RankedRow extends HitRow {
 // then rows with a valid ЕИК, then bm25.
 const COMPANY_POOL = 50;
 
-// bm25 also rewards a word for every time it occurs, so an authority whose name lists several institutions
-// („детска градина …, детска градина …") could come before the kindergartens themselves. Authorities are drawn
-// from a wider pool too, and re-ordered by rankAuthorities.
-const AUTHORITY_POOL = 50;
+// bm25 also rewards a word for every time it occurs, so an authority named exactly as typed can come after longer
+// names that repeat its words. Authorities are drawn from a wider pool too, and rankAuthorities puts that one
+// first. Among the 4 371 authorities of 2026-12-28, each searched by its own name, none was further down than 36th
+// when the index is asked for every word of the name. When it is not, see exactNameQuery.
+const AUTHORITY_POOL = 40;
 
 // How many ranked rows each kind brings back: the group's own limit, the wider pool for the two kinds that are
 // re-ordered after the read.
@@ -177,19 +181,27 @@ const CONFLICT_BADGE = `EXISTS (
 // It replaces a COUNT … GROUP BY kind plus one `kind = ? … ORDER BY rank LIMIT ?` statement per kind, each
 // of which re-ranked every match — and a rare kind (the officials) walked the whole ranked list of a short
 // prefix to find its six. Ties in bm25 are common (contracts with the same subject); `rowid` breaks them
-// the way those per-kind statements did, so the same rows come back. Binds: match.
+// the way those per-kind statements did, so the same rows come back. Binds: match, and with `withExactName`
+// exactNameQuery, whose authorities come back too, wherever they rank.
 //
 // Built with or without the badge. The badge reads BOTH свързани-лица migrations — interest_links (0003)
 // and interest_link_evidence (0006) — and on an env where either is unapplied it would make the ENTIRE
 // search 500 with „no such table". search() detects both tables once per request and picks the no-badge
 // variant when either is absent, so search degrades to has_conflict=0 rather than breaking (ADR-0031
 // robustness ask). Exported so search-sql.test runs the EXACT SQL (not a copy).
-const rankedSql = (withConflict: boolean): string => `WITH ranked AS (
+const rankedSql = (withConflict: boolean, withExactName = false): string => `WITH ranked AS (
   SELECT rowid AS rid, kind, rank,
          ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rank, rowid) AS rn,
          COUNT(*) OVER (PARTITION BY kind) AS n
   FROM search_index WHERE search_index MATCH ?
-)
+)${
+  withExactName
+    ? `, exact AS (
+  SELECT rowid AS rid FROM search_index
+  WHERE search_index MATCH ? AND kind = 'authority' ORDER BY rank LIMIT 6
+)`
+    : ''
+}
 SELECT ranked.kind, ranked.n, ranked.rn, ranked.rank,
        si.ref, si.title, si.ident, si.subtitle, si.amount,
        ct.kind AS entity_kind, ct.ownership_kind, ct.eik_valid,
@@ -197,7 +209,9 @@ SELECT ranked.kind, ranked.n, ranked.rn, ranked.rank,
 FROM ranked
 JOIN search_index si ON si.rowid = ranked.rid
 LEFT JOIN company_totals ct ON ranked.kind = 'company' AND ct.bidder_id = si.ref
-WHERE ranked.rn <= CASE ranked.kind ${GROUPS.map((g) => `WHEN '${g.kind}' THEN ${poolSize(g)}`).join(' ')} ELSE 0 END
+WHERE ranked.rn <= CASE ranked.kind ${GROUPS.map((g) => `WHEN '${g.kind}' THEN ${poolSize(g)}`).join(' ')} ELSE 0 END${
+  withExactName ? ' OR ranked.rid IN (SELECT rid FROM exact)' : ''
+}
 ORDER BY ranked.kind, ranked.rn`;
 
 function rankCompanies(rows: HitRow[], query: string): HitRow[] {
@@ -207,69 +221,41 @@ function rankCompanies(rows: HitRow[], query: string): HitRow[] {
   return [...rows].sort((a, b) => key(a) - key(b)); // stable: bm25 order within a tier
 }
 
-/** What is compared for „the name equal to the query": the terms the index is asked for, without a legal form.
- *  The search box sends the text as typed and /search only its terms, and both come to the same key. */
-function authorityNameKey(text: string): string {
-  return companyNameStem((searchMatchQuery(text) ?? '').replaceAll('*', ''));
+/** A name without what may be typed differently: letter case, punctuation and spaces, a Latin look-alike letter.
+ *  Every word, number and single letter stays, and a space between two numbers („1 2" is not „12"). */
+function nameKey(text: string): string {
+  return deHomoglyph(searchWords(text).join(' ')).replace(/(?<!\p{N}) | (?!\p{N})/gu, '');
 }
 
-/** As the index folds a text: lower case, without diacritics. */
-function foldText(text: string): string {
-  return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+// More words than any authority's name has (23 on 2026-12-28); rankAuthorities compares the whole name.
+const EXACT_NAME_WORDS = 24;
+
+/** The authorities whose name begins with everything typed, or null when the ranked read already asks for every
+ *  word. That read drops one-letter words and one-digit numbers and stops at MAX_QUERY_TOKENS, so „Детска градина
+ *  № 7" ties with every numbered kindergarten and may be anywhere among them. */
+function exactNameQuery(typed: string): string | null {
+  const words = searchWords(typed);
+  if (words.join(' ') === searchTokens(typed).join(' ')) return null;
+  return `title : ^"${words.slice(0, EXACT_NAME_WORDS).map(asIndexed).join(' ')}"`;
 }
 
-const words = (folded: string): string[] => folded.match(/[\p{L}\p{N}]+/gu) ?? [];
-
-// Where one item of a list ends: a comma and the like, a bracket, a dash that is not inside a word, „и".
-const LIST_BREAK = /[,;:/+()\n]|[–—]|\s-\s|\sи\s/u;
-// A kindergarten or a school at the start of an item, and what is left of the item: which one it is.
-const SCHOOL =
-  /^(\d+ )?(?:(?:(?:общинска|държавна|частна|обединена|целодневна|полудневна|специална) )*детска (?:градина|ясла)|(?:(?:общинско|държавно|частно|обединено|начално|основно|средно|общообразователно|професионално|спортно|специално|помощно) )*училище|(?:(?:държавна|частна|национална|профилирана|професионална|езикова|математическа|хуманитарна) )*гимназия|дг|цдг|одз|дя|ну|оу|соу|су|пг)( .+)?$/u;
-// One institution may name its branches, its buildings or what it was called before.
-const PARTS_OF_ONE = /^(?:филиал|клон|баз|сград|корпус|бивш|правоприемни)/u;
-const LIST_OF = 3;
-
-/** Whether the name lists several schools or kindergartens, each with a name of its own („Община … - детска
- *  градина А, детска градина Б, детска градина В"). Anything less certain is one institution: a word that
- *  comes twice in a name, as in the school of a village called like it, says nothing. */
-function listsInstitutions(folded: string): boolean {
-  if (words(folded).some((w) => PARTS_OF_ONE.test(w))) return false;
-  const names: string[] = [];
-  for (const item of folded.split(LIST_BREAK)) {
-    const [, number = '', rest = ''] = SCHOOL.exec(words(item).join(' ')) ?? [];
-    const name = `${number}${rest.trim()} `;
-    // The same name again, with or without its town, is the same institution.
-    if (name !== ' ' && !names.some((n) => n.startsWith(name) || name.startsWith(n)))
-      names.push(name);
-  }
-  return names.length >= LIST_OF;
-}
-
-/** Whether a word the query asks for occurs in the name more than once. */
-function repeatsQuery(folded: string, terms: string[]): boolean {
-  const asked = words(folded).filter((w) => terms.some((t) => w.startsWith(t)));
-  return new Set(asked).size < asked.length;
-}
-
-// The name equal to the query first and a list of institutions that repeats the searched words last. Every other
-// name keeps its bm25 place, however long it is and whatever it repeats.
-function rankAuthorities(rows: HitRow[], query: string, match: string): HitRow[] {
-  const key = authorityNameKey(query);
-  const terms = match.split(' ').map((term) => foldText(term.slice(0, -1)));
-  const tier = new Map(
-    rows.map((r) => {
-      if (key && authorityNameKey(r.title) === key) return [r, 0];
-      const folded = foldText(r.title);
-      return [r, repeatsQuery(folded, terms) && listsInstitutions(folded) ? 2 : 1];
-    }),
-  );
-  return [...rows].sort((a, b) => tier.get(a)! - tier.get(b)!); // stable: bm25 order within a tier
+// The authority named exactly as typed first; every other one keeps its bm25 place.
+function rankAuthorities(rows: HitRow[], typed: string): HitRow[] {
+  const key = nameKey(typed);
+  const exact = new Set(rows.filter((r) => nameKey(r.title) === key));
+  return [...exact, ...rows.filter((r) => !exact.has(r))];
 }
 
 export const SEARCH_RANKED_SQL = rankedSql(true);
 export const SEARCH_RANKED_SQL_NO_CONFLICT = rankedSql(false);
 
-export async function search(db: D1Database, rawQuery: string): Promise<SearchResults> {
+/** `typed` is the visitor's whole text when `rawQuery` is only its terms, as on /search: an authority is compared
+ *  by all of it. */
+export async function search(
+  db: D1Database,
+  rawQuery: string,
+  typed = rawQuery,
+): Promise<SearchResults> {
   const query = (rawQuery ?? '').trim();
   const match = searchMatchQuery(query);
   // No searchable content (empty, or punctuation-only like a lone „"") → empty-query shape, with the
@@ -293,15 +279,16 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
         .first<{ n: number }>()
     )?.n === 2;
 
+  const exactName = exactNameQuery(typed);
   const { results: ranked } = await db
-    .prepare(hasConflictTable ? SEARCH_RANKED_SQL : SEARCH_RANKED_SQL_NO_CONFLICT)
-    .bind(match)
+    .prepare(rankedSql(hasConflictTable, exactName !== null))
+    .bind(...(exactName === null ? [match] : [match, exactName]))
     .all<RankedRow>();
   const byKind = new Map<SearchKind, RankedRow[]>();
   for (const r of ranked) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r]);
 
   const built = GROUPS.map((g) => {
-    const pool = (byKind.get(g.kind) ?? []).sort((a, b) => a.rn - b.rn).slice(0, poolSize(g));
+    const pool = (byKind.get(g.kind) ?? []).sort((a, b) => a.rn - b.rn);
     const total = pool[0]?.n ?? 0;
     if (total === 0) {
       return {
@@ -320,7 +307,7 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
       g.kind === 'company'
         ? rankCompanies(pool, query)
         : g.kind === 'authority'
-          ? rankAuthorities(pool, query, match)
+          ? rankAuthorities(pool, typed)
           : pool;
     const results = ordered.slice(0, g.limit);
     const hits: SearchHit[] = results.map((r) => {
