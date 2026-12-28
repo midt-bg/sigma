@@ -191,6 +191,30 @@ test('a contract opens from the list with its parties, value and annex', async (
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Община Пример');
 });
 
+test('a company with contracts of its own also shows the ones it won in a group', async ({
+  page,
+}) => {
+  await open(page, '/companies/999000113');
+  const main = page.getByRole('main');
+  // One contract of 2022 and five of 2024 are its own; the group's contract is not among them.
+  const facts = main.locator('dl').first();
+  await expect(facts).toContainText(/Брой договори\s*6(?!\d)/);
+  const joint = main.getByRole('region', { name: 'Съвместно изпълнение', exact: true });
+  await expect(joint).toContainText('индивидуален дял от тях не е установен');
+
+  const jump = facts.getByRole('link', { name: '1 договор', exact: true });
+  await jump.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL('/companies/999000113#joint-contracts');
+  await expect(joint).toBeInViewport();
+
+  const table = joint.getByRole('table', { name: 'Договори за съвместно изпълнение' });
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await expect(table).toContainText('АЛФА СТРОЙ ООД; ГАМА ИНВЕСТ АД');
+  await table.getByRole('link', { name: 'Ремонт на покриви, обект 14' }).click();
+  await expect(page).toHaveURL('/contracts/e2e-14');
+});
+
 test('the search works with the keyboard alone', async ({ page }) => {
   await open(page, '/');
   const field = page.locator('.smart-search--hero').getByRole('combobox', { name: 'Търсене' });

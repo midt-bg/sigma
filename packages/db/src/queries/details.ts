@@ -258,7 +258,11 @@ export async function getCompany(db: D1Database, bidderId: string): Promise<Comp
   };
 }
 
-/** Source contracts of groups naming this participant; the amount belongs to the whole group. */
+/**
+ * Source contracts of groups naming this participant; the amount belongs to the whole group. The parties to a
+ * framework agreement are not a group. The daily refresh can turn a group into such parties, while its members
+ * stay in consortium_members until the next full precompute, so the kind is read here.
+ */
 export async function getParticipantContracts(db: D1Database, bidderId: string) {
   const result = await db
     .prepare(
@@ -266,7 +270,7 @@ export async function getParticipantContracts(db: D1Database, bidderId: string) 
     c.amount_eur valueEur,a.name authority,a.id authorityId,b.name groupName
     FROM consortium_members m JOIN contracts c ON c.bidder_id=m.consortium_id
     JOIN bidders b ON b.id=c.bidder_id JOIN tenders t ON t.id=c.tender_id JOIN authorities a ON a.id=t.authority_id
-    WHERE m.bidder_id=? ORDER BY c.signed_at DESC,c.id`,
+    WHERE m.bidder_id=? AND b.kind='consortium' ORDER BY c.signed_at DESC,c.id`,
     )
     .bind(bidderId)
     .all<{

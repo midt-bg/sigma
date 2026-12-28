@@ -33,7 +33,12 @@ SELECT
   date('2024-01-08', '+' || (n * 14) || ' days')
 FROM seq;
 
--- Contract 17 has the newest date, so contract 1 is not on the first page of the list. Contract 5 has a value
+-- A group that names two of the companies, for the list of joint contracts on their pages. Precompute reads its
+-- members from the name.
+INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+  ('name:e2e-group', 'АЛФА СТРОЙ ООД; ГАМА ИНВЕСТ АД', NULL, NULL, 0, 'consortium');
+
+-- Contract 14 belongs to that group. Contract 17 has the newest date, so contract 1 is not on the first page of the list. Contract 5 has a value
 -- the site shows as being checked instead of a sum.
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 17)
 INSERT INTO contracts
@@ -42,7 +47,9 @@ INSERT INTO contracts
 SELECT
   printf('c:e2e-%02d', n),
   't:' || printf('99999-2024-%04d', n),
-  CASE n % 3 WHEN 0 THEN 'eik:999000113' WHEN 1 THEN 'eik:999000120' ELSE 'eik:999000138' END,
+  CASE n WHEN 14 THEN 'name:e2e-group' ELSE
+    CASE n % 3 WHEN 0 THEN 'eik:999000113' WHEN 1 THEN 'eik:999000120' ELSE 'eik:999000138' END
+  END,
   100000 + n * 10000,
   'BGN',
   date('2024-02-05', '+' || (n * 14) || ' days'),

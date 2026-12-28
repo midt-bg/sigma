@@ -270,6 +270,50 @@ describe('/companies/:eik — procurement profile', () => {
     expect(section('latest')?.querySelectorAll('tbody tr')).toHaveLength(2);
   });
 
+  it('keeps joint contracts apart from the sums and lists them after the own contracts', async () => {
+    const own: CompanyDetail = {
+      ...richCompany,
+      kind: 'company',
+      isConsortium: false,
+      participants: [],
+    };
+    await mount({ ...baseData, company: own });
+
+    const fact = [...container.querySelectorAll('.facts .row')].find(
+      (row) => row.querySelector('dt')?.textContent === 'Съвместно изпълнение',
+    )!;
+    expect(fact.querySelector('a')?.getAttribute('href')).toBe('#joint-contracts');
+    expect(fact.querySelector('a')?.textContent).toBe('1 договор');
+    expect(fact.textContent).toContain('Отделно от общо спечеленото и броя договори.');
+
+    const joint = section('joint-contracts')!;
+    expect(joint.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(joint.textContent).toContain('индивидуален дял от тях не е установен');
+    expect(section('latest')!.compareDocumentPosition(joint)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it('shows a company with joint contracts only those, above its ties', async () => {
+    await mount({
+      ...baseData,
+      company: {
+        ...richCompany,
+        kind: 'company',
+        isConsortium: false,
+        contracts: 0,
+        wonEur: 0,
+        participants: [],
+      },
+    });
+    expect(section('latest')).toBeNull();
+    expect(container.querySelectorAll('#joint-contracts')).toHaveLength(1);
+    expect(container.querySelector('.facts')?.textContent).not.toContain('Отделно от общо');
+    expect(section('joint-contracts')!.compareDocumentPosition(section('network')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
   it('explains a procurement participant without a confirmed EIK and hides contract-only sections', async () => {
     const company: CompanyDetail = {
       ...richCompany,

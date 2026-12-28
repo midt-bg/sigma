@@ -135,7 +135,7 @@ describe('company loader', () => {
     expect(q.getParticipantContracts).not.toHaveBeenCalled();
   });
 
-  it('loads declarants and joint contracts only when the procurement record needs them', async () => {
+  it('loads declarants and joint contracts for a company without contracts of its own', async () => {
     q.getCompany.mockResolvedValue({ ...company, legalForm: 'ET' });
     q.getCompanyTies.mockResolvedValue({
       ...ties,
@@ -155,24 +155,31 @@ describe('company loader', () => {
     expect(response.init.headers).toEqual({ 'X-Robots-Tag': 'noindex' });
   });
 
-  it('skips optional reads for a company with contracts and no declarant link', async () => {
-    q.getCompany.mockResolvedValue({
-      ...company,
-      contracts: 2,
-      eik: null,
-      hasEik: false,
-    });
+  it('loads joint contracts beside the ones the company won alone, whose totals stay as they are', async () => {
+    q.getCompany.mockResolvedValue({ ...company, contracts: 2, wonEur: 3000 });
+    q.getParticipantContracts.mockResolvedValue([{ id: 'contract-test-1', valueEur: 70_000 }]);
 
     const response = (await call('123456789')) as {
-      data: { declarants: unknown[]; jointContracts: unknown[] };
+      data: { company: unknown; declarants: unknown[]; jointContracts: unknown[] };
       init: { headers: Record<string, string> };
     };
+    expect(q.getParticipantContracts).toHaveBeenCalledExactlyOnceWith(DB, 'eik:123456789');
+    expect(response.data.jointContracts).toEqual([{ id: 'contract-test-1', valueEur: 70_000 }]);
+    expect(response.data.company).toMatchObject({ contracts: 2, wonEur: 3000 });
     expect(response.data.declarants).toEqual([]);
-    expect(response.data.jointContracts).toEqual([]);
     expect(response.init.headers).toEqual({});
     expect(q.getCompanyDeclarants).not.toHaveBeenCalled();
-    expect(q.getParticipantContracts).not.toHaveBeenCalled();
   });
+
+  it.each(['consortium', 'framework_parties'])(
+    'does not look for joint contracts of a %s, which no group can name',
+    async (kind) => {
+      q.getCompany.mockResolvedValue({ ...company, kind, contracts: 2, eik: null, hasEik: false });
+      const response = (await call('123456789')) as { data: { jointContracts: unknown[] } };
+      expect(response.data.jointContracts).toEqual([]);
+      expect(q.getParticipantContracts).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it('preserves loader headers and applies the public one-hour cache policy', () => {
