@@ -251,6 +251,35 @@ describe('guardSelect', () => {
     expect(guardSelect('SELECT name FROM main.authorities').ok).toBe(true);
   });
 
+  // Each of these CTEs has one name for the parser and another for SQLite, which then reads the real table.
+  it.each([
+    [String.raw`"\u0070ersons"`, 'persons'],
+    ['`person\\u0073`', 'persons'],
+    [String.raw`'\u0070ersons'`, 'persons'],
+    [String.raw`"\u0072elated_persons_internal"`, 'related_persons_internal'],
+    [String.raw`"pragma_table_\u006cist"`, 'pragma_table_list'],
+    [String.raw`"\u0063ontracts"`, 'contracts'], // the columns the public projection leaves out
+    ['"interest_lin\u212as"', 'interest_links'], // the Kelvin sign
+    ['interest_lin\u212as', 'interest_links'],
+    ['"persons"', 'persons'], // the same name for both, but no quoted name is worth telling apart
+  ])('rejects a CTE called %s, which SQLite could read differently', (name, table) => {
+    for (const sql of [
+      `WITH ${name} AS (SELECT 1 AS a) SELECT * FROM ${table}`,
+      `WITH ok AS (SELECT 1 AS a), ${name} AS (SELECT 1 AS a) SELECT * FROM ${table}`,
+      `SELECT * FROM (WITH ${name} AS (SELECT 1 AS a) SELECT * FROM ${table}) x`,
+    ]) {
+      expect(guardSelect(sql), sql).toMatchObject({ ok: false });
+    }
+  });
+
+  it('tells the model how to name a CTE', () => {
+    expect(guardSelect('WITH "по години" AS (SELECT 1 AS a) SELECT a FROM "по години"')).toEqual({
+      ok: false,
+      reason: 'name a CTE with Latin letters, digits and "_" only, without quotes',
+    });
+    expect(guardSelect('WITH By_Year2 AS (SELECT 1 AS a) SELECT a FROM by_year2').ok).toBe(true);
+  });
+
   it('rejects duplicate output column names; aliasing resolves it (review #80)', () => {
     expect(
       guardSelect('SELECT t.id, c.id FROM contracts c JOIN tenders t ON t.id = c.tender_id').ok,
