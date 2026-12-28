@@ -2,7 +2,9 @@
 //
 // LAYERED DEFENCE — this module is the CHEAP, deploy-independent first layer. What it adds: strip
 // comments, reject stacked statements, require a leading SELECT/WITH, keyword blocklist, and a hard
-// injected LIMIT + result byte cap. Fails closed.
+// injected LIMIT + result byte cap. Fails closed. Which functions a query may call is decided in one
+// place only, by the allowlist in sql-ast-guard.ts: matching names in the text would also refuse a query
+// that merely searches for such a word.
 //
 // Blocklists are bypassable in principle (casing/comments/stacking), so run_sql also runs the
 // stronger AST guard in sql-ast-guard.ts (node-sql-parser, SQLite grammar) — it parses the statement
@@ -13,6 +15,9 @@
 
 export const MAX_ROWS = 500;
 export const RESULT_BYTE_CAP = 64 * 1024; // bytes of JSON returned to the model (spec §7)
+export const CELL_BYTE_CAP = 8 * 1024; // UTF-8 bytes of one text cell, far above any real title or subject
+export const CELL_CUT_NOTE = ' … [текстът е отрязан]';
+const MIN_CELL_BYTES = 64;
 
 // `REPLACE` is intentionally absent: it would also reject the safe, common scalar string function
 // `REPLACE(col, a, b)` (e.g. normalising Cyrillic↔Latin look-alikes). The write form `REPLACE INTO` is
@@ -144,20 +149,6 @@ export function assertReadOnlySelect(rawSql: string): GuardResult {
     }
   }
 
-  // `\bPRAGMA\b` above does NOT catch the table-valued *function* form `pragma_table_info(...)` (the
-  // `_` is a word char, so there is no boundary). Block the `pragma_*` identifiers here too — the AST
-  // guard rejects all table-valued functions, this is the cheap belt-and-braces layer (review #80).
-  if (/\bpragma_\w+/i.test(sql)) {
-    return { ok: false, reason: 'pragma functions are not allowed' };
-  }
-
-  // Common table-valued functions are invisible to the AST allowlist (parser.tableList() returns []
-  // for them), so they are the same blind spot as pragma_*. The AST guard rejects every TVF in a FROM
-  // at any depth; this is the cheap first-layer catch for the well-known ones (review #80, ydimitrof H1).
-  if (/\b(?:json_each|json_tree|generate_series)\s*\(/i.test(sql)) {
-    return { ok: false, reason: 'table-valued functions are not allowed' };
-  }
-
   // Schema-catalog tables are the crown-jewel enumeration target. The AST guard now scopes CTE names
   // lexically (so an out-of-scope `sqlite_master` CTE can't exempt the real table), but keep a cheap
   // structural backstop on the two catalog names too — no legitimate query references them (review #80).
@@ -165,15 +156,6 @@ export function assertReadOnlySelect(rawSql: string): GuardResult {
     return { ok: false, reason: 'system catalog tables are not allowed' };
   }
 
-  // Dangerous SCALAR functions the table-allowlist / TVF guards don't see (they sit in the SELECT list,
-  // not a FROM source): `load_extension` loads a dynamic library (RCE where SQLite enables it — D1
-  // disables it, but block defensively); `randomblob`/`zeroblob` build arbitrarily large blobs; and
-  // `printf`/`format` with a width specifier (`printf('%1000000d', x)`) build arbitrarily large STRINGS.
-  // All materialise in Worker memory before capRows can measure the row — a single row can OOM the
-  // isolate. No analytics query needs any of them (review #80, red-team R2; printf/format f/u).
-  if (/\b(?:load_extension|randomblob|zeroblob|printf|format)\s*\(/i.test(sql)) {
-    return { ok: false, reason: 'function not allowed' };
-  }
   return { ok: true, sql };
 }
 
@@ -186,28 +168,46 @@ export function enforceLimit(sql: string, max = MAX_ROWS): string {
   return sql.slice(0, m.index) + `LIMIT ${max}` + sql.slice(m.index! + m[0].length);
 }
 
+type Row = (string | number | null)[];
+
+const encoder = new TextEncoder();
+const jsonBytes = (row: Row): number => encoder.encode(JSON.stringify(row)).length + 1;
+
+/** The row with every longer text cut at `limit` bytes and marked as cut. Numbers are never touched. */
+function cutCells(row: Row, limit: number): Row {
+  const buffer = new Uint8Array(limit);
+  return row.map((cell) => {
+    if (typeof cell !== 'string') return cell;
+    const { read } = encoder.encodeInto(cell, buffer); // stops at a whole character
+    return read < cell.length ? cell.slice(0, read) + CELL_CUT_NOTE : cell;
+  });
+}
+
 /**
- * Cap the JSON the model sees (spec §7): keep appending rows while under the byte budget, and flag
- * truncation so the report callout can say "results truncated". Pure — the caller supplies rows.
+ * Cap the JSON the model sees (spec §7): cut oversized text cells, then keep appending rows while under
+ * the byte budget. Either loss sets `truncated`, so the report callout can say "results truncated". Pure
+ * — the caller supplies rows. This runs after D1 has answered, so it bounds the model's context and the
+ * report, not the peak memory of the read; that is what the function allowlist is for.
  */
-export function capRows(
-  rows: (string | number | null)[][],
-  cap = RESULT_BYTE_CAP,
-): { rows: (string | number | null)[][]; truncated: boolean } {
-  const out: (string | number | null)[][] = [];
-  const enc = new TextEncoder(); // hoisted: one encoder for the whole result, not one per row (≤500)
+export function capRows(rows: Row[], cap = RESULT_BYTE_CAP): { rows: Row[]; truncated: boolean } {
+  const out: Row[] = [];
+  let truncated = false;
   let bytes = 2; // []
   for (const row of rows) {
-    const size = enc.encode(JSON.stringify(row)).length + 1;
-    if (bytes + size > cap) {
-      // Keep at least the first row even if it alone exceeds the cap: otherwise a successful query whose
-      // first row is huge yields rows:[], and a model `row:0` ref then errors "out of range (0..-1)" on
-      // a query that actually worked. Flag truncation either way (review #80).
-      if (out.length === 0) out.push(row);
-      return { rows: out, truncated: true };
+    let limit = Math.min(CELL_BYTE_CAP, cap);
+    let kept = cutCells(row, limit);
+    let size = jsonBytes(kept);
+    // The first row is always kept: a successful query must not yield rows:[], or a model `row:0` ref
+    // errors "out of range (0..-1)" (review #80). Its texts are cut further until it fits.
+    while (out.length === 0 && bytes + size > cap && limit > MIN_CELL_BYTES) {
+      limit = Math.max(MIN_CELL_BYTES, limit >> 1);
+      kept = cutCells(row, limit);
+      size = jsonBytes(kept);
     }
-    out.push(row);
+    if (out.length > 0 && bytes + size > cap) return { rows: out, truncated: true };
+    if (kept.some((cell, i) => cell !== row[i])) truncated = true;
+    out.push(kept);
     bytes += size;
   }
-  return { rows: out, truncated: false };
+  return { rows: out, truncated };
 }

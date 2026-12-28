@@ -122,8 +122,8 @@
   (`raw_contracts`, `raw_tenders`, `raw_amendments`, `raw_ocds_*`, `raw_tr_companies`) **нарочно НЕ
   са изложени** — едри са, неиндексирани, и пълно сканиране върху тях е Denial-of-Wallet вектор (D1
   таксува по прочетени, не върнати редове; виж #122). Безопасността е проектирана пълно в #7;
-  формата: единичен statement, задължително `SELECT`/`WITH…SELECT`, AST table-allowlist, blocklist
-  от ключови думи (`INSERT/UPDATE/DELETE/DROP/ATTACH/PRAGMA/…`), без допълнителни точка-запетаи,
+  формата: единичен statement, задължително `SELECT`/`WITH…SELECT`, AST allowlist на таблиците и
+  на функциите, blocklist от ключови думи (`INSERT/UPDATE/DELETE/DROP/ATTACH/PRAGMA/…`), без допълнителни точка-запетаи,
   твърд `LIMIT`, лимит на редове/байтове за връщаното към модела, **per-ход бюджет за прочетени
   редове** и timeout на заявката.
 - **`describe_schema`** — курираният речник на данните, който моделът чете преди да пише SQL:

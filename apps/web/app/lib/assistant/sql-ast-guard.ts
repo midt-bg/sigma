@@ -10,7 +10,8 @@
 //      `json_tree`, `generate_series`…) are rejected: they expose schema / amplify rows and are
 //      invisible to `tableList` (so the allowlist never sees them). No comma or ON-less cross-joins
 //      (a Cartesian product a LIMIT cannot bound) and no `WITH RECURSIVE` (unbounded recursion);
-//   4. an AST-authoritative outer LIMIT — injected when absent. Unlike the regex in sql-guard, this is
+//   4. function allowlist — only ALLOWED_FUNCTIONS may be called, anywhere in the statement (issue #227);
+//   5. an AST-authoritative outer LIMIT — injected when absent. Unlike the regex in sql-guard, this is
 //      not fooled by a string-literal `'LIMIT 1'` or a sub-query LIMIT (review #80).
 //
 // Deliberate tradeoff of failing closed: valid-but-unparsed SQLite is rejected too. node-sql-parser's
@@ -34,6 +35,32 @@ const parser = new Parser();
 
 /** Tables run_sql may read — the documented data dictionary (describe-schema.ts). */
 export const ALLOWED_TABLES: ReadonlySet<string> = new Set(TABLES.map((t) => t.name.toLowerCase()));
+
+/**
+ * The functions run_sql may call: the SQLite built-ins an analytics query needs, whose result is one
+ * small value per row. A name that is not here is refused, so a function nobody thought of fails closed.
+ * Left out on purpose: whatever turns a table or a short argument into a long text or blob before
+ * capRows can measure it (group_concat, string_agg, json_group_*, printf, format, hex, quote, zeroblob,
+ * randomblob, concat) and load_extension.
+ */
+export const ALLOWED_FUNCTIONS: ReadonlySet<string> = new Set([
+  // aggregates that reduce to one number or one stored value
+  ...['count', 'sum', 'total', 'avg', 'min', 'max'],
+  // conditions; the parser reports EXISTS (…) as a call
+  ...['coalesce', 'ifnull', 'nullif', 'iif', 'exists', 'typeof'],
+  // text
+  ...['length', 'instr', 'substr', 'substring', 'upper', 'lower', 'trim', 'ltrim', 'rtrim'],
+  ...['replace', 'like', 'glob', 'unicode', 'char'],
+  // dates
+  ...['date', 'time', 'datetime', 'julianday', 'unixepoch', 'strftime'],
+  ...['current_date', 'current_time', 'current_timestamp'],
+  // numbers
+  ...['abs', 'sign', 'round', 'ceil', 'ceiling', 'floor', 'trunc', 'mod'],
+  ...['sqrt', 'pow', 'power', 'exp', 'ln', 'log', 'log10', 'log2'],
+  // window functions
+  ...['row_number', 'rank', 'dense_rank', 'percent_rank', 'cume_dist', 'ntile'],
+  ...['lag', 'lead', 'first_value', 'last_value', 'nth_value'],
+]);
 
 const deny = (reason: string): GuardResult => ({ ok: false, reason });
 
@@ -225,6 +252,32 @@ function collectColumnTables(node: unknown, acc: Set<string>): void {
   for (const k of Object.keys(obj)) collectColumnTables(obj[k], acc);
 }
 
+// The lowercased name a call node invokes, quoted or not; '' when it has none we can read. The parser
+// gives a scalar or window call `{ type: 'function', name: { name: [{ value }] } }` and the common
+// aggregates `{ type: 'aggr_func', name: 'SUM' }`.
+function calledFunction(node: Record<string, unknown>): string {
+  if (node.type === 'aggr_func') return String(node.name ?? '').toLowerCase();
+  const parts = (node.name as { name?: { value?: unknown }[] } | null | undefined)?.name;
+  return parts?.length === 1 ? String(parts[0]?.value ?? '').toLowerCase() : '';
+}
+
+// Every call at any depth — select list, WHERE, ORDER BY, OVER, an argument, a sub-query or a CTE — must
+// be to an allowed function. It reads the parsed calls, not the text, so a name inside a string literal
+// or used as a column is not a call. Returns the first refusal, or null.
+function denyDisallowedFunction(node: unknown): string | null {
+  if (!node || typeof node !== 'object') return null;
+  const obj = node as Record<string, unknown>; // for an array, the keys are its indices
+  if (obj.type === 'function' || obj.type === 'aggr_func') {
+    const name = calledFunction(obj);
+    if (!ALLOWED_FUNCTIONS.has(name)) return `function not allowed: ${name || 'unrecognised'}`;
+  }
+  for (const key of Object.keys(obj)) {
+    const r = denyDisallowedFunction(obj[key]);
+    if (r) return r;
+  }
+  return null;
+}
+
 // True if a CTE body references its own name in any FROM — the defining trait of a RECURSIVE CTE (the
 // name is only in scope inside the body for recursion). The parser parses `cte.stmt.ast` as the body.
 function cteReferencesOwnName(body: unknown, name: string): boolean {
@@ -302,8 +355,8 @@ function limitCount(v: unknown): number {
 
 /**
  * Parse-verify and scope `sql`: assert a single read-only SELECT over allowlisted tables (plain tables
- * / sub-queries only — no table-valued functions), no comma or ON-less cross-join, no recursion, and a
- * bounded outer LIMIT (injected when absent). Expects the de-commented, single-statement SQL from
+ * / sub-queries only — no table-valued functions), calls to allowlisted functions only, no comma or
+ * ON-less cross-join, no recursion, and a bounded outer LIMIT (injected when absent). Expects the de-commented, single-statement SQL from
  * `assertReadOnlySelect`; returns the limited SQL or a rejection so run_sql composes the two layers
  * (structural → AST) and rejects on the first failure.
  */
@@ -345,6 +398,9 @@ export function guardSelect(sql: string, maxRows = MAX_ROWS): GuardResult {
   const projections = new Set<ProjectedProcurementTable>();
   const badTable = denyDisallowedTable(ast, new Set<string>(), projections);
   if (badTable) return deny(badTable);
+
+  const badFunction = denyDisallowedFunction(ast);
+  if (badFunction) return deny(badFunction);
 
   // Bound the OUTER result with an AST-authoritative LIMIT. The SQLite `LIMIT offset, count` COMMA form
   // fools the regex-based enforceLimit — it captures the offset (the first number), not the count, so a
