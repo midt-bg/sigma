@@ -1,0 +1,47 @@
+import { defineConfig, devices } from '@playwright/test';
+
+// The browser checks (#95) run against the production build served by the local workerd: the strict CSP, the
+// minified client bundle and the Worker in front of the router are the ones a release ships, and a dev server
+// has none of the three. `pnpm test:e2e` builds, prepares the database (e2e/prepare.mjs) and runs them.
+const PORT = 5273;
+// The production Worker redirects plain HTTP to HTTPS, so the local server speaks HTTPS with wrangler's own
+// self-signed certificate.
+const BASE_URL = `https://localhost:${PORT}`;
+// A browser that is already installed, for a machine that cannot download Playwright's own. Unset in CI.
+const executablePath = process.env.SIGMA_E2E_BROWSER || undefined;
+
+export default defineConfig({
+  testDir: './e2e',
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  // A check that passes only on the second attempt is a defect too, of the site or of the check.
+  retries: 0,
+  workers: 1,
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  // The report is kept as a CI artifact; by default it would copy the commit author's name and e-mail.
+  captureGitInfo: { commit: false, diff: false },
+  timeout: 60_000,
+  expect: { timeout: 15_000 },
+  use: {
+    baseURL: BASE_URL,
+    locale: 'bg-BG',
+    // For wrangler's certificate. The `ignoreHTTPSErrors` option is not enough: with it Chromium still opens
+    // every connection once in vain, and the server logs each as an error.
+    launchOptions: { executablePath, args: ['--ignore-certificate-errors'] },
+    trace: 'retain-on-failure',
+    screenshot: 'only-on-failure',
+  },
+  projects: [
+    { name: 'desktop', testIgnore: '**/mobile.spec.ts', use: devices['Desktop Chrome'] },
+    { name: 'mobile', testMatch: '**/mobile.spec.ts', use: devices['Pixel 5'] },
+  ],
+  webServer: {
+    // --local: no remote bindings (Workers AI, Vectorize), so no Cloudflare account and no network.
+    command: `wrangler dev --config build/server/wrangler.json --local --persist-to .wrangler/e2e-state --local-protocol https --upstream-protocol https --ip 127.0.0.1 --port ${PORT}`,
+    url: `${BASE_URL}/robots.txt`,
+    ignoreHTTPSErrors: true,
+    // A server left from an earlier run would hold the database that e2e/prepare.mjs has just replaced.
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
+});
