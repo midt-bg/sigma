@@ -585,7 +585,11 @@
 .figure-amount {
   font-size: 1.125rem;
   font-weight: 700;
-  margin: 6px 0 2px;
+  margin: 6px 0;
+}
+.figure-amount a {
+  display: inline-block;
+  min-height: 24px;
 }
 .figure-sub {
   margin: 0 0 8px;

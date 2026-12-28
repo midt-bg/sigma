@@ -1,7 +1,7 @@
 import type { KnownDefect } from './axe';
 
 // As packages/db/src/queries/identity.ts builds it. The person is invented, from scripts/seed.sql.
-const person = Buffer.from('ИВАН ПЕТРОВ ТЕСТОВ|ОБЩИНА ПРИМЕР').toString('base64url');
+export const PERSON_PATH = `/persons/${Buffer.from('ИВАН ПЕТРОВ ТЕСТОВ|ОБЩИНА ПРИМЕР').toString('base64url')}`;
 
 export interface SitePage {
   path: string;
@@ -26,35 +26,10 @@ export const PAGES: SitePage[] = [
   { path: '/companies' },
   { path: '/companies/999000113' },
   { path: '/search?q=доставка' },
-  {
-    path: '/conflicts?include=outside',
-    // WCAG 2.2, 2.5.8: the button that explains a label is 23.2 px high instead of 24, and on a phone another
-    // link or button is too close to it. The height comes from `.chip` in app/styles/components.css.
-    // The link to the company in a card is 23 px high in Liberation Sans, the font of these checks, and as close to
-    // its neighbours. In some other fonts, Noto Sans for one, it passes.
-    axe: {
-      375: [
-        { rule: 'target-size', element: 'button.chip', names: ['дял на свързано лице'] },
-        { rule: 'target-size', element: '.entity-list > li > a', names: ['/companies/999000120'] },
-      ],
-    },
-  },
+  { path: '/conflicts?include=outside' },
   { path: '/conflicts/methodology' },
   { path: '/conflicts/company/999000113' },
-  {
-    path: `/persons/${person}`,
-    // WCAG 2.2, 2.5.8: a contract on the time line is a link 2 px high (`.time-procurement` in
-    // app/styles/consistency.css), and on a phone neighbouring contracts are closer than 24 px.
-    axe: {
-      375: [
-        {
-          rule: 'target-size',
-          element: 'a.time-procurement',
-          names: ['/contracts/e2e-06', '/contracts/e2e-12'],
-        },
-      ],
-    },
-  },
+  { path: PERSON_PATH },
   { path: '/plans' },
   { path: '/analytics' },
   { path: '/competition' },
@@ -62,12 +37,7 @@ export const PAGES: SitePage[] = [
   { path: '/network' },
   { path: '/map' },
   { path: '/trends' },
-  {
-    path: '/methodology',
-    // The label „при налична стойност след изменение“ in the table of sources is wider than a 320 px screen:
-    // `.flag` in app/styles/components.css never wraps (white-space: nowrap).
-    wide: { 320: { element: 'td .flag', text: 'при налична стойност след изменение' } },
-  },
+  { path: '/methodology' },
   { path: '/accessibility' },
   { path: '/privacy' },
   { path: '/impressum' },

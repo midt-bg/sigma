@@ -20,7 +20,7 @@ export function FilterForm({
   children: ReactNode;
 }) {
   const submit = useSubmit();
-  const { search } = useLocation();
+  const { pathname, search } = useLocation();
   const form = useRef<HTMLFormElement>(null);
   const browsing = useRef(false); // the last key moved the choice without committing it
   const pending = useRef(false); // a choice moved by keys, not yet applied
@@ -43,6 +43,7 @@ export function FilterForm({
     <Form
       ref={form}
       method="get"
+      action={pathname} // without the query, which a GET form replaces and the server knows in another order
       className="flow-controls"
       aria-label={label}
       onPointerDown={() => {

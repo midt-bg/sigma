@@ -25,6 +25,7 @@ import {
   positiveObservation,
   officeSpans,
   packLanes,
+  timelineAxis,
   insideSpans,
   yearSpans,
   type OfficeSpan,
@@ -123,15 +124,13 @@ export function PersonTimeline({
   }, [tip]);
   if (!years.length && !companies.length) return null;
   const heldSeats = companies.some((c) => c.heldSeat);
-  const first = Date.UTC(years[0] ?? 1970, 0, 1),
-    last = Date.UTC((years.at(-1) ?? 1970) + 1, 0, 1),
-    span = last - first;
-  const x = (day: string) => Math.max(0, Math.min(100, ((Date.parse(day) - first) / span) * 100));
+  const axis = timelineAxis(years);
+  const { x } = axis;
   const yearStyle = (year: number): CSSProperties => ({ left: `${x(`${year}-07-02`)}%` });
-  const between = (from: string, to: string): CSSProperties => ({
-    left: `${x(from)}%`,
-    width: `${Math.max(0.15, x(to) - x(from))}%`,
-  });
+  const between = (from: string, to: string): CSSProperties => {
+    const { left, width } = axis.span(from, to);
+    return { left: `${left}%`, width: `${width}%` };
+  };
   // One tooltip for the whole axis, placed against the viewport so the scrolling canvas cannot clip it,
   // under the pointer on a long span and under the element on focus. It repeats for the eye what each
   // mark's own label already says to a screen reader; decorative spans are for the pointer only.
@@ -256,8 +255,7 @@ export function PersonTimeline({
   // An office drawn as its years, solid where the declarations anchor it, faded where not.
   const officeBars = (docs: PersonDeclaration[], institution: string, positions: string[]) =>
     officeSpans(docs).map((o) => {
-      const s = x(o.from),
-        w = Math.max(0.15, x(o.to) - s);
+      const { left: s, width: w } = axis.span(o.from, o.to);
       const first = o.from.slice(0, 4),
         last = o.to.slice(0, 4);
       const a = ((x(o.knownStart ?? `${first}-12-31`) - s) / w) * 100;
@@ -316,12 +314,13 @@ export function PersonTimeline({
     ]
       .filter(Boolean)
       .join(' · ');
+    const { left, width } = axis.span(pr.announcedAt ?? pr.signedAt, pr.signedAt);
     return (
       <Link
         key={pr.id}
         to={`/contracts/${contractSlug(pr.id)}`}
         className={`time-procurement ${kind} ${own ? `own period-${shownPeriod(own.period)}` : ''} ${pr.announcedAt ? '' : 'time-undated-start'}`}
-        style={between(pr.announcedAt ?? pr.signedAt, pr.signedAt)}
+        style={{ '--from': left, '--span': width } as CSSProperties}
         aria-label={label}
         {...tipProps(() => procurementTip(pr, kind, own))}
       >
@@ -698,10 +697,7 @@ export function PersonTimeline({
                                 revealProfileTarget(roleRowId(r));
                               }}
                               className={`time-role ${c.heldSeat ? 'time-role-office' : ''} ${!r.removedOn && !r.uncertainAfter ? 'time-open' : ''}`}
-                              style={{
-                                left: `${x(r.addedOn)}%`,
-                                width: `${Math.max(0.15, x(end!) - x(r.addedOn))}%`,
-                              }}
+                              style={between(r.addedOn, end!)}
                               aria-label={label}
                               {...tipProps(() => roleTip(r, c.name, c.asOf, c.heldSeat))}
                             />
@@ -833,7 +829,7 @@ export function PersonTimeline({
                     )}
                   {procurements.length > 0 && (
                     <div className="time-lanes">
-                      {packLanes(procurements).map((lane, i) =>
+                      {packLanes(procurements, axis).map((lane, i) =>
                         row(
                           `${c.eik}-lane-${i}`,
                           i === 0 ? <small>Поръчки: обявяване → подписване</small> : null,

@@ -12,6 +12,7 @@ import {
   insideSpans,
   officeSpans,
   packLanes,
+  timelineAxis,
   timelineCompanies,
   timelineYears,
   yearSpans,
@@ -326,20 +327,60 @@ describe('officeSpans', () => {
   });
 });
 
+describe('timelineAxis', () => {
+  const axis = timelineAxis([2021, 2022, 2023, 2024]);
+  it('places a day by the days before it and keeps one outside the years at the end', () => {
+    expect(axis.x('2021-01-01')).toBe(0);
+    expect(axis.x('2024-12-31')).toBeCloseTo((1460 / 1461) * 100);
+    expect(axis.x('2019-05-01')).toBe(0);
+    expect(axis.x('2026-05-01')).toBe(100);
+  });
+  it('gives a short span the least width, inside the axis on its last day too', () => {
+    // 0.15% of four years are 2.2 days.
+    expect(axis.span('2022-05-01', '2022-05-03').width).toBe(0.15);
+    expect(axis.span('2022-05-01', '2022-05-04').width).toBeCloseTo((3 / 1461) * 100);
+    expect(axis.span('2024-12-31', '2024-12-31')).toEqual({ left: 99.85, width: 0.15 });
+  });
+});
+
 describe('packLanes', () => {
   const pr = (id: string, announcedAt: string | null, signedAt: string) => ({
     id,
     announcedAt,
     signedAt,
   });
+  // 15 years, 1140 px at the narrowest: a day is 0.208 px and the least width of a span 1.71 px.
+  const axis = timelineAxis(Array.from({ length: 15 }, (_, i) => 2012 + i));
+  const after = (days: number) => new Date(Date.UTC(2020, 0, 1 + days)).toISOString().slice(0, 10);
+  const rows = (...items: ReturnType<typeof pr>[]) =>
+    packLanes(items, axis).map((lane) => lane.map((p) => p.id));
+
   it('puts a procurement in the first row it fits after the previous one ends', () => {
-    const lanes = packLanes([
-      pr('b', '2020-03-01', '2020-05-01'),
-      pr('a', '2020-01-01', '2020-02-01'),
-      pr('c', '2020-02-10', '2020-04-01'),
-      pr('d', null, '2020-06-15'),
-    ]);
-    expect(lanes.map((l) => l.map((p) => p.id))).toEqual([['a', 'b', 'd'], ['c']]);
+    expect(
+      rows(
+        pr('b', '2020-06-01', '2020-10-01'),
+        pr('a', '2020-01-01', '2020-04-01'),
+        pr('c', '2020-04-10', '2020-09-01'),
+        pr('d', null, '2021-04-15'),
+      ),
+    ).toEqual([['a', 'b', 'd'], ['c']]);
+  });
+  it('keeps two single days 24 px apart: 116 days, not 115', () => {
+    const single = (days: number) => rows(pr('a', after(0), after(0)), pr('b', null, after(days)));
+    expect(single(117)).toEqual([['a', 'b']]);
+    expect(single(116)).toEqual([['a', 'b']]);
+    expect(single(115)).toEqual([['a'], ['b']]);
+  });
+  it('counts the least width of a short span before the 8 px of its mark', () => {
+    const long = (signed: number, start: number) =>
+      rows(pr('a', after(0), after(signed)), pr('b', after(start), after(start + 200)));
+    // 1.71 + 8 px are 46.7 days, whether the span takes 0 days or 8; 9 days are wider than the least width.
+    for (const signed of [0, 8]) {
+      expect(long(signed, 47)).toEqual([['a', 'b']]);
+      expect(long(signed, 46)).toEqual([['a'], ['b']]);
+    }
+    expect(long(9, 48)).toEqual([['a', 'b']]);
+    expect(long(9, 47)).toEqual([['a'], ['b']]);
   });
 });
 

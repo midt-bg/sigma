@@ -296,8 +296,10 @@ td .chip {
   color: var(--muted);
   margin-top: 5px;
 }
+/* The margins are room for a contract on the first or the last day: its link and line reach past the axis. */
 .person-time-track {
   position: relative;
+  margin-inline: 22px 8px;
   min-height: 33px;
   background: repeating-linear-gradient(
     to right,
@@ -518,7 +520,12 @@ td .chip {
 .entity-list li + li {
   margin-top: 10px;
 }
+.conflicts-people-table .entity-list > li > a {
+  display: inline-block;
+  min-height: 24px;
+}
 .chip-trigger {
+  min-height: 24px;
   cursor: pointer;
   text-align: left;
   white-space: normal;
@@ -650,7 +657,7 @@ td .chip {
   align-items: center;
 }
 .person-time {
-  min-width: calc(240px + var(--timeline-years) * 76px);
+  min-width: calc(270px + var(--timeline-years) * 76px);
 }
 .history-source {
   display: inline-block;
@@ -658,7 +665,7 @@ td .chip {
 }
 @media (max-width: 600px) {
   .person-time {
-    min-width: calc(170px + var(--timeline-years) * 76px);
+    min-width: calc(200px + var(--timeline-years) * 76px);
   }
   .person-time-row {
     grid-template-columns: 150px minmax(0, 1fr);
@@ -755,45 +762,59 @@ td .chip {
   background: repeating-linear-gradient(135deg, rgba(183, 25, 22, 0.28) 0 2px, transparent 2px 5px);
 }
 .person-time-row.time-lane {
-  min-height: 14px;
+  min-height: 24px;
 }
 .time-lane .person-time-label {
   padding-block: 0;
 }
 .time-lane .person-time-track {
-  min-height: 14px;
+  min-height: 24px;
+}
+/* The link is at least 24 px both ways (WCAG 2.5.8): the span from the announcement to the signing, or the 16 px
+   before the signing where it is shorter, and 8 px after it for the mark. The thin line inside keeps the true
+   length. packLanes (lib/person-timeline.ts) stacks the links by this same box. 1cqw is 1% of the axis. */
+.time-lane .person-time-track {
+  container-type: inline-size;
 }
 .time-procurement {
   position: absolute;
-  top: 6px;
+  top: 0;
+  left: min(var(--from) * 1cqw, (var(--from) + var(--span)) * 1cqw - 16px);
+  width: calc(max(var(--span) * 1cqw, 16px) + 8px);
+  height: 24px;
+}
+.time-procurement::before {
+  content: '';
+  position: absolute;
+  right: 8px;
+  width: calc(var(--span) * 1cqw);
+  top: 11px;
   height: 2px;
-  min-width: 1px;
   background: #8a847b;
 }
 .time-procurement::after {
   content: '';
   position: absolute;
-  right: -3px;
-  top: -2px;
+  right: 5px;
+  top: 9px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   border: 1px solid #8a847b;
   background: var(--paper, #faf8f2);
 }
-.time-procurement.tied {
+.time-procurement.tied::before {
   background: #b71916;
 }
 .time-procurement.tied::after {
   border-color: #b71916;
   background: #b71916;
 }
-.time-procurement.announced {
+.time-procurement.announced::before {
   background: repeating-linear-gradient(to right, #b71916 0 3px, transparent 3px 5px);
 }
 .time-procurement:focus-visible {
   outline: 2px solid #b71916;
-  outline-offset: 3px;
 }
 .time-symbol.band {
   width: 18px;
@@ -848,33 +869,22 @@ td .chip {
 /* A procurement whose buyer is one of the person's own institutions: a heavier line, ending just before
    the building mark of the legend, which stands at the signing on whatever lies beneath — no box of its
    own, so it sits on the band as cleanly as on the paper. */
-.time-procurement.own {
-  top: 5px;
-  height: 4px;
-  background: none;
-}
 .time-procurement.own::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 7px;
-  top: 0;
-  bottom: 0;
-  background: #8a847b;
-}
-.time-procurement.own.tied::before {
-  background: #b71916;
-}
-.time-procurement.own.announced::before {
-  background: repeating-linear-gradient(to right, #b71916 0 3px, transparent 3px 5px);
+  right: 15px;
+  top: 10px;
+  height: 4px;
+  /* A short or undated span still shows some line before the signing, and never more than the link holds: what is
+     drawn outside it would lie on a neighbour and open that contract. */
+  width: max(9px, var(--span) * 1cqw - 7px);
+  box-sizing: border-box;
 }
 .time-procurement.own::after {
   display: none;
 }
 .time-procurement.own svg {
   position: absolute;
-  right: -8px;
-  top: -6px;
+  right: 0;
+  top: 4px;
   width: 16px;
   height: 16px;
   color: var(--ink, #171511);
@@ -893,11 +903,6 @@ td .chip {
 /* An own institution's contract against the office there, readable without colour: the building is filled
    only in an overlap (as the filled dot of the legend); outside the period the line is hollow; where the
    period is not established its contour is broken, as for a disputed declaration. */
-/* A short or undated span still shows enough line, before the signing, for its pattern to read. */
-.time-procurement.own[class*='period-']::before {
-  left: min(0px, calc(100% - 22px));
-  box-sizing: border-box;
-}
 .time-procurement.own.period-overlap svg,
 .time-symbol.own-period.period-overlap svg {
   fill: currentColor;

@@ -10,6 +10,7 @@ function csp(scriptSrc: string[]): string {
     // `script-src` is enforced. All static inline styles have been migrated to classes in app.css,
     // shrinking this to a handful of injection-free numeric/colour values; with no HTML-injection
     // sink today, this stays defense-in-depth.
+    // A nonce here would need the real value on <Links> in root.tsx, which passes an empty one.
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data:",

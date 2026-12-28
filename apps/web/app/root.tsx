@@ -141,7 +141,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <meta name="twitter:card" content="summary_large_image" />
         {imageUrl && <meta name="twitter:image" content={imageUrl} />}
         <Meta />
-        <Links />
+        {/* The empty nonce makes the server and the browser render the same <link>. Without it React Router
+            falls back to the nonce of <ServerRouter>, which the browser never receives, and React reports a
+            hydration mismatch on every page in development (#274). Styles are allowed by `style-src 'self'`,
+            not by a nonce (lib/security.ts); the scripts below keep the real one. */}
+        <Links nonce="" />
         {schemaOrg && (
           <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: schemaOrg }} />
         )}
