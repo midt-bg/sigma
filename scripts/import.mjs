@@ -27,6 +27,7 @@ import {
   refreshSliceStatementGroups,
 } from '../packages/ingest/src/refresh.ts';
 import { FX_LOOKBACK_DAYS } from '../packages/ingest/src/fx.ts';
+import { assertAuthorityRegisters } from './authority-registers.mjs';
 import { assertIntegrity } from './integrity-checks.mjs';
 import { buildAnomalyReport, formatAnomalyReport } from './anomaly-report.mjs';
 import { LEGACY_OCDS_IDS_TABLE, readLegacyOcdsContractIds } from './ocds-legacy-contract-ids.mjs';
@@ -346,7 +347,15 @@ function assertDeriveWindowSafe(mode, from, { cleanupStaging = true } = {}) {
   process.exit(1);
 }
 
+// The registers behind the authority categories (ADR-0053), checked before a derive writes anything.
+// normalize-raw.sql and refresh-slice.sql refuse them again, for the paths that do not come through here.
+function loadAuthorityRegisters() {
+  execSql(resolve(root, 'scripts/seed-authority-registers.sql'));
+  assertAuthorityRegisters(d1, 'import');
+}
+
 async function runFullDerive() {
+  loadAuthorityRegisters();
   // #306: link namespace-mismatched EOP annexes by value BEFORE derive-amendments.sql (its prefer-EOP
   // dedup would otherwise resurrect OCDS twins — review todorkolev #1). This STANDALONE script is the
   // full-derive form (candidates from the whole re-staged raw_contracts). The daily/slice + Worker path runs
@@ -366,6 +375,7 @@ async function runFullDerive() {
 }
 
 async function runSliceDerive() {
+  loadAuthorityRegisters();
   runRefreshSliceBatches(() => {
     run('node', ['scripts/load-fx.mjs', '--apply', ...passthru]);
     execSql(resolve(root, 'scripts/load-nuts.sql'));
@@ -473,6 +483,9 @@ async function runWorkBackfill() {
     }
   }
   sqliteFile(workDb, resolve(root, 'scripts/work-staging-schema.sql'));
+  // Before the hours of loading: a build without the registers behind the categories cannot finish.
+  sqliteFile(workDb, resolve(root, 'scripts/seed-authority-registers.sql'));
+  assertAuthorityRegisters((sql) => sqliteJson(workDb, sql), 'work DB');
 
   const loadFlags = plan ? rangeFlags(plan.from, plan.to) : explicitRangeFlags();
 

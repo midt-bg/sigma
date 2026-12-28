@@ -39,6 +39,8 @@ describe('ship-domain', () => {
     const persistTo = resolve(dir, 'served');
     try {
       for (const file of BASE_SCHEMA) readScript(workDb, file);
+      readScript(workDb, resolve(root, 'packages/db/migrations/0037_authority_registers.sql'));
+      readScript(workDb, resolve(root, 'scripts/seed-authority-registers.sql'));
       sqlite(
         workDb,
         `INSERT INTO authorities (id, name, bulstat, type) VALUES ('auth:1', 'Authority line 1

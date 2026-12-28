@@ -15,6 +15,7 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { assertAuthorityRegisters } from './authority-registers.mjs';
 import { progress } from './cacbg/progress.mjs';
 import {
   assertD1TargetAuthorized,
@@ -1439,6 +1440,14 @@ export function slotOps({
     // — without building anything.
     ship: () => {
       stage('ship');
+      // The slot serves these categories and its refresh recomputes them (ADR-0053): a snapshot with other
+      // registers, for example one resumed from an older slot, does not start the ship.
+      const built = new DatabaseSync(snapshot, { readOnly: true });
+      try {
+        assertAuthorityRegisters((sql) => built.prepare(sql).all(), 'slot snapshot');
+      } finally {
+        built.close();
+      }
       return finishBuild(target.name, snapshot, work, {
         apply,
         read,

@@ -386,6 +386,10 @@ test('the slot records the rules that built it, in one row', () => {
   assert.throws(() => dataVersionSql({ version: '2', builtAt: 'x' }), /Invalid data version/);
 });
 
+// The registers a derive needs (ADR-0053), and what a built snapshot holds: them, an authority and a bidder.
+const AUTHORITY_REGISTERS = readFileSync('scripts/seed-authority-registers.sql', 'utf8');
+const BUILT_ROWS = AUTHORITY_REGISTERS.match(/^ {2}\('/gm).length + 2;
+
 // A slot and a finished snapshot, both shaped by the migrations, the snapshot with a few rows. The slot is
 // reached through the same seams as D1: `apply` runs a file, `answer` one read — the latter failing as D1
 // does when it is overloaded, as often as a test asks.
@@ -407,6 +411,7 @@ function builtSlot(t) {
     source.exec(sql);
     slot.exec(sql);
   }
+  source.exec(AUTHORITY_REGISTERS);
   source.exec(`INSERT INTO authorities (id, name) VALUES ('auth:test', 'Община Тест');
     INSERT INTO bidders (id, name) VALUES ('bidder:test', 'ТЕСТ ГРУП ЕООД');`);
   source.close();
@@ -484,7 +489,7 @@ test('a verification D1 refuses for a while still finishes the build and stamps 
   s.overload(2);
   const result = await build(s);
   assert.equal(result.version, 7);
-  assert.equal(result.rows, 2);
+  assert.equal(result.rows, BUILT_ROWS);
   assert.equal(s.retried.length, 2, 'two reads were refused and tried again');
   assert.ok(s.retried.every((e) => e.event === 'd1_call_retried' && e.error === OVERLOADED));
   assert.equal(s.sent.filter((l) => l === 'data-version').length, 1, 'stamped once');
@@ -540,7 +545,7 @@ test('a verification D1 refuses past the bound leaves no stamp, and a verificati
     shipRun: 'run-build',
     version: 7,
     tables: detail.tables,
-    rows: 2,
+    rows: BUILT_ROWS,
     checks: 1,
   });
 });
@@ -2554,6 +2559,7 @@ test('every table the build leaves is either taken by the slot or left out by na
     db.exec(readFileSync('scripts/work-staging-schema.sql', 'utf8'));
     const { PUBLIC_OWNERSHIP_SQL } = await import('../apps/etl/src/public-ownership.ts');
     for (const sql of [
+      readFileSync('scripts/seed-authority-registers.sql', 'utf8'),
       readFileSync('scripts/normalize-raw.sql', 'utf8'),
       readFileSync('scripts/seed-state-owned.sql', 'utf8'),
       PUBLIC_OWNERSHIP_SQL.map((statement) => `${statement};`).join('\n'),
@@ -2586,6 +2592,27 @@ test('every table the build leaves is either taken by the slot or left out by na
   } finally {
     db.close();
   }
+});
+
+test('a snapshot with other authority registers does not start its ship', async (t) => {
+  const s = builtSlot(t);
+  const run = slotRun(s, { runId: 'run-a' });
+  const ship = run.ops.ship;
+  run.ops.ship = () => {
+    const snapshot = new DatabaseSync(join(run.work, 'declarations', 'backfill.sqlite'));
+    snapshot.exec(
+      "UPDATE authority_registers SET as_of = '2020-01-01' WHERE register = 'hospitals'",
+    );
+    snapshot.close();
+    s.sent.length = 0;
+    return ship();
+  };
+  await assert.rejects(
+    runRebuild({}, run.ops),
+    /slot snapshot: refusing the authority registers.*hospitals \(unknown version\)/,
+  );
+  assert.deepEqual(s.sent, [], 'nothing went into the slot');
+  assert.equal(s.receipts().ship, undefined);
 });
 
 test('a table the build leaves without saying where it goes stops the build, naming it', async (t) => {
