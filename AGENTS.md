@@ -33,6 +33,16 @@ No `develop`, no `staging`. Maintainers with write access work on short-lived fe
 - Push the branch _before_ opening the PR. Keep each PR scoped to one logical change so it stays reviewable.
 - Use the `gh` CLI for PR operations. Only push or open a PR when asked.
 
+## Hard rules
+
+One line each; the linked document is the only full definition, so change a rule there and not here. **The first two block a merge.**
+
+1. **Accuracy blocks the merge.** A wrong or misleading public number, chart or link stops the merge, however small the fix: [docs/review-accuracy.md](docs/review-accuracy.md).
+2. **One value base blocks the merge.** Every headline total uses the canonical value base, so an entity never shows two different totals on two pages: [„Единна база за стойността“](docs/review-accuracy.md#единна-база-за-стойността).
+3. **Tests.** A correctness fix ships with a test that fails without it: [docs/review-testing.md](docs/review-testing.md).
+4. **Language.** Text the user reads is in Bulgarian: [CONTRIBUTING.md, „Стил и език“](CONTRIBUTING.md#стил-и-език).
+5. **Security review.** A change to the CSP, the cache or the rate limits is reviewed against [docs/review-security.md](docs/review-security.md).
+
 ## Working directory and environment
 
 - The runtime cwd is the project root — `/workspaces/sigma` inside the devcontainer.
