@@ -9,6 +9,7 @@
 - [`runbooks/production-cutover.md`](runbooks/production-cutover.md) — пускане с изграждане на празния слот и превключване: настройките, временният Worker за изграждане, проверката на слота, превключването в тих прозорец и времената.
 - [`runbooks/README.md`](runbooks/README.md) — индекс на оперативните наръчници.
 - [`runbooks/refresh-failure.md`](runbooks/refresh-failure.md) — паднало обновяване на поръчките или разминаване в сумите: проверка, кога се лекува само, пълно преизчисление на rollup-ите.
+- [`runbooks/data-corruption.md`](runbooks/data-corruption.md) — повредени данни или закъсняло обновяване: спиране на записите, избор между връщане на слот и Time Travel, проверка след това; проект за цели и ред за ескалация.
 - [`runbooks/registry-stale.md`](runbooks/registry-stale.md) — `registry_feed_stale`: как се чете състоянието на дневните проходи по Търговския регистър и какво се прави.
 - [`runbooks/d1-overload.md`](runbooks/d1-overload.md) — 503 при претоварена D1: как работи пътят, откъде идва натоварването и какво се прави.
 - [`runbooks/secret-rotation.md`](runbooks/secret-rotation.md) — смяна на deploy token-а, солта за отпечатъците и ключа на дневника на заявките.
