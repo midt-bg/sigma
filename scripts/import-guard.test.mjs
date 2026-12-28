@@ -26,6 +26,11 @@ const SCRIPT = resolve(HERE, 'import.mjs');
 // The shebangs name the real interpreter outright. `#!/usr/bin/env node` would resolve through the
 // very PATH these stubs sit at the front of, so the fake `node` would end up interpreting the fake
 // `wrangler` and every answer would come back empty.
+//
+// GUARD_FAKE_NO_TABLE answers the way the real tool does when a probed table does not exist: exit 1 and
+// `{"error":{"text":"no such table: …"}}` on stdout, no row at all. Checked against wrangler 4.173.1
+// (`d1 execute --local --json`) on 28.12.2026. GUARD_FAKE_MISSING, a row without one of the columns, is
+// a HYPOTHESIS: the real tool was not seen to answer like that; the guard refuses it all the same.
 const FAKE_WRANGLER = `#!${process.execPath}
 import { appendFileSync } from 'node:fs';
 const argv = process.argv.slice(2);
@@ -35,6 +40,17 @@ if (argv.includes('--json') && ci !== -1) {
   const sql = argv[ci + 1];
   const populated = (process.env.GUARD_FAKE_POPULATED || '').split(',').filter(Boolean);
   const missing = (process.env.GUARD_FAKE_MISSING || '').split(',').filter(Boolean);
+  const loadedTo = process.env.GUARD_FAKE_LOADED_TO;
+  if (loadedTo && sql.includes('FROM raw_contracts')) {
+    const row = { rows: 1, max_source_day: loadedTo, max_published_at: loadedTo };
+    process.stdout.write(JSON.stringify([{ results: [row], success: true }]));
+    process.exit(0);
+  }
+  const absent = process.env.GUARD_FAKE_NO_TABLE;
+  if (absent && sql.includes('FROM ' + absent + ')')) {
+    process.stdout.write(JSON.stringify({ error: { text: 'no such table: ' + absent + ': SQLITE_ERROR' } }));
+    process.exit(1);
+  }
   const aliases = [...sql.matchAll(/AS "([^"]+)"/g)].map((m) => m[1]);
   if (aliases.length) {
     const row = {};
@@ -60,7 +76,7 @@ function bin(dir, name, source) {
 }
 
 /** Runs the real import.mjs with the fakes in front, and returns what it did. */
-function runImport(args, { populated = '', missing = '' } = {}) {
+function runImport(args, { populated = '', missing = '', noTable = '', loadedTo = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'guard-'));
   try {
     const binDir = join(dir, 'bin');
@@ -80,6 +96,8 @@ function runImport(args, { populated = '', missing = '' } = {}) {
         GUARD_FAKE_LOG: log,
         GUARD_FAKE_POPULATED: populated,
         GUARD_FAKE_MISSING: missing,
+        GUARD_FAKE_NO_TABLE: noTable,
+        GUARD_FAKE_LOADED_TO: loadedTo,
         SIGMA_D1_NAME: 'sigma-test-local',
       },
     });
@@ -113,6 +131,7 @@ test('a corpus with NO contracts but populated tenders still refuses', () => {
   // exactly this state - the one a half-failed run leaves behind - was waved through, and the rebuild
   // would then drop tenders, bidders and authorities with nothing to reload them from.
   const r = runImport(PARTIAL, { populated: 'tenders,bidders,authorities' });
+  assert.equal(r.loadStarted, false, 'the load must not start while tenders are populated');
   assert.equal(r.refused, true, r.stderr);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /tenders/);
@@ -122,6 +141,15 @@ test('a corpus with NO contracts but populated tenders still refuses', () => {
 test('refuses when the probe cannot answer for every cleared table', () => {
   // A missing table makes safeD1 return nothing at all, which would otherwise read as "no corpus".
   const r = runImport(PARTIAL, { populated: 'contracts', missing: 'facet_counts' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /could not read the corpus/);
+});
+
+test('refuses when a probed table does not exist, and does not take that for an empty corpus', () => {
+  // The answer of the real wrangler: the whole query fails, so not one table is known to be empty. Read
+  // as "nothing there", it would let the load and then the full clear run over a populated corpus.
+  const r = runImport(PARTIAL, { populated: 'contracts', noTable: 'facet_counts' });
+  assert.equal(r.loadStarted, false, 'the load must not start on an unanswered probe');
   assert.equal(r.status, 1);
   assert.match(r.stderr, /could not read the corpus/);
 });
@@ -146,6 +174,25 @@ test('a window reaching the start of the feed passes even over a full corpus', (
   });
   assert.equal(r.refused, false, r.stderr);
   assert.equal(r.loadStarted, true);
+});
+
+test('a full catch-up is judged by the window it planned, not by the missing --from', () => {
+  // No --from on the command line, which elsewhere means "from the start of the feed". The plan starts at
+  // the watermark, so everything older would be cleared and never loaded again.
+  const r = runImport(['--catchup', '--derive=full', '--today=2026-06-05'], {
+    populated: 'contracts',
+    loadedTo: '2026-06-01',
+  });
+  assert.equal(r.loadStarted, false, 'the load must not start over a planned tail');
+  assert.equal(r.refused, true, r.stderr);
+  assert.match(r.stderr, /the load window starts 2026-0[56]-\d\d/);
+});
+
+test('an unknown --derive is refused before the load', () => {
+  const r = runImport(['--derive=everything'], { populated: 'contracts' });
+  assert.equal(r.loadStarted, false, 'the load must not start for an unknown derive');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unknown --derive=everything/);
 });
 
 test('a slice derive is never probed at all', () => {
@@ -186,7 +233,7 @@ test('the probe covers every table the SQL clears, not a subset', () => {
   const r = runImport(PARTIAL, { populated: 'contracts' });
   const sql = String(r.probe[r.probe.indexOf('--command') + 1]);
   for (const table of CLEARED) {
-    assert.match(sql, new RegExp(`FROM ${table}\\)`), `probe is missing ${table}`);
+    assert.match(sql, new RegExp(`FROM ${table}\\)`), `probe is missing ${table}: ${sql}`);
   }
 });
 

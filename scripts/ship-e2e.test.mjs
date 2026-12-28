@@ -266,8 +266,10 @@ test('a real ship run leaves the target holding exactly what the work DB held', 
   assert.equal(res.status, 0, `ship failed:\n${res.stderr}`);
 
   // The assertion that no amount of correct-looking plumbing can fake: the SQL really applied.
-  for (const [table, n] of Object.entries({ ...EXPECTED_ROWS, interest_links: LINKS }))
-    assert.equal(fake.count(table), n, `${table} did not land`);
+  for (const [table, n] of Object.entries({ ...EXPECTED_ROWS, interest_links: LINKS })) {
+    const got = fake.count(table);
+    assert.equal(got, n, `${table} did not land as built: the target has ${got}, the work DB ${n}`);
+  }
 
   const calls = fake.calls();
   // Every request must name the declared DB and stay local — a mutation that retargets a production
