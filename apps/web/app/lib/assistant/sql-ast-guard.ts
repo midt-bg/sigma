@@ -166,7 +166,9 @@ function denyDisallowedTable(
           if (f.db) return `use the unqualified public table name: ${f.table}`;
           if (!scope.has(table)) projections.add(table);
         }
-        if (!scope.has(table) && !ALLOWED_TABLES.has(table)) return `table not allowed: ${f.table}`;
+        // `main.x` is always the real table x, also where a CTE has the same name.
+        const isCte = !f.db && scope.has(table);
+        if (!isCte && !ALLOWED_TABLES.has(table)) return `table not allowed: ${f.table}`;
       }
     }
   }
