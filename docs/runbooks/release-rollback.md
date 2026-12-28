@@ -175,8 +175,10 @@ pnpm --filter @sigma/web exec wrangler d1 execute "$SIGMA_D1_NAME" --remote \
   --command 'SELECT refreshed_at FROM home_totals WHERE id = 1'
 ```
 
-Запишете ефективната версия. Кодът премахва всичко извън `[a-zA-Z0-9]` от `refreshed_at` и
-използва `v0` при празна или липсваща стойност. Нефилтрираният export се чете от `CSV_CACHE` с
+Запишете ефективната версия. Кодът премахва всичко извън `[a-zA-Z0-9]` от `refreshed_at`. При празна или
+липсваща стойност, както и при празна `company_totals` (за `companies`) или `authority_totals` (за
+`authorities`), няма версия: файлът се смята при заявката, отговорът е с `no-store` и `CSV_CACHE` не се чете и не
+се пише. Иначе нефилтрираният export се чете от `CSV_CACHE` с
 ключ `csv/<route>/<version>`, където `route` е `contracts`, `companies` или `authorities`. Когато
 колоните или записът на клетките са променяни, ключът носи и номера на формата:
 `csv/<route>/f<формат>/<version>`. Номерът на всеки маршрут е във `FORMATS` в кода; днес такъв има

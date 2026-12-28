@@ -136,7 +136,7 @@ export const MUTATIONS = [
   },
   {
     id: 'import-guard-asks-only-contracts',
-    what: 'The guard probes one table while the full derive empties twenty.',
+    what: 'The guard probes one table while the full derive empties many.',
     edits: [
       {
         file: IMPORT,
