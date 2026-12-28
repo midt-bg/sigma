@@ -63,6 +63,8 @@ const COUNT_BUCKETS: Record<string, string> = lookup({
   '100+': 'contracts > 100',
 });
 
+const KINDS = ['company', 'consortium', 'framework_parties'] as const satisfies EntityKind[];
+
 const COLS = `bidder_id, name, kind, ownership_kind, eik, eik_valid, settlement, won_eur, contracts, authorities, primary_sector, eu_eur, first_date, last_date`;
 
 function normalizeEu(eu: unknown): 'eu' | 'national' | null {
@@ -115,9 +117,12 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
 function entityWhere(p: CompanyListParams): { sql: string; params: unknown[] } {
   const where: string[] = [`kind <> 'unknown'`];
   const params: unknown[] = [];
-  if (p.kinds?.length && p.kinds.length < 2) {
-    where.push(`kind = ?`);
-    params.push(p.kinds[0]);
+  // A company and a consortium together are the whole list. A value that is no kind matches nothing: alone it
+  // leaves the list empty, beside a kind it changes nothing.
+  if (p.kinds?.length && !(p.kinds.includes('company') && p.kinds.includes('consortium'))) {
+    const kinds = KINDS.filter((kind) => p.kinds!.includes(kind));
+    where.push(kinds.length ? `kind IN (${kinds.map(() => '?').join(', ')})` : '1=0');
+    params.push(...kinds);
   }
   if (p.countBucket && COUNT_BUCKETS[p.countBucket]) where.push(COUNT_BUCKETS[p.countBucket]!);
   const match = searchMatchQuery(p.q ?? '');

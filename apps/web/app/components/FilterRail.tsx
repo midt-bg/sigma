@@ -56,6 +56,7 @@ export function FilterRail({
   const preservedScope = ['authority', 'bidder', 'bids'].flatMap((key) =>
     sp.getAll(key).map((value) => ({ key, value })),
   );
+  const q = sp.getAll('q').find(Boolean);
   const groupKeys = groups.map((g) => g.key);
   const submitForm = (form: HTMLFormElement) => {
     const data = new FormData(form);
@@ -109,7 +110,7 @@ export function FilterRail({
         <input type="hidden" name="sort" value={sort} />
         {/* Preserve an active in-table search when filters change without JS (the JS path already
             carries `q` through withParams). */}
-        {sp.get('q') && <input type="hidden" name="q" value={sp.get('q')!} />}
+        {q && <input type="hidden" name="q" value={q} />}
         {preservedScope.map(({ key, value }) => (
           <input type="hidden" name={key} value={value} key={`${key}-${value}`} />
         ))}

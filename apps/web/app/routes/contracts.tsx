@@ -1,40 +1,29 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
 import { count, date, money, moneyBare, plural } from '@sigma/shared';
-import {
-  contractsSummary,
-  getContractFacets,
-  listContracts,
-  getDb,
-  normalizeContractSort,
-} from '@sigma/db';
+import { contractsSummary, getContractFacets, listContracts, getDb } from '@sigma/db';
 import type { Route } from './+types/contracts';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
 import { Pagination } from '../components/Pagination';
 import { Abbr, Callout } from '../components/ui';
 import {
   buildSectorGroup,
+  CONTRACT_VALUE_BUCKETS,
   contractListFilters,
-  getMulti,
+  filledParams,
   leaderboardRankOffset,
   pageNav,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
+import { activeFilters } from '../lib/active-filters';
 import { cached } from '../lib/cache';
 import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
 import { FRAMEWORK_HINT, UNVERIFIED_HINT } from '../lib/contractValue';
-
-const VALUE_BUCKETS = [
-  { value: 'lt100k', label: 'Под 100 хил. €' },
-  { value: '100k-1m', label: '100 хил. – 1 млн. €' },
-  { value: '1m-10m', label: '1 – 10 млн. €' },
-  { value: '10m-100m', label: '10 – 100 млн. €' },
-  { value: 'gt100m', label: 'Над 100 млн. €' },
-];
 
 export function meta({ matches }: Route.MetaArgs) {
   return seoMeta({
@@ -49,7 +38,7 @@ export function meta({ matches }: Route.MetaArgs) {
 export const headers = cached(1800);
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const sp = new URL(request.url).searchParams;
+  const sp = filledParams(new URL(request.url).searchParams);
   // Filters come from the shared parser so the HTML list and the CSV export apply an identical set
   // (issue #138); only pagination is route-specific here.
   const params = {
@@ -72,8 +61,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 
 export default function Contracts({ loaderData }: Route.ComponentProps) {
   const { result, facets } = loaderData;
-  const [sp] = useSearchParams();
-  const sort = normalizeContractSort(sp.get('sort'));
+  const sp = filledParams(useSearchParams()[0]);
+  const filters = contractListFilters(sp);
+  const { sort } = filters;
   const nav = pageNav({
     base: sp,
     total: result.total,
@@ -82,55 +72,62 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
     prevCursor: result.prevCursor,
   });
   const csvHref = `/contracts.csv${withParams(sp, { cursor: null, page: null })}`;
-  const fAuthority = sp.get('authority');
-  const fBidder = sp.get('bidder');
+  const fAuthority = filters.authority;
+  const fBidder = filters.bidder;
   const filtered = fAuthority || fBidder;
   // „Само една оферта" has no control in the rail (the home page links straight to it), so the list must
   // say it is narrowed and offer the way out.
-  const fOneOffer = sp.get('bids') === '1';
+  const fOneOffer = filters.bids === 'one';
   // A filtered view shares one authority/bidder across every row, so the name is taken from the
   // first result (null when the filter combined with others yields no rows — then show the label only).
   const filterAuthorityName = fAuthority ? (result.items[0]?.authorityName ?? null) : null;
   const filterBidderName = fBidder ? (result.items[0]?.bidderDisplayName ?? null) : null;
   const busy = useNavigation().state !== 'idle';
 
-  const groups: FilterGroup[] = [
+  const rail: FilterGroup[] = [
     buildSectorGroup(
       facets.sectors.map((s) => ({ value: s.value, label: s.label, count: s.count })),
-      getMulti(sp, 'sector'),
+      filters.sectors,
     ),
     {
       key: 'procedure',
       label: 'Процедура',
       type: 'checkbox',
-      selected: getMulti(sp, 'procedure'),
+      selected: filters.procedureGroups,
       options: facets.procedures.map((p) => ({ value: p.value, label: p.label, count: p.count })),
     },
     {
       key: 'year',
       label: 'Година',
       type: 'checkbox',
-      selected: getMulti(sp, 'year'),
+      selected: filters.years,
       options: facets.years.map((y) => ({ value: y.value, label: y.label, count: y.count })),
     },
     {
       key: 'value',
       label: 'Стойност (в евро)',
       type: 'radio',
-      selected: sp.get('value') ? [sp.get('value')!] : [],
-      options: VALUE_BUCKETS,
+      selected: filters.valueBucket ? [filters.valueBucket] : [],
+      options: [...CONTRACT_VALUE_BUCKETS],
     },
     {
       key: 'eu',
       label: 'Финансиране от ЕС',
       type: 'radio',
-      selected: sp.get('eu') ? [sp.get('eu')!] : [],
+      selected: filters.eu ? [filters.eu] : [],
       options: [
         { value: 'eu', label: 'Само с финансиране от ЕС' },
         { value: 'national', label: 'Само без финансиране от ЕС' },
       ],
     },
   ];
+  // The rail as the list applies it, and what the address asks for that the rail would not show.
+  const { groups, applied, ignored } = activeFilters(sp, rail, [
+    { key: 'q', label: 'Търсене', selected: filters.q },
+    { key: 'authority', label: 'Институция', selected: fAuthority },
+    { key: 'bidder', label: 'Компания', selected: fBidder },
+    { key: 'bids', label: 'Брой оферти', selected: fOneOffer ? '1' : null },
+  ]);
 
   const startRank = leaderboardRankOffset(nav.page, PAGE_SIZE.contracts);
 
@@ -232,6 +229,8 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
                 </Link>
               </p>
             )}
+
+            <ActiveFilterNotes applied={applied} ignored={ignored} />
 
             {result.items.length === 0 ? (
               <p className="muted">

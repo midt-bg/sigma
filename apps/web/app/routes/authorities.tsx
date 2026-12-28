@@ -1,10 +1,11 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
 import { count, money, moneyBare, plural } from '@sigma/shared';
-import { getAuthorityFacets, listAuthorities, getDb, normalizeAuthoritySort } from '@sigma/db';
+import { getAuthorityFacets, listAuthorities, getDb } from '@sigma/db';
 import type { AuthorityListItem } from '@sigma/api-contract';
 import type { Route } from './+types/authorities';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
 import { Pagination } from '../components/Pagination';
@@ -13,12 +14,13 @@ import { Callout, Chip } from '../components/ui';
 import {
   authorityListFilters,
   buildSectorGroup,
-  getMulti,
+  filledParams,
   leaderboardRankOffset,
   pageNav,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
+import { activeFilters } from '../lib/active-filters';
 import { cached } from '../lib/cache';
 import { coverageRange, getCoverageMeta, yearOptions } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
@@ -35,7 +37,7 @@ export function meta({ matches }: Route.MetaArgs) {
 export const headers = cached(1800);
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const sp = new URL(request.url).searchParams;
+  const sp = filledParams(new URL(request.url).searchParams);
   // Shared parser so the HTML list and CSV export apply an identical filter set (#138).
   const params = {
     ...authorityListFilters(sp),
@@ -54,8 +56,9 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 export default function Authorities({ loaderData }: Route.ComponentProps) {
   const { page, facets, coverage } = loaderData;
   const range = coverageRange(coverage.coverageEndYear);
-  const [sp] = useSearchParams();
-  const sort = normalizeAuthoritySort(sp.get('sort'));
+  const sp = filledParams(useSearchParams()[0]);
+  const filters = authorityListFilters(sp);
+  const { sort } = filters;
   const nav = pageNav({
     base: sp,
     total: page.total,
@@ -67,23 +70,23 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
   const csvHref = `/authorities.csv${withParams(sp, { cursor: null, page: null })}`;
   const busy = useNavigation().state !== 'idle';
 
-  const groups: FilterGroup[] = [
+  const rail: FilterGroup[] = [
     {
       key: 'type',
       label: 'Вид институция',
       type: 'checkbox',
-      selected: getMulti(sp, 'type'),
+      selected: filters.types,
       options: facets.types.map((t) => ({ value: t.value, label: t.label, count: t.count })),
     },
     buildSectorGroup(
       facets.sectors.map((s) => ({ value: s.value, label: s.label })),
-      getMulti(sp, 'sector'),
+      filters.sectors,
     ),
     {
       key: 'year',
       label: 'Година',
       type: 'checkbox',
-      selected: getMulti(sp, 'year'),
+      selected: filters.years,
       options: yearOptions(coverage.coverageEndYear).map((y) => ({
         value: y,
         label: y,
@@ -93,13 +96,17 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
       key: 'eu',
       label: 'Финансиране от ЕС',
       type: 'radio',
-      selected: sp.get('eu') ? [sp.get('eu')!] : [],
+      selected: filters.eu ? [filters.eu] : [],
       options: [
         { value: 'eu', label: 'Само с финансиране от ЕС' },
         { value: 'national', label: 'Само без финансиране от ЕС' },
       ],
     },
   ];
+  // The rail as the list applies it, and what the address asks for that the rail would not show.
+  const { groups, applied, ignored } = activeFilters(sp, rail, [
+    { key: 'q', label: 'Търсене', selected: filters.q },
+  ]);
 
   const columns: Column<AuthorityListItem>[] = [
     { key: 'rank', header: '#', isRank: true, cell: (_r, i) => startRank + i + 1 },
@@ -165,6 +172,7 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
                 </>
               }
             />
+            <ActiveFilterNotes applied={applied} ignored={ignored} />
             {page.items.length === 0 ? (
               <p className="muted">
                 Няма резултати за избраните филтри. <Link to="/authorities">Изчисти филтрите</Link>

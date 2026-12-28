@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fakeD1, type FakeD1 } from '@sigma/test-support';
 import {
@@ -7,6 +10,7 @@ import {
   normalizeAuthoritySort,
   streamAuthoritiesCsv,
 } from './authorities';
+import { AUTHORITY_TYPES } from '@sigma/config';
 
 const authorityRow = {
   authority_id: 'auth:123456786',
@@ -207,9 +211,21 @@ describe('listAuthorities — base-source and entity-where branches', () => {
     expect(page).toContain('search_index MATCH');
   });
 
+  it.each(['normalize-raw.sql', 'refresh-slice.sql'])(
+    'knows exactly the kinds that %s files institutions under',
+    (script) => {
+      const sql = readFileSync(resolve(import.meta.dirname, '../../../../scripts', script), 'utf8');
+      const start = sql.indexOf('UPDATE authorities SET type_group = CASE');
+      expect(start).toBeGreaterThan(-1);
+      const step = sql.slice(start, sql.indexOf('\nEND', start));
+      const kinds = [...step.matchAll(/(?:THEN|ELSE) '([^']+)'/g)].map((match) => match[1]!);
+      expect([...new Set(kinds)].sort()).toEqual(Object.keys(AUTHORITY_TYPES).sort());
+    },
+  );
+
   it('does not filter by type when all 7 buckets are selected', async () => {
     const { db, sql } = spyDb();
-    await listAuthorities(db, { types: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], pageSize: 10 });
+    await listAuthorities(db, { types: Object.keys(AUTHORITY_TYPES), pageSize: 10 });
     expect(sql.every((s) => !s.includes('type_group IN'))).toBe(true);
   });
 

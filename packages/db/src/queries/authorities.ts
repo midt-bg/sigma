@@ -3,7 +3,7 @@
 // page (getAuthority) is added in phase 2.
 
 import type { AuthorityListItem, FacetCount, Page } from '@sigma/api-contract';
-import { CPV_SECTORS } from '@sigma/config';
+import { AUTHORITY_TYPES, CPV_SECTORS } from '@sigma/config';
 import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
@@ -99,12 +99,14 @@ function source(p: AuthorityListParams): { from: string; params: unknown[] } {
 
 function entityWhere(p: AuthorityListParams): { sql: string; params: unknown[] } {
   // Keep consumed filter keys in sync with AUTHORITY_FILTER_KEYS and authorityFilterSignature().
-  // The type facet shows all 7 buckets; a filter is only meaningful when a strict subset is selected.
   const where: string[] = [];
   const params: unknown[] = [];
-  if (p.types?.length && p.types.length < 7) {
-    where.push(`type_group IN (${qs(p.types.length)})`);
-    params.push(...p.types);
+  // Every kind chosen is no filter. Told by the kinds themselves, not by how many values there are: seven values
+  // with an unknown one among them are not all of them.
+  const types = p.types ?? [];
+  if (types.length && !Object.keys(AUTHORITY_TYPES).every((type) => types.includes(type))) {
+    where.push(`type_group IN (${qs(types.length)})`);
+    params.push(...types);
   }
   const match = searchMatchQuery(p.q ?? '');
   if (match) {

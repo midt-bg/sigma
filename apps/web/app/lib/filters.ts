@@ -2,7 +2,13 @@
 // view has a shareable, reproducible address (a methodology principle). Formatting helpers live in
 // @sigma/shared; this module is only about reading/writing the URL.
 
-import { CPV_CATEGORIES, CPV_SECTORS, PROCEDURE_GROUPS, categoryForDivision } from '@sigma/config';
+import {
+  AUTHORITY_TYPES,
+  CPV_CATEGORIES,
+  CPV_SECTORS,
+  PROCEDURE_GROUPS,
+  categoryForDivision,
+} from '@sigma/config';
 import type { EntityKind } from '@sigma/api-contract';
 import { normalizeAuthoritySort, normalizeCompanySort, normalizeContractSort } from '@sigma/db';
 import type { CpvCategory } from '@sigma/config';
@@ -27,16 +33,76 @@ function allowedMulti(key: string, value: string): boolean {
   return true;
 }
 
-/** Parse a repeated/CSV multi-value param (`?year=2025&year=2024` or `?year=2025,2024`) to a string[]. */
-export function getMulti(params: URLSearchParams, key: string): string[] {
+// The kinds a list can be narrowed to. A value outside them is kept, after the known ones: alone it matches
+// nothing, as it always did, and dropping it would turn an old address with no rows into the whole list. Known
+// first, so that a flood of unknown values never pushes a real one past the cap.
+const KNOWN_KINDS: Record<string, ReadonlySet<string>> = {
+  kind: new Set<EntityKind>(['company', 'consortium', 'framework_parties']),
+  type: new Set(Object.keys(AUTHORITY_TYPES)),
+};
+
+function knownFirst(key: string, values: string[]): string[] {
+  const known = KNOWN_KINDS[key];
+  if (!known) return values;
+  return [...values.filter((v) => known.has(v)), ...values.filter((v) => !known.has(v))];
+}
+
+/** Every value the address gives a multi-value param, once each, before any of them is checked. */
+export function rawMulti(params: URLSearchParams, key: string): string[] {
   const all = params
     .getAll(key)
     .flatMap((v) => v.split(','))
     .map((v) => v.trim())
     .filter(Boolean);
-  return Array.from(new Set(all))
+  return Array.from(new Set(all));
+}
+
+/** Parse a repeated/CSV multi-value param (`?year=2025&year=2024` or `?year=2025,2024`) to a string[]. */
+export function getMulti(params: URLSearchParams, key: string): string[] {
+  return knownFirst(key, rawMulti(params, key))
     .filter((v) => allowedMulti(key, v))
     .slice(0, MAX_VALUES[key] ?? MAX_MULTI_VALUES);
+}
+
+/**
+ * The address without its empty values, which is how every link a list builds writes it (withParams). A list has to
+ * read it so as well: of `?value=&value=lt100k` it used to take the empty value, while its own CSV link asked for
+ * the other one.
+ */
+export function filledParams(sp: URLSearchParams): URLSearchParams {
+  return new URLSearchParams([...sp].filter(([, value]) => value !== ''));
+}
+
+export interface Choice {
+  value: string;
+  label: string;
+}
+
+export const CONTRACT_VALUE_BUCKETS: readonly Choice[] = [
+  { value: 'lt100k', label: 'Под 100 хил. €' },
+  { value: '100k-1m', label: '100 хил. – 1 млн. €' },
+  { value: '1m-10m', label: '1 – 10 млн. €' },
+  { value: '10m-100m', label: '10 – 100 млн. €' },
+  { value: 'gt100m', label: 'Над 100 млн. €' },
+];
+
+export const COMPANY_COUNT_BUCKETS: readonly Choice[] = [
+  { value: '1', label: '1 договор' },
+  { value: '2-5', label: '2–5' },
+  { value: '6-20', label: '6–20' },
+  { value: '21-100', label: '21–100' },
+  { value: '100+', label: '100+' },
+];
+
+/** The param's value when it is one of the choices. The first one counts; anything else is no filter. */
+function oneOf(sp: URLSearchParams, key: string, choices: readonly Choice[]): string | null {
+  const value = sp.get(key);
+  return choices.some((choice) => choice.value === value) ? value : null;
+}
+
+function euFilter(sp: URLSearchParams): 'eu' | 'national' | null {
+  const value = sp.get('eu');
+  return value === 'eu' || value === 'national' ? value : null;
 }
 
 /**
@@ -47,14 +113,15 @@ export function getMulti(params: URLSearchParams, key: string): string[] {
  * the only route-specific extras are pagination (`cursor`, `pageSize`), which the CSV does not use.
  * Keep the keys aligned with @sigma/db CONTRACT_FILTER_KEYS (the csv-export cache classifier guards it).
  */
-export function contractListFilters(sp: URLSearchParams) {
+export function contractListFilters(params: URLSearchParams) {
+  const sp = filledParams(params);
   return {
     sort: normalizeContractSort(sp.get('sort')),
     years: getMulti(sp, 'year'),
     sectors: getMulti(sp, 'sector'),
     procedureGroups: getMulti(sp, 'procedure'),
-    valueBucket: sp.get('value'),
-    eu: (sp.get('eu') as 'eu' | 'national' | null) || null,
+    valueBucket: oneOf(sp, 'value', CONTRACT_VALUE_BUCKETS),
+    eu: euFilter(sp),
     authority: sp.get('authority'),
     bidder: sp.get('bidder'),
     q: sp.get('q'),
@@ -67,13 +134,14 @@ export function contractListFilters(sp: URLSearchParams) {
  * /authorities.csv (same #138 drift-prevention rationale as contractListFilters). Only pagination is
  * route-specific. Keep aligned with @sigma/db AUTHORITY_FILTER_KEYS.
  */
-export function authorityListFilters(sp: URLSearchParams) {
+export function authorityListFilters(params: URLSearchParams) {
+  const sp = filledParams(params);
   return {
     sort: normalizeAuthoritySort(sp.get('sort')),
     types: getMulti(sp, 'type'),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
-    eu: (sp.get('eu') as 'eu' | 'national' | null) || null,
+    eu: euFilter(sp),
     q: sp.get('q'),
   };
 }
@@ -83,14 +151,15 @@ export function authorityListFilters(sp: URLSearchParams) {
  * /companies.csv (same #138 drift-prevention rationale as contractListFilters). Only pagination is
  * route-specific. Keep aligned with @sigma/db COMPANY_FILTER_KEYS.
  */
-export function companyListFilters(sp: URLSearchParams) {
+export function companyListFilters(params: URLSearchParams) {
+  const sp = filledParams(params);
   return {
     sort: normalizeCompanySort(sp.get('sort')),
     kinds: getMulti(sp, 'kind') as EntityKind[],
-    countBucket: sp.get('count'),
+    countBucket: oneOf(sp, 'count', COMPANY_COUNT_BUCKETS),
     sectors: getMulti(sp, 'sector'),
     years: getMulti(sp, 'year'),
-    eu: (sp.get('eu') as 'eu' | 'national' | null) || null,
+    eu: euFilter(sp),
     q: sp.get('q'),
   };
 }

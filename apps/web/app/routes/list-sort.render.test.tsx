@@ -111,3 +111,41 @@ describe('authorities list', () => {
     expect(data).toMatchObject({ page: emptyPage, coverage: { coverageEndYear: 2025 } });
   });
 });
+
+// What the address asks for and the rail cannot show stands above the results, with a way out of it.
+describe('authorities list: filters outside the rail', () => {
+  const notes = () => [...container.querySelectorAll('p.active-filters')];
+
+  it('names an applied one and takes only it off', async () => {
+    await render('/authorities?q=&q=%D1%82%D0%B5%D1%81%D1%82&year=2024&year=1999&sort=name');
+    expect(notes().map((p) => p.textContent)).toEqual([
+      'Избран филтър извън списъка — Година: 1999 · премахни „1999“ от Година',
+    ]);
+    const box = (year: string) =>
+      container.querySelector<HTMLInputElement>(`input[name="year"][value="${year}"]`);
+    expect(box('1999')!.checked).toBe(true);
+    // The search box shows the search that is applied, not the empty value before it.
+    expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe('тест');
+
+    await act(async () => notes()[0]!.querySelector('a')!.click());
+    expect(notes()).toEqual([]);
+    expect(box('1999')).toBeNull();
+    expect(box('2024')!.checked).toBe(true);
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="hidden"][name="sort"]')!.value,
+    ).toBe('name');
+  });
+
+  it('says what is not applied, without repeating it', async () => {
+    await render('/authorities?type=xyz&year=abcd,efgh&eu=nope');
+    expect(notes().map((p) => p.textContent)).toEqual([
+      'Избран филтър извън списъка — Вид институция: непозната стойност, за която няма записи · премахни „непозната стойност“ от Вид институция',
+      '2 стойности за „Година“ в адреса не се прилагат — списъкът не е филтриран по тях · махни ги от адреса (Година)',
+      'Една стойност за „Финансиране от ЕС“ в адреса не се прилага — списъкът не е филтриран по нея · махни я от адреса (Финансиране от ЕС)',
+    ]);
+    expect(container.textContent).not.toMatch(/xyz|abcd|nope/);
+    expect(container.querySelector<HTMLInputElement>('input[name="eu"][value=""]')!.checked).toBe(
+      true,
+    );
+  });
+});

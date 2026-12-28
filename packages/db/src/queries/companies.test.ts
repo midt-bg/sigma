@@ -233,12 +233,12 @@ describe('listCompanies — source and entity-where branches', () => {
     const one = capDb();
     await listCompanies(one.db, { kinds: ['company'], q: 'софия', pageSize: 10 });
     const page = one.sql.find((s) => s.includes('sort_value'))!;
-    expect(page).toContain('kind = ?');
+    expect(page).toContain('kind IN (?)');
     expect(page).toContain('search_index MATCH');
 
     const both = capDb();
     await listCompanies(both.db, { kinds: ['company', 'consortium'], pageSize: 10 });
-    expect(both.sql.every((s) => !s.includes('kind = ?'))).toBe(true);
+    expect(both.sql.every((s) => !s.includes('kind IN ('))).toBe(true);
   });
 
   it('defaults the page size and tolerates a missing total row', async () => {

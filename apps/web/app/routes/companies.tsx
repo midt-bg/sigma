@@ -1,10 +1,11 @@
 import { Link, useNavigation, useSearchParams } from 'react-router';
 import { count, money, moneyBare, parseConsortiumMembers, plural } from '@sigma/shared';
-import { getCompanyFacets, listCompanies, getDb, normalizeCompanySort } from '@sigma/db';
+import { getCompanyFacets, listCompanies, getDb } from '@sigma/db';
 import type { CompanyListItem } from '@sigma/api-contract';
 import type { Route } from './+types/companies';
 import { Breadcrumbs } from '../components/Breadcrumbs';
 import { PageHeader } from '../components/PageHeader';
+import { ActiveFilterNotes } from '../components/ActiveFilterNotes';
 import { FilterRail, type FilterGroup } from '../components/FilterRail';
 import { ListControls } from '../components/ListControls';
 import { Pagination } from '../components/Pagination';
@@ -12,24 +13,18 @@ import { DataTable, type Column } from '../components/DataTable';
 import { Callout, Chip, OwnershipChip } from '../components/ui';
 import {
   buildSectorGroup,
+  COMPANY_COUNT_BUCKETS,
   companyListFilters,
-  getMulti,
+  filledParams,
   leaderboardRankOffset,
   pageNav,
   withParams,
   PAGE_SIZE,
 } from '../lib/filters';
+import { activeFilters } from '../lib/active-filters';
 import { cached } from '../lib/cache';
 import { getCoverageMeta, yearOptions } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
-
-const COUNT_BUCKETS = [
-  { value: '1', label: '1 договор' },
-  { value: '2-5', label: '2–5' },
-  { value: '6-20', label: '6–20' },
-  { value: '21-100', label: '21–100' },
-  { value: '100+', label: '100+' },
-];
 
 export function meta({ matches }: Route.MetaArgs) {
   return seoMeta({
@@ -43,7 +38,7 @@ export function meta({ matches }: Route.MetaArgs) {
 export const headers = cached(1800);
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const sp = new URL(request.url).searchParams;
+  const sp = filledParams(new URL(request.url).searchParams);
   const params = {
     ...companyListFilters(sp),
     cursor: sp.get('cursor'),
@@ -70,8 +65,9 @@ function subtitle(c: CompanyListItem) {
 
 export default function Companies({ loaderData }: Route.ComponentProps) {
   const { page, facets, coverage } = loaderData;
-  const [sp] = useSearchParams();
-  const sort = normalizeCompanySort(sp.get('sort'));
+  const sp = filledParams(useSearchParams()[0]);
+  const filters = companyListFilters(sp);
+  const { sort } = filters;
   const nav = pageNav({
     base: sp,
     total: page.total,
@@ -83,30 +79,30 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
   const csvHref = `/companies.csv${withParams(sp, { cursor: null, page: null })}`;
   const busy = useNavigation().state !== 'idle';
 
-  const groups: FilterGroup[] = [
+  const rail: FilterGroup[] = [
     buildSectorGroup(
       facets.sectors.map((s) => ({ value: s.value, label: s.label })),
-      getMulti(sp, 'sector'),
+      filters.sectors,
     ),
     {
       key: 'kind',
       label: 'Вид субект',
       type: 'checkbox',
-      selected: getMulti(sp, 'kind'),
+      selected: filters.kinds,
       options: facets.kinds.map((k) => ({ value: k.value, label: k.label, count: k.count })),
     },
     {
       key: 'count',
       label: 'Брой договори',
       type: 'radio',
-      selected: sp.get('count') ? [sp.get('count')!] : [],
-      options: COUNT_BUCKETS,
+      selected: filters.countBucket ? [filters.countBucket] : [],
+      options: [...COMPANY_COUNT_BUCKETS],
     },
     {
       key: 'year',
       label: 'Година',
       type: 'checkbox',
-      selected: getMulti(sp, 'year'),
+      selected: filters.years,
       options: yearOptions(coverage.coverageEndYear).map((y) => ({
         value: y,
         label: y,
@@ -116,13 +112,17 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
       key: 'eu',
       label: 'Финансиране от ЕС',
       type: 'radio',
-      selected: sp.get('eu') ? [sp.get('eu')!] : [],
+      selected: filters.eu ? [filters.eu] : [],
       options: [
         { value: 'eu', label: 'Само договори с финансиране от ЕС' },
         { value: 'national', label: 'Само без финансиране от ЕС' },
       ],
     },
   ];
+  // The rail as the list applies it, and what the address asks for that the rail would not show.
+  const { groups, applied, ignored } = activeFilters(sp, rail, [
+    { key: 'q', label: 'Търсене', selected: filters.q },
+  ]);
 
   const columns: Column<CompanyListItem>[] = [
     { key: 'rank', header: '#', isRank: true, cell: (_r, i) => startRank + i + 1 },
@@ -196,6 +196,7 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
                 </>
               }
             />
+            <ActiveFilterNotes applied={applied} ignored={ignored} />
             {page.items.length === 0 ? (
               <p className="muted">
                 Няма резултати за избраните филтри. <Link to="/companies">Изчисти филтрите</Link>
