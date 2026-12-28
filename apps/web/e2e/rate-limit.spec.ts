@@ -37,10 +37,8 @@ const CHANGES: [path: string, change: (page: Page) => Promise<unknown>, param: [
     ],
     [
       '/contracts',
-      async (page) => {
-        await page.locator('.table-search input[name="q"]').fill('лимит');
-        await page.locator('.table-search input[name="q"]').press('Enter');
-      },
+      // The search goes by itself once the typing settles. Enter on top of it can make a second refused request.
+      (page) => page.locator('.table-search input[name="q"]').fill('лимит'),
       ['q', 'лимит'],
     ],
   ];
