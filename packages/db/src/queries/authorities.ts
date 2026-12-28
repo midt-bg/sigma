@@ -7,7 +7,7 @@ import { AUTHORITY_TYPES, CPV_SECTORS } from '@sigma/config';
 import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
-import { filterSignature, keyset, pageCursors } from './keyset';
+import { filterSignature, keyset, pageCursors, pastTheList } from './keyset';
 import { countedLive, normalizeEu, signedIn } from './list-filters';
 import { lookup } from './lookup';
 import { NAME_KEY, withNameKey } from './name-sort';
@@ -90,14 +90,23 @@ function source(p: AuthorityListParams): { from: string; params: unknown[] } {
   return { from, params: single ? [single, ...params] : params };
 }
 
+/**
+ * The kinds the list is narrowed to, or null for all of them. Every kind chosen is no filter. Told by the kinds
+ * themselves, not by how many values there are: seven values with an unknown one among them are not all of them.
+ */
+function appliedTypes(p: AuthorityListParams): string[] | null {
+  const types = p.types ?? [];
+  if (!types.length || Object.keys(AUTHORITY_TYPES).every((type) => types.includes(type)))
+    return null;
+  return types;
+}
+
 function entityWhere(p: AuthorityListParams): { sql: string; params: unknown[] } {
   // Keep consumed filter keys in sync with AUTHORITY_FILTER_KEYS and authorityFilterSignature().
   const where: string[] = [];
   const params: unknown[] = [];
-  // Every kind chosen is no filter. Told by the kinds themselves, not by how many values there are: seven values
-  // with an unknown one among them are not all of them.
-  const types = p.types ?? [];
-  if (types.length && !Object.keys(AUTHORITY_TYPES).every((type) => types.includes(type))) {
+  const types = appliedTypes(p);
+  if (types) {
     where.push(`type_group IN (${qs(types.length)})`);
     params.push(...types);
   }
@@ -113,13 +122,15 @@ function entityWhere(p: AuthorityListParams): { sql: string; params: unknown[] }
 
 function authorityFilterSignature(p: AuthorityListParams): string {
   const filters = {
-    types: p.types,
+    // What the list applies, not what the address says: a cursor is a place in the rows, not in the words.
+    types: appliedTypes(p),
     sectors: p.sectors,
     years: p.years,
     eu: normalizeEu(p.eu),
     q: searchMatchQuery(p.q ?? ''),
   } satisfies Record<(typeof AUTHORITY_FILTER_KEYS)[number], unknown>;
-  return filterSignature(filters);
+  // Raise `v` when the same filters start to mean other rows: a cursor from before then opens the first page.
+  return filterSignature({ ...filters, v: 2 });
 }
 
 export async function listAuthorities(
@@ -160,6 +171,9 @@ export async function listAuthorities(
   ]);
   const { results } = pageRows;
   const total = counted ?? results[0]?.total ?? (p.cursor ? await count() : 0);
+
+  if (pastTheList(ks.cursor, results.length, total, pageSize))
+    return listAuthorities(db, { ...p, cursor: null });
 
   const hasMore = results.length > pageSize;
   let rows = results.slice(0, pageSize);

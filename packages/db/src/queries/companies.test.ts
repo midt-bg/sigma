@@ -260,7 +260,7 @@ describe('listCompanies — source and entity-where branches', () => {
     expect(fake.sql[0]).toContain('WITH scoped AS MATERIALIZED');
   });
 
-  it('counts an empty first page of a cross-cut as none, and asks only when a cursor ran past the end', async () => {
+  it('counts an empty first page of a cross-cut as none, and opens the first page for a cursor past the end', async () => {
     const empty = fakeD1([{ when: 'AS sort_value', all: [] }]);
     expect((await listCompanies(empty.db, { sectors: ['45'] })).total).toBe(0);
     expect(empty.sql).toHaveLength(1);
@@ -273,8 +273,10 @@ describe('listCompanies — source and entity-where branches', () => {
       sectors: ['45'],
       pageSize: 1,
     });
+    // The rows after the cursor are gone: the first page is read instead, not an empty one without a way back.
     const past = fakeD1([
-      { when: 'AS sort_value', all: [] },
+      { when: 'WHERE (won_eur', all: [] },
+      { when: 'AS sort_value', all: [{ ...rows[0]!, total: 3 }] },
       { when: 'COUNT(*) AS n', first: { n: 3 } },
     ]);
     const page = await listCompanies(past.db, {
@@ -282,8 +284,9 @@ describe('listCompanies — source and entity-where branches', () => {
       pageSize: 1,
       cursor: first.nextCursor,
     });
-    expect(page.items).toEqual([]);
+    expect(page.items).toHaveLength(1);
     expect(page.total).toBe(3);
+    expect(page.prevCursor).toBeNull();
   });
 
   it('slices to pageSize and reports a next cursor when the query overflows the page', async () => {

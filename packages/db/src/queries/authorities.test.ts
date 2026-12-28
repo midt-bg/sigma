@@ -257,7 +257,7 @@ describe('listAuthorities — a cross-cut in one pass', () => {
     expect(fake.sql[0]).toContain('WITH scoped AS MATERIALIZED');
   });
 
-  it('counts an empty first page as none, and asks only when a cursor ran past the end', async () => {
+  it('counts an empty first page as none, and opens the first page for a cursor past the end', async () => {
     const empty = fakeD1([{ when: 'AS sort_value', all: [] }]);
     expect((await listAuthorities(empty.db, { years: ['2024'] })).total).toBe(0);
     expect(empty.sql).toHaveLength(1);
@@ -270,8 +270,10 @@ describe('listAuthorities — a cross-cut in one pass', () => {
       years: ['2024'],
       pageSize: 1,
     });
+    // The rows after the cursor are gone: the first page is read instead, not an empty one without a way back.
     const past = fakeD1([
-      { when: 'AS sort_value', all: [] },
+      { when: 'WHERE (spent_eur', all: [] },
+      { when: 'AS sort_value', all: [{ ...rows[0]!, total: 3 }] },
       { when: 'COUNT(*) AS n', first: { n: 3 } },
     ]);
     const page = await listAuthorities(past.db, {
@@ -279,8 +281,9 @@ describe('listAuthorities — a cross-cut in one pass', () => {
       pageSize: 1,
       cursor: first.nextCursor,
     });
-    expect(page.items).toEqual([]);
+    expect(page.items).toHaveLength(1);
     expect(page.total).toBe(3);
+    expect(page.prevCursor).toBeNull();
   });
 });
 

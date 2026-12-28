@@ -7,7 +7,7 @@ import { CPV_SECTORS, ENTITY_TYPES } from '@sigma/config';
 import { cents } from '@sigma/shared';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
-import { filterSignature, keyset, pageCursors } from './keyset';
+import { filterSignature, keyset, pageCursors, pastTheList } from './keyset';
 import { countedLive, normalizeEu, signedIn } from './list-filters';
 import { lookup } from './lookup';
 import { NAME_KEY, withNameKey } from './name-sort';
@@ -64,8 +64,6 @@ const COUNT_BUCKETS: Record<string, string> = lookup({
   '100+': 'contracts > 100',
 });
 
-const KINDS = ['company', 'consortium', 'framework_parties'] as const satisfies EntityKind[];
-
 const COLS = `bidder_id, name, kind, ownership_kind, eik, eik_valid, settlement, won_eur, contracts, authorities, primary_sector, eu_eur, first_date, last_date`;
 
 /**
@@ -103,6 +101,14 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
   return { from, params: single ? [single, ...params] : params };
 }
 
+/** The kinds the list is narrowed to, or null for all of them: a company and a consortium are the whole list. */
+function appliedKinds(p: CompanyListParams): EntityKind[] | null {
+  const kinds = p.kinds ?? [];
+  return !kinds.length || (kinds.includes('company') && kinds.includes('consortium'))
+    ? null
+    : kinds;
+}
+
 /**
  * Entity-level WHERE (kind, contract-count bucket) applied on top of the source.
  * Keep consumed filter keys in sync with COMPANY_FILTER_KEYS and companyFilterSignature().
@@ -110,11 +116,9 @@ function source(p: CompanyListParams): { from: string; params: unknown[] } {
 function entityWhere(p: CompanyListParams): { sql: string; params: unknown[] } {
   const where: string[] = [`kind <> 'unknown'`];
   const params: unknown[] = [];
-  // A company and a consortium together are the whole list. A value that is no kind matches nothing: alone it
-  // leaves the list empty, beside a kind it changes nothing.
-  if (p.kinds?.length && !(p.kinds.includes('company') && p.kinds.includes('consortium'))) {
-    const kinds = KINDS.filter((kind) => p.kinds!.includes(kind));
-    where.push(kinds.length ? `kind IN (${kinds.map(() => '?').join(', ')})` : '1=0');
+  const kinds = appliedKinds(p);
+  if (kinds) {
+    where.push(`kind IN (${kinds.map(() => '?').join(', ')})`);
     params.push(...kinds);
   }
   if (p.countBucket && COUNT_BUCKETS[p.countBucket]) where.push(COUNT_BUCKETS[p.countBucket]!);
@@ -130,14 +134,16 @@ function entityWhere(p: CompanyListParams): { sql: string; params: unknown[] } {
 
 function companyFilterSignature(p: CompanyListParams): string {
   const filters = {
-    kinds: p.kinds,
-    countBucket: p.countBucket,
+    // What the list applies, not what the address says: a cursor is a place in the rows, not in the words.
+    kinds: appliedKinds(p),
+    countBucket: p.countBucket && COUNT_BUCKETS[p.countBucket] ? p.countBucket : null,
     sectors: p.sectors,
     years: p.years,
     eu: normalizeEu(p.eu),
     q: searchMatchQuery(p.q ?? ''),
   } satisfies Record<(typeof COMPANY_FILTER_KEYS)[number], unknown>;
-  return filterSignature(filters);
+  // Raise `v` when the same filters start to mean other rows: a cursor from before then opens the first page.
+  return filterSignature({ ...filters, v: 2 });
 }
 
 export async function listCompanies(
@@ -172,6 +178,9 @@ export async function listCompanies(
   ]);
   const { results } = pageRows;
   const total = counted ?? results[0]?.total ?? (p.cursor ? await countCompanies(db, src, ew) : 0);
+
+  if (pastTheList(ks.cursor, results.length, total, pageSize))
+    return listCompanies(db, { ...p, cursor: null });
 
   const hasMore = results.length > pageSize;
   let rows = results.slice(0, pageSize);
