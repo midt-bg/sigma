@@ -114,6 +114,19 @@ describe('cacheKey', () => {
     expect(cacheUrl('http://local/trends?g=year').search).toBe('?g=year&_dt=deploy-test');
   });
 
+  it('keys the page of a company profile, and only that, in one spelling', () => {
+    const search = (query: string) => cacheUrl(`http://local/companies/999000113${query}`).search;
+    expect(search('?page=2')).toBe('?page=2&_dt=deploy-test');
+    expect(search('?page=02&x=1&page=7')).toBe('?page=2&_dt=deploy-test');
+    for (const first of ['?page=1', '?page=', '?page=0', '?page=-3', '?page=1.5', '?page=abc'])
+      expect(search(first), first).toBe(search(''));
+    // Past any real list, so every such address is the last page.
+    expect(search('?page=1000')).toBe(search('?page=999999999999999999999'));
+    expect(cacheUrl('http://local/companies/999000113.data?page=3').search).toBe(
+      '?page=3&_dt=deploy-test',
+    );
+  });
+
   it('preserves multi-values for allowed params', () => {
     const url = cacheUrl('http://local/companies?sector=45&kind=company&sector=72');
 
