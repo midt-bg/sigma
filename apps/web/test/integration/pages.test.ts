@@ -29,10 +29,20 @@ describe('pages render records from the database', () => {
     expect(links(page.body)).toContainEqual(link);
   });
 
-  it('a search without a match links to no record', async () => {
+  it('a search lists what matches and nothing else', async () => {
+    // Every record has an address below its list's; „виж всички“ repeats the query.
+    const results = async (query: string) =>
+      links((await get(`/search?q=${query}`)).body).filter(({ href }) =>
+        /^\/(?:authorities|companies|contracts|persons|conflicts\/official)\/.|[?&]q=/.test(
+          href ?? '',
+        ),
+      );
+    expect(await results('надзор')).toEqual([contractLink]);
+
     const page = await get('/search?q=няматакава');
     expect(page.status).toBe(200);
-    expect(links(page.body)).not.toContainEqual(contractLink);
+    expect(page.body).toContain('Нищо не намерихме');
+    expect(await results('няматакава')).toEqual([]);
   });
 
   // In-app navigation asks for the loader data alone, at `<path>.data`.
