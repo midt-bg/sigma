@@ -14,13 +14,43 @@ beforeEach(() => {
 });
 afterEach(() => sqlite.close());
 
-it('tells an empty database from one whose search index is not filled yet', async () => {
-  const db = d1FromSqlite(sqlite);
-  expect(await corpusState(db)).toEqual({ hasContracts: false, hasSearch: false });
+const NOTHING = {
+  hasContracts: false,
+  hasPriced: false,
+  hasValue: false,
+  hasCompanyTotals: false,
+  hasListedCompanies: false,
+  hasAuthorityTotals: false,
+  hasSearch: false,
+};
 
-  sqlite.exec(`INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, value_flag)
-               VALUES ('c:1', 't:1', 'eik:200000001', 1, 'EUR', 'ok')`);
-  expect(await corpusState(db)).toEqual({ hasContracts: true, hasSearch: false });
+it('tells an empty database from what its totals and its search index still lack', async () => {
+  const db = d1FromSqlite(sqlite);
+  expect(await corpusState(db)).toEqual(NOTHING);
+
+  const contract = (id: string, eur: string) =>
+    sqlite.exec(`INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, value_flag, amount_eur)
+                 VALUES ('${id}', 't:1', 'eik:200000001', 1, 'EUR', 'ok', ${eur})`);
+  contract('c:1', 'NULL');
+  expect(await corpusState(db)).toEqual({ ...NOTHING, hasContracts: true });
+  contract('c:2', '0');
+  expect(await corpusState(db)).toEqual({ ...NOTHING, hasContracts: true, hasPriced: true });
+  contract('c:3', '5');
+  const held = { ...NOTHING, hasContracts: true, hasPriced: true, hasValue: true };
+  expect(await corpusState(db)).toEqual(held);
+
+  const company = (id: string, kind: string) =>
+    sqlite.exec(`INSERT INTO company_totals (bidder_id, name, kind, won_eur, contracts, authorities)
+                 VALUES ('${id}', 'ТЕСТ ГРУП ЕООД', '${kind}', 5, 1, 1)`);
+  company('eik:1', 'unknown');
+  expect(await corpusState(db)).toEqual({ ...held, hasCompanyTotals: true });
+  company('eik:2', 'company');
+  sqlite.exec(`INSERT INTO authority_totals (authority_id, name, spent_eur, contracts, suppliers, avg_eur)
+               VALUES ('auth:1', 'Община Тест', 5, 1, 1, 5)`);
+  sqlite.exec(
+    `INSERT INTO search_index (ref, kind, title, subtitle) VALUES ('c:1', 'contract', 'а', '')`,
+  );
+  expect(Object.values(await corpusState(db))).toEqual(Array(7).fill(true));
 });
 
 it('fails rather than call a database without an answer empty', async () => {

@@ -11,7 +11,7 @@ import { RankedBars } from '../components/RankedBars';
 import { SingleOfferPortion } from '../components/SingleOfferPortion';
 import { Abbr, NewTabLink, OwnershipChip } from '../components/ui';
 import { ANALYTICS_LENSES } from '../lib/analytics-lenses';
-import { dataState, isUnknown } from '../lib/data-state';
+import { dataState, type Part } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { coverageEndYear, coveragePartialNote, coverageRange } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
@@ -32,11 +32,20 @@ export async function loader({ context }: Route.LoaderArgs) {
   // memoises this response at the edge; no separate data cache.
   const db = getDb(env);
   const [home, partialStartYear] = await Promise.all([getHomeData(db), getPartialStartYear(db)]);
-  const state = await dataState(db, context, { noTotals: home.totals.contracts === 0 });
-  return { ...home, partialStartYear, state };
+  const { totals } = home;
+  const empty: Part[] = [];
+  if (totals.contracts === 0) empty.push('contracts');
+  if (totals.valueEur === 0) empty.push('value');
+  if (totals.authorities === 0) empty.push('authorities');
+  if (totals.bidders === 0 || home.topCompanies.length === 0) empty.push('companies');
+  if (home.topMinistries.length === 0 && home.topMunicipalities.length === 0)
+    empty.push('authority-ranking');
+  const { state, missing } = await dataState(db, context, { empty });
+  return { ...home, partialStartYear, state, missing };
 }
 
 const noRanking = <p className="small muted">Няма данни за този изглед.</p>;
+const missingRanking = <p className="small muted">Класацията липсва или се обновява в момента.</p>;
 
 function SingleOfferTable({ items, allHref }: { items: ContractListItem[]; allHref: string }) {
   if (items.length === 0) return noRanking;
@@ -98,8 +107,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
     singleOffer,
     partialStartYear,
     state,
+    missing,
   } = loaderData;
-  const total = (num: string) => (isUnknown(state) ? '—' : num);
+  // Each number stands for itself: one that is there is shown, whatever else is missing.
+  const total = (part: Part, value: number, shown: (value: number) => string) =>
+    value === 0 && missing.includes(part) ? '—' : shown(value);
+  const noAuthorities = missing.includes('authority-ranking') ? missingRanking : noRanking;
   const endYear = coverageEndYear(totals.asOf);
   const range = coverageRange(endYear);
   return (
@@ -130,10 +143,16 @@ export default function Home({ loaderData }: Route.ComponentProps) {
       <TotalsStrip
         label="Накратко"
         totals={[
-          { num: total(count(totals.contracts)), label: 'Договори и обособени позиции' },
-          { num: total(moneyBare(totals.valueEur)), label: 'Обща стойност на договорите (€)' },
-          { num: total(count(totals.authorities)), label: 'Институции възложители' },
-          { num: total(count(totals.bidders)), label: 'Компании изпълнители' },
+          {
+            num: total('contracts', totals.contracts, count),
+            label: 'Договори и обособени позиции',
+          },
+          {
+            num: total('value', totals.valueEur, moneyBare),
+            label: 'Обща стойност на договорите (€)',
+          },
+          { num: total('authorities', totals.authorities, count), label: 'Институции възложители' },
+          { num: total('companies', totals.bidders, count), label: 'Компании изпълнители' },
         ]}
       />
       <p className="small muted coverage-note">
@@ -153,12 +172,12 @@ export default function Home({ loaderData }: Route.ComponentProps) {
           <div>
             <p className="subhead">Министерства, агенции и държавни предприятия</p>
             <RankedBars items={topMinistries} />
-            {topMinistries.length === 0 && noRanking}
+            {topMinistries.length === 0 && noAuthorities}
           </div>
           <div>
             <p className="subhead">Общини</p>
             <RankedBars items={topMunicipalities} />
-            {topMunicipalities.length === 0 && noRanking}
+            {topMunicipalities.length === 0 && noAuthorities}
             <p className="small muted mt-8">
               <Link to="/authorities">Виж пълния списък на институциите →</Link>
             </p>
@@ -243,7 +262,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             </tbody>
           </table>
         </div>
-        {topCompanies.length === 0 && noRanking}
+        {topCompanies.length === 0 && (missing.includes('companies') ? missingRanking : noRanking)}
       </section>
 
       <section className="section" aria-labelledby="single-offer">

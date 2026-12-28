@@ -23,7 +23,7 @@ import {
   PAGE_SIZE,
 } from '../lib/filters';
 import { activeFilters } from '../lib/active-filters';
-import { dataState, isUnknown } from '../lib/data-state';
+import { dataState, isTotalUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { withDbRetry } from '../lib/retry';
 import { seoMeta } from '../lib/meta';
@@ -61,21 +61,25 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const result = await listContracts(db, params, summary);
     return { result, facets };
   });
-  const state = await dataState(db, context, {
-    noTotals: facets.procedures.length === 0,
+  const { state, missing } = await dataState(db, context, {
+    empty: facets.procedures.length === 0 ? ['contracts'] : [],
     noMatch: result.total === 0 && hasSearchableTerms(params.q ?? ''),
   });
-  return { result, facets, state };
+  return { result, facets, state, missing };
 }
 
 export default function Contracts({ loaderData }: Route.ComponentProps) {
-  const { result, facets, state } = loaderData;
-  const noCounts = isUnknown(state) && facets.procedures.length === 0;
-  // The contracts are counted live without the totals, so that zero is one; without the search index it is not.
-  const noTotal = isUnknown(state) && state !== 'totals-missing' && result.total === 0;
+  const { result, facets, state, missing } = loaderData;
+  const noCounts = missing.length > 0;
   const sp = filledParams(useSearchParams()[0]);
   const filters = contractListFilters(sp);
   const { sort } = filters;
+  const noTotal = isTotalUnknown(state, {
+    total: result.total,
+    // Without its rollup the headline is counted from the contracts (contractsSummary).
+    live: true,
+    searched: hasSearchableTerms(filters.q ?? ''),
+  });
   const nav = pageNav({
     base: sp,
     total: result.total,
@@ -195,14 +199,15 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
 
             {sort === 'value-asc' && (
               <p className="small muted">
-                В тази подредба не са договорите с вероятно грешна стойност (⚠): с най-ниските суми
-                напред те биха запълнили първите страници с 0 €. Виж ги в останалите подредби.
+                Договорите с вероятно грешна стойност (⚠) са в края на тази подредба, след
+                договорите без стойност: с най-ниските суми напред те биха запълнили първите
+                страници с 0 €.
               </p>
             )}
             {sort === 'date-desc' && (
               <p className="small muted">
-                В тази подредба не са договорите с дата на сключване в бъдещето — грешка в
-                източника. Виж ги в подредба „стари“.
+                Договорите с дата на сключване в бъдещето — грешка в източника — са в края на тази
+                подредба, след договорите без дата.
               </p>
             )}
 
@@ -259,8 +264,7 @@ export default function Contracts({ loaderData }: Route.ComponentProps) {
 
             {result.items.length === 0 ? (
               <p className="muted">
-                {(state === 'ready' || state === 'totals-missing') &&
-                  'Няма резултати за избраните филтри. '}
+                {!noTotal && state !== 'empty' && 'Няма резултати за избраните филтри. '}
                 <Link to="/contracts">Изчисти филтрите</Link>
               </p>
             ) : (

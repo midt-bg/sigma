@@ -45,6 +45,8 @@ async function render(url: string, page: object = emptyPage) {
       loader: () => ({
         page,
         facets: { types: [], sectors: [] },
+        state: 'ready',
+        missing: [],
         coverage: { coverageEndYear: 2025 },
       }),
     },

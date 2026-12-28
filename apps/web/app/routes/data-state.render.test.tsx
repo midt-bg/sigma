@@ -23,6 +23,7 @@ const pages: Record<string, { Component: unknown; loader: unknown }> = {
   '/authorities': { Component: Authorities, loader: authorities },
 };
 const CHECK = 'EXISTS (SELECT 1 FROM contracts)';
+const UNPRICED = 'UPDATE contracts SET amount_eur = NULL';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -68,7 +69,8 @@ async function render(url: string, database: DatabaseSync, { checkFails = false 
 const text = (selector: string) =>
   container.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
 const notice = () => text('main .callout[role="status"]');
-const totals = () => [...container.querySelectorAll('.totals dd')].map((dd) => dd.textContent);
+const totals = () =>
+  [...container.querySelectorAll('.totals dd')].map((dd) => dd.textContent!.replace(/\s/g, ' '));
 const hrefs = () => [...container.querySelectorAll('main a')].map((a) => a.getAttribute('href'));
 const rows = () => container.querySelectorAll('#results tbody tr').length;
 const headings = () => [...container.querySelectorAll('h2')].map((h) => h.id);
@@ -113,6 +115,43 @@ describe('the home page', () => {
     expect(hrefs()).toEqual(
       expect.arrayContaining(['/companies/200000001', '/authorities/100000001']),
     );
+  });
+
+  it.each([
+    ['contracts', ['—', '2,9 млн.', '7', '5']],
+    ['value_eur', ['9', '—', '7', '5']],
+    ['authorities', ['9', '2,9 млн.', '—', '5']],
+    ['bidders', ['9', '2,9 млн.', '7', '—']],
+  ])('marks only the number that is missing: %s', async (column, shown) => {
+    const database = listDatabase();
+    database.exec(`UPDATE home_totals SET ${column} = 0`);
+    await render('/', database);
+    expect(totals()).toEqual(shown);
+    expect(notice()).toContain('липсват или се обновяват');
+    expect(markDegraded).toHaveBeenCalledWith('data');
+  });
+
+  it.each([
+    ['company_totals', 1],
+    ['authority_totals', 2],
+  ])('does not call a ranking empty while %s is missing', async (table, rankings) => {
+    const database = listDatabase();
+    database.exec(`DELETE FROM ${table}`);
+    await render('/', database);
+    expect(notice()).toContain('липсват или се обновяват');
+    expect(totals()).toEqual(['9', '2,9 млн.', '7', '5']);
+    const page = container.textContent!;
+    expect(page.split('Класацията липсва или се обновява').length - 1).toBe(rankings);
+    expect(page).not.toContain('Няма данни за този изглед');
+    expect(markDegraded).toHaveBeenCalledWith('data');
+  });
+
+  it('shows the zeros of contracts without a value as they are', async () => {
+    await render('/', listDatabase({ changes: UNPRICED }));
+    expect(notice()).toBeNull();
+    expect(totals()).toEqual(['9', '0', '0', '0']);
+    expect(container.textContent).toContain('Няма данни за този изглед');
+    expect(markDegraded).not.toHaveBeenCalled();
   });
 
   it('shows the zeros of a database confirmed to be empty', async () => {
@@ -176,6 +215,55 @@ describe.each([
   );
 });
 
+describe.each([
+  ['/companies', 'Дружество'],
+  ['/authorities', 'община'],
+])('%s: a zero that is one', (path, option) => {
+  const options = () =>
+    [...container.querySelectorAll('.filter-group label.check')].map((label) =>
+      label.textContent!.replace(/\s+/g, ' ').trim(),
+    );
+
+  it('is the list after a refresh of contracts without a value', async () => {
+    await render(path, listDatabase({ changes: UNPRICED }));
+    expect(notice()).toBeNull();
+    expect(text('main .kicker')).toMatch(/^0 /);
+    expect(text('.list-controls')).toContain('Показани са 0 от 0');
+    expect(text('#results')).toContain('Няма договор със сумирана стойност');
+    expect(options()).not.toContain(`${option}—`);
+    expect(markDegraded).not.toHaveBeenCalled();
+  });
+
+  it('is the count of the contracts themselves while the totals are missing', async () => {
+    await render(`${path}?year=1999`, listDatabase({ refreshed: false }));
+    expect(text('main .kicker')).toMatch(/^0 /);
+    expect(text('.list-controls')).toContain('Показани са 0 от 0');
+    expect(text('#results')).toContain(NO_MATCH);
+    // What was not counted stays unknown.
+    expect(options()).toContain(`${option}—`);
+    expect(notice()).toContain('липсва или се обновява');
+    expect(markDegraded).toHaveBeenCalledWith('data');
+  });
+
+  it('is that count also when the check fails, unless a search is in it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const database = () => listDatabase({ refreshed: false });
+    await render(`${path}?year=1999`, database(), { checkFails: true });
+    expect(text('main .kicker')).toMatch(/^0 /);
+    sqlite.close();
+    await render(`${path}?year=1999&q=${q}`, database(), { checkFails: true });
+    expect(text('main .kicker')).toMatch(/^—/);
+  });
+
+  it('is not one when the index of its search is missing too', async () => {
+    await render(`${path}?year=2024&q=${q}`, listDatabase({ refreshed: false }));
+    expect(notice()).toContain('Търсенето в списъка не работи в момента');
+    expect(text('main .kicker')).toMatch(/^—/);
+    expect(text('#results')).not.toContain(NO_MATCH);
+    expect(options()).toContain(`${option}—`);
+  });
+});
+
 describe.each(['/contracts', '/companies', '/authorities'])('%s', (path) => {
   it.each(['', `?q=${q}`, '?year=2024', '?year=abcd'])(
     'says that an empty database is empty: %s',
@@ -212,6 +300,8 @@ describe.each(['/contracts', '/companies', '/authorities'])('%s', (path) => {
   it.each([
     [`?q=${nothing}`, 1],
     ['?year=1999', 0],
+    // One letter is no search, so there is no index to ask about.
+    [`?year=1999&q=${encodeURIComponent('а')}`, 0],
   ])('leaves the empty answer to the filters as it is: %s', async (query, checks) => {
     expect(await render(`${path}${query}`, listDatabase())).toBe(checks);
     expect(notice()).toBeNull();
@@ -240,6 +330,16 @@ describe('/contracts before the first refresh', () => {
     expect(rows()).toBe(9);
     expect(text('main .kicker')).toMatch(/^9 договора/);
     expect(text('.filter-rail, form')).toContain('—');
+  });
+
+  it('counts a live zero as one, and knows a search without its index from it', async () => {
+    await render('/contracts?year=1999', listDatabase({ refreshed: false }));
+    expect(text('main .kicker')).toMatch(/^0 договора/);
+    expect(text('#results')).toContain(NO_MATCH);
+    sqlite.close();
+    await render(`/contracts?q=${q}`, listDatabase({ refreshed: false }));
+    expect(notice()).toContain('Търсенето в списъка не работи в момента');
+    expect(text('main .kicker')).toMatch(/^—/);
   });
 
   it('lists them over a rollup that holds only a zero', async () => {

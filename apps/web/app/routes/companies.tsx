@@ -7,7 +7,7 @@ import {
   parseConsortiumMembers,
   plural,
 } from '@sigma/shared';
-import { getCompanyFacets, listCompanies, getDb } from '@sigma/db';
+import { countedLive, getCompanyFacets, listCompanies, getDb } from '@sigma/db';
 import type { CompanyListItem } from '@sigma/api-contract';
 import type { Route } from './+types/companies';
 import { Breadcrumbs } from '../components/Breadcrumbs';
@@ -32,7 +32,7 @@ import {
   PAGE_SIZE,
 } from '../lib/filters';
 import { activeFilters } from '../lib/active-filters';
-import { dataState, isUnknown } from '../lib/data-state';
+import { dataState, isTotalUnknown } from '../lib/data-state';
 import { cached } from '../lib/cache';
 import { getCoverageMeta, yearOptions } from '../lib/coverage';
 import { seoMeta } from '../lib/meta';
@@ -61,11 +61,15 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     getCompanyFacets(db),
     getCoverageMeta(db),
   ]);
-  // The list itself is read from the totals: while they are missing, they are why a search finds nothing.
   const noTotals = facets.kinds.every((kind) => kind.count === 0);
-  const noMatch = !noTotals && page.total === 0 && hasSearchableTerms(params.q ?? '');
-  const state = await dataState(db, context, { noTotals, noMatch });
-  return { page, facets, coverage, state };
+  // A list read from the totals finds nothing while they are missing, whether its search works or not.
+  const noMatch =
+    page.total === 0 && hasSearchableTerms(params.q ?? '') && (!noTotals || countedLive(params));
+  const { state, missing } = await dataState(db, context, {
+    empty: noTotals ? ['companies'] : [],
+    noMatch,
+  });
+  return { page, facets, coverage, state, missing };
 }
 
 function subtitle(c: CompanyListItem) {
@@ -79,12 +83,20 @@ function subtitle(c: CompanyListItem) {
 }
 
 export default function Companies({ loaderData }: Route.ComponentProps) {
-  const { page, facets, coverage, state } = loaderData;
-  const noCounts = isUnknown(state) && facets.kinds.every((kind) => kind.count === 0);
-  const noTotal = isUnknown(state) && page.total === 0;
+  const { page, facets, coverage, state, missing } = loaderData;
+  const noCounts = missing.length > 0;
+  const noResults =
+    !noCounts && facets.kinds.every((kind) => kind.count === 0)
+      ? 'Няма договор със сумирана стойност, затова списъкът е празен. '
+      : 'Няма резултати за избраните филтри. ';
   const sp = filledParams(useSearchParams()[0]);
   const filters = companyListFilters(sp);
   const { sort } = filters;
+  const noTotal = isTotalUnknown(state, {
+    total: page.total,
+    live: countedLive(filters),
+    searched: hasSearchableTerms(filters.q ?? ''),
+  });
   const nav = pageNav({
     base: sp,
     total: page.total,
@@ -235,7 +247,7 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
             <ActiveFilterNotes applied={applied} ignored={ignored} />
             {page.items.length === 0 ? (
               <p className="muted">
-                {state === 'ready' && 'Няма резултати за избраните филтри. '}
+                {!noTotal && state !== 'empty' && noResults}
                 <Link to="/companies">Изчисти филтрите</Link>
               </p>
             ) : (
