@@ -144,7 +144,10 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
     // finished report included, stays.
     onError: (error) => {
       logStreamError(error);
-      return quotaMessage(error) ?? 'Асистентът временно не е достъпен. Опитай отново след малко.';
+      return (
+        quotaMessage(error, opts.ctx.reportReady ?? false) ??
+        'Асистентът временно не е достъпен. Опитай отново след малко.'
+      );
     },
   });
   return withSafeBody(response, (error) => {

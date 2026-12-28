@@ -458,7 +458,8 @@ describe('a failing AI or Vectorize binding (issue #316)', () => {
 });
 
 describe('the shared budget of model calls (issue #135)', () => {
-  const DAY_SPENT = 'Дневният лимит на асистента е изчерпан. Готовите справки остават.';
+  const DAY_SPENT = 'Дневният лимит на асистента е изчерпан.';
+  const REPORT_STAYS = 'Готовите справки остават.';
   const sse = (...deltas: object[]) => {
     const chunks = deltas.map((choice) => ({ id: 'c', object: 'chunk', choices: [choice] }));
     const body = [...chunks.map((chunk) => JSON.stringify(chunk)), '[DONE]'];
@@ -515,7 +516,7 @@ describe('the shared budget of model calls (issue #135)', () => {
     const { status, text: body } = await post({ REPORTS: bucket, BGGPT_DAILY_CALLS: '1' });
     expect(status).toBe(200);
     expect(body).toContain('"ok":true,"report":{"title":"Първа справка"');
-    expect(body).toContain(DAY_SPENT);
+    expect(body).toContain(`${DAY_SPENT} ${REPORT_STAYS}`);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(recorded(objects)).toEqual([1]);
     expect(safeLines()).toEqual([
@@ -546,7 +547,9 @@ describe('the shared budget of model calls (issue #135)', () => {
 
   it('refuses the retry over the cap', async () => {
     const fetchMock = answerWith(busy, text);
-    expect((await post({ BGGPT_DAILY_CALLS: '1' })).text).toContain(DAY_SPENT);
+    const { text: body } = await post({ BGGPT_DAILY_CALLS: '1' });
+    expect(body).toContain(DAY_SPENT);
+    expect(body).not.toContain(REPORT_STAYS); // there is none
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
