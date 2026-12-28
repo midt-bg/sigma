@@ -557,6 +557,9 @@ describe('/authorities/:eik — the contract counts', () => {
     await mount(baseData);
     expect(hint()).toContain('20 договора, 2020–\u20602025 — превключи');
     expect(fact('Брой договори')).toBe('20');
+    expect(
+      section('network')!.querySelector('a[href="/network?center=a:000000000"]'),
+    ).not.toBeNull();
   });
 
   // None of its contracts has a value.
@@ -597,6 +600,8 @@ describe('/authorities/:eik — the contract counts', () => {
       expect(section(id)!.textContent, id).toContain('Няма договори със стойност');
       expect(section(id)!.querySelector('table'), id).toBeNull();
     }
+    // The network is of contracts with a value: this link would open a 404.
+    expect(section('network')!.querySelector('a[href^="/network"]')).toBeNull();
   });
 
   it('says that an authority has no contracts instead of showing an empty list', async () => {

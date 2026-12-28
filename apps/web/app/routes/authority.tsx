@@ -348,7 +348,9 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
               Изпълнителите с най-голяма стойност на договорите с институцията, и кои от тях са
               свързани помежду си: съвместно участие в обединение, подизпълнителство, деклариран
               интерес на едно и също длъжностно лице, или общо лице или собственик по Търговския
-              регистър. <Link to={`/network?center=a:${a.slug}`}>Виж паричната мрежа →</Link>
+              регистър.{' '}
+              {/* The flows are of contracts with a value: without one the network has no such centre (404). */}
+              {!unpriced && <Link to={`/network?center=a:${a.slug}`}>Виж паричната мрежа →</Link>}
             </span>
           }
         >
