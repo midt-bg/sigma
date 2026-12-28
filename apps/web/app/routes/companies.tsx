@@ -87,7 +87,7 @@ export default function Companies({ loaderData }: Route.ComponentProps) {
   const noCounts = missing.length > 0;
   const noResults =
     !noCounts && facets.kinds.every((kind) => kind.count === 0)
-      ? 'Няма договор със сумирана стойност, затова списъкът е празен. '
+      ? 'В класацията няма компании. '
       : 'Няма резултати за избраните филтри. ';
   const sp = filledParams(useSearchParams()[0]);
   const filters = companyListFilters(sp);

@@ -74,3 +74,28 @@ describe('the stored /contracts.csv', () => {
     expect(await keys()).toEqual(before);
   });
 });
+
+// The date of the totals can be there while the table an export reads is not filled yet.
+it.each([
+  ['companies', 'company_totals'],
+  ['authorities', 'authority_totals'],
+])('stores no /%s.csv while %s is empty', async (name, table) => {
+  const { DB, CSV_CACHE } = await env();
+  const stored = async () => (await CSV_CACHE.list({ prefix: `csv/${name}/` })).objects.length;
+  await DB.batch([
+    DB.prepare(`CREATE TABLE kept_${table} AS SELECT * FROM ${table}`),
+    DB.prepare(`DELETE FROM ${table}`),
+  ]);
+
+  const empty = await get(`/${name}.csv`);
+  expect([empty.status, empty.headers.get('X-Csv-Cache')]).toEqual([200, 'dynamic']);
+  expect(empty.headers.get('Cache-Control')).toBe('no-store');
+  expect(empty.body.trimEnd().split('\n')).toHaveLength(1);
+  expect(await stored()).toBe(0);
+
+  await DB.prepare(`INSERT INTO ${table} SELECT * FROM kept_${table}`).run();
+  const filled = await get(`/${name}.csv`);
+  expect(filled.headers.get('X-Csv-Cache')).toBe('MISS');
+  expect(filled.body.trimEnd().split('\n').length).toBeGreaterThan(1);
+  expect(await stored()).toBe(1);
+});

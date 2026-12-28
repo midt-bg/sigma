@@ -71,7 +71,7 @@ export default function Authorities({ loaderData }: Route.ComponentProps) {
   const noCounts = missing.length > 0;
   const noResults =
     !noCounts && facets.types.length === 0
-      ? 'Няма договор със сумирана стойност, затова списъкът е празен. '
+      ? 'В класацията няма институции. '
       : 'Няма резултати за избраните филтри. ';
   const range = coverageRange(coverage.coverageEndYear);
   const sp = filledParams(useSearchParams()[0]);

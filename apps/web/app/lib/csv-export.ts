@@ -204,10 +204,23 @@ export function isUnfilteredCsvExport(params: object): boolean {
   return true;
 }
 
+/** What an export reads besides the contracts. Empty, it is not the export of any refresh, whatever date the
+ * totals carry. */
+const EXPORT_TOTALS = {
+  contracts: null,
+  companies: 'company_totals',
+  authorities: 'authority_totals',
+} as const satisfies Record<CsvExportRoute, string | null>;
+
 /** The refresh the data is from, or null while there is none to name: before the first one, and during each. */
-export async function freshnessVersion(db: D1Database): Promise<string | null> {
+export async function freshnessVersion(
+  db: D1Database,
+  route: CsvExportRoute,
+): Promise<string | null> {
+  const totals = EXPORT_TOTALS[route];
+  const filled = totals ? ` AND EXISTS (SELECT 1 FROM ${totals})` : '';
   const row = await db
-    .prepare('SELECT refreshed_at FROM home_totals WHERE id = 1')
+    .prepare(`SELECT refreshed_at FROM home_totals WHERE id = 1${filled}`)
     .first<{ refreshed_at: string | null }>();
   return row?.refreshed_at?.replace(/[^a-z0-9]/gi, '') || null;
 }
@@ -232,7 +245,7 @@ export async function servedCsvExport({
     return markCsvCache(stream(), 'dynamic');
   }
 
-  const version = await freshnessVersion(getDb(env));
+  const version = await freshnessVersion(getDb(env), route);
   // A file is stored for one refresh. What is read between two is of neither: stored, it would be served as the
   // whole export the next time there is no version. The browser is not to keep it either.
   if (version === null) {

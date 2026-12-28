@@ -229,7 +229,7 @@ describe.each([
     expect(notice()).toBeNull();
     expect(text('main .kicker')).toMatch(/^0 /);
     expect(text('.list-controls')).toContain('Показани са 0 от 0');
-    expect(text('#results')).toContain('Няма договор със сумирана стойност');
+    expect(text('#results')).toContain('В класацията няма');
     expect(options()).not.toContain(`${option}—`);
     expect(markDegraded).not.toHaveBeenCalled();
   });
