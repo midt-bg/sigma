@@ -69,6 +69,7 @@ function freshDb() {
     .filter((file) => file.endsWith('.sql'))
     .sort())
     db.exec(read(`${migrationDir}/${name}`));
+  db.exec(read('scripts/seed-authority-registers.sql'));
   return db;
 }
 
