@@ -5,22 +5,24 @@ import { expect, open, test } from './visitor';
 // The real limiter of the Worker (AGG_RATE_LIMITER in wrangler.jsonc): 30 uncached pages a minute for one address.
 const WAIT = 'Твърде много отворени страници за кратко време. Опитай пак след минута.';
 
-const leftOfMinute = () => 60_000 - (Date.now() % 60_000);
+const MINUTE = 60_000;
+const minuteOf = (time: number) => Math.floor(time / MINUTE);
 let asked = 0;
 
 /** Leaves the visitor over the limit for the next 15 seconds at least. The budget is counted by the clock's minute,
- *  so when too little of it is left the next minute's is used up too. */
+ *  so only a refusal asked for and received within one minute says that this minute's budget is gone. When too
+ *  little of the minute is left, the next one's is used up too. */
 async function useUpBudget(page: Page) {
   for (;;) {
-    let status = 0;
-    while (status !== 429) {
-      // An address nobody asked for, or the edge cache answers and nothing is counted.
-      const answer = await page.request.get(`/companies.data?q=rate${(asked += 1)}`);
-      status = answer.status();
-      expect([200, 429]).toContain(status);
-    }
-    if (leftOfMinute() > 15_000) return;
-    await page.waitForTimeout(leftOfMinute() + 500);
+    const before = Date.now();
+    // An address nobody asked for, or the edge cache answers and nothing is counted.
+    const answer = await page.request.get(`/companies.data?q=rate${(asked += 1)}`);
+    const after = Date.now();
+    expect([200, 429]).toContain(answer.status());
+    if (answer.status() !== 429 || minuteOf(before) !== minuteOf(after)) continue;
+    const left = MINUTE - (after % MINUTE);
+    if (left > 15_000) return;
+    await page.waitForTimeout(left + 500);
   }
 }
 
