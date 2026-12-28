@@ -243,6 +243,51 @@ for (const width of [320, 1280])
     await expect(rows).toHaveCount(100);
   });
 
+for (const width of [320, 375, 760, 1280])
+  test(`a contract without a value leads to its parties and their lists at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const main = page.getByRole('main');
+    const fits = async () => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+      await expectAccessible(page);
+    };
+    const parties = [
+      ['институцията', 'Община Празна', '/authorities/999000401', '/contracts?authority=999000401'],
+      ['изпълнителя', 'ТЕСТ ПРАЗНА ООД', '/companies/999000410', '/contracts?bidder=999000410'],
+    ] as const;
+    for (const [role, name, profile, list] of parties) {
+      await open(page, '/contracts/e2e-05');
+      // The numbers are in the name of the link, and the zero is said to be of the contracts with a value.
+      const all = main.getByRole('link', {
+        name: new RegExp(`^→ Всички договори на ${role} \\(0 договора със стойност, 0\\s€\\)$`),
+      });
+      await expect(all).toHaveAttribute('href', list);
+      await fits();
+      const party = main
+        .getByRole('region', { name: 'Възложител и изпълнител' })
+        .getByRole('link', { name, exact: true });
+      await party.focus();
+      await page.keyboard.press('Enter');
+
+      await expect(page).toHaveURL(profile);
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText(name);
+      await expect(main.locator('dl').first()).toContainText('в списъка е 1: 1 без стойност');
+      const contracts = main.getByRole('region', { name: 'Договори', exact: true });
+      await expect(contracts).toContainText('1 запис, от тях 0 договора със стойност');
+      await expect(contracts.getByRole('link', { name: /обект 5$/ }).first()).toBeVisible();
+      await fits();
+      await contracts.getByRole('link', { name: /Виж всички/ }).focus();
+      await page.keyboard.press('Enter');
+
+      await expect(page).toHaveURL(list);
+      await expect(titles(page)).toHaveCount(1);
+    }
+  });
+
 test('the search works with the keyboard alone', async ({ page }) => {
   await open(page, '/');
   const field = page.locator('.smart-search--hero').getByRole('combobox', { name: 'Търсене' });
