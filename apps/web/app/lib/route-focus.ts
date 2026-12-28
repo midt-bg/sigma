@@ -16,7 +16,8 @@ function pagingOf(search: string): string {
 // ticking a filter or picking a sort must not yank the user back to the top — except paging: Prev/Next
 // replace the rows under a stable pathname, so they count as a navigation. For paging the hook also
 // returns the pager's „Страница N от M" line for a polite live region, since the heading itself stays
-// the same from page to page.
+// the same from page to page. A pager inside a profile names its section in the hash; there the heading of the
+// section takes the focus, so the reader is not sent back to the top of the profile.
 export function useRouteFocus(): string {
   const location = useLocation();
   const navigationType = useNavigationType();
@@ -31,7 +32,12 @@ export function useRouteFocus(): string {
     const paged = !pathChanged && paging !== '' && paging !== before.paging;
     if (!pathChanged && !paged) return;
     const frame = window.requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLElement>('main h1') ?? document.getElementById('main');
+      const section =
+        paged && location.hash ? document.getElementById(location.hash.slice(1)) : null;
+      const el =
+        section ??
+        document.querySelector<HTMLElement>('main h1') ??
+        document.getElementById('main');
       if (el) {
         el.setAttribute('tabindex', '-1');
         el.focus({ preventScroll: navigationType === 'POP' });
