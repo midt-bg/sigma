@@ -550,7 +550,9 @@ tbody td,
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-left: 6px;
+  /* A 24 px target (WCAG 2.5.8) around the 14 px icon; the margin takes the padding back from the layout. */
+  padding: 5px;
+  margin: -5px -5px -5px 1px;
   color: inherit;
   text-decoration: none;
 }

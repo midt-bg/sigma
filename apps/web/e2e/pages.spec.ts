@@ -36,6 +36,7 @@ test('the pages are drawn in the fonts of e2e/fonts.conf', async ({ page }) => {
 for (const [path, target] of [
   ['/conflicts?include=outside', '.conflicts-people-table :is(button.chip, .entity-list > li > a)'],
   [PERSON_PATH, '.time-procurement'],
+  ['/contracts/e2e-01', 'main :is(.figure-amount a, .external-eik-link)'],
 ] as const)
   test(`${target} is at least 24 px and apart from the next one`, async ({ page }) => {
     await open(page, path);
