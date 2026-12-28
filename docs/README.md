@@ -5,7 +5,7 @@
 - [`architecture.md`](architecture.md) — преглед на системата с диаграми на **сегашното** състояние (поток на данните, внедряване и среди, път на заявката) и карта към решенията.
 - [`adr/`](adr/README.md) — Architecture Decision Records: по едно архитектурно решение на файл, с индекс и шаблон.
 - [`runbooks/related-persons-suppression.md`](runbooks/related-persons-suppression.md) — оперативен наръчник за сваляне/поправка на връзка от свързани лица (версиониран списък с HMAC-отпечатък, спешна процедура, ротация на salt-а).
-- [`runbooks/release-rollback.md`](runbooks/release-rollback.md) — връщане назад след пускане: спиране на ходовете, паркиране на ETL без график, план с готови команди, `wrangler rollback`, превключване обратно или Time Travel, изчистване на кеша; кога проверката след внедряване значи връщане и как се репетира на място.
+- [`runbooks/release-rollback.md`](runbooks/release-rollback.md) — връщане назад след пускане: доказан край на ходовете, паркиране на ETL без график, план с готови команди, `wrangler rollback`, превключване обратно или Time Travel, изчистване на кеша; кога проверката след внедряване значи връщане и как се репетира на място.
 - [`runbooks/production-cutover.md`](runbooks/production-cutover.md) — пускане с изграждане на празния слот и превключване: настройките, временният Worker за изграждане, проверката на слота, превключването в тих прозорец и времената.
 - [`runbooks/README.md`](runbooks/README.md) — индекс на оперативните наръчници.
 - [`runbooks/refresh-failure.md`](runbooks/refresh-failure.md) — паднало обновяване на поръчките или разминаване в сумите: проверка, кога се лекува само, пълно преизчисление на rollup-ите.

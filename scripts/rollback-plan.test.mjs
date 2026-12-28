@@ -87,10 +87,11 @@ test('the steps come in the order of the runbook', () => {
   const { out } = plan({ ...SAME_SLOT, bookmark: BOOKMARK });
   const at = [
     'instances list sigma-refresh',
-    'instances terminate sigma-rebuild',
+    'instances describe sigma-rebuild-cutover <id>',
     "env | grep '^SIGMA_'",
     'wrangler-render.mjs',
     'triggers deploy',
+    'СПРЕТЕ ТУК',
     'wrangler rollback',
     'time-travel restore',
     'Purge Everything',
@@ -115,29 +116,67 @@ test('the same slot is restored only with a bookmark', () => {
   assert.match(plan(SAME_SLOT, { migrationsChanged: true }).out, /промяна в миграциите/);
 });
 
-test('the plan says that a declarations run of the schedule is waited out, not terminated', () => {
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+
+test('nothing goes back before every writer is proven to have ended well, and none is terminated', () => {
   for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }]) {
     const { out } = plan(values);
-    assert.match(out, /тръгнал от графика, не е в списъка и terminate не го спира/);
-    assert.ok(out.includes('Не започвайте стъпка 3.'));
-    assert.ok(out.indexOf('Не започвайте стъпка 3.') < out.indexOf('wrangler rollback'));
+    const gate = out.slice(out.indexOf('СПРЕТЕ ТУК'), out.indexOf('3. Върнете web'));
+    assert.match(gate, /УСПЕШЕН край на последния ход на всеки поток/);
+    assert.match(
+      gate,
+      /accepted\.json носи runId на последния ход, и когато той е тръгнал от графика/,
+    );
+    assert.match(gate, /declarations_run_failed и липсващ лог не доказват край/);
+    assert.match(gate, /прекъснат или неуспешен: връщане няма/);
+    assert.ok(out.indexOf('СПРЕТЕ ТУК') < out.indexOf('wrangler rollback'));
+    assert.doesNotMatch(out, /instances terminate/);
   }
-  // The events the plan tells the operator to look for are the ones the code writes.
-  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-  assert.ok(read('scripts/related-persons-job.mjs').includes("event: 'declarations_job_complete'"));
+  assert.doesNotMatch(runbook, /instances terminate/);
+  // What the plan tells the operator to look for is what the code writes.
+  const etl = read('apps/etl/src/index.ts');
+  for (const event of ['etl_refresh_complete', 'registry_refresh_complete'])
+    assert.ok(etl.includes(`event: '${event}'`), event);
   assert.ok(read('apps/etl/src/declarations.ts').includes("event: 'declarations_run_failed'"));
+  assert.ok(read('scripts/related-persons-job.mjs').includes("'accepted.json'"));
+});
+
+test('every workflow that writes a slot is in the plan', () => {
+  const declared = ['wrangler.toml', 'wrangler.rebuild-runner.toml'].flatMap((file) =>
+    [
+      ...read(`apps/etl/${file}`).matchAll(/\[\[workflows\]\]\nbinding = "\w+"\nname = "([^"]+)"/g),
+    ].map(([, name]) => name),
+  );
+  assert.deepEqual([...WORKFLOWS].sort(), declared.sort());
+});
+
+test('the sections the plan points to exist', () => {
+  const corruption = read('docs/runbooks/data-corruption.md');
+  const cited = [...plan().out.matchAll(/data-corruption\.md, раздел (\d)/g)].map(([, n]) => n);
+  assert.deepEqual(cited, ['1', '2', '4']);
+  for (const n of cited) assert.match(corruption, new RegExp(`^## ${n}\\. `, 'm'));
 });
 
 test('the refresh starts again only once the ETL is confirmed on the slot web reads', () => {
   const large = plan().out;
-  assert.ok(large.includes(`вързан е за\n   sigma-green (${uuid('2')})`));
+  assert.ok(large.includes(`вързан е за sigma-green (${uuid('2')}).`));
   assert.match(large, /ETL-ът остава вързан за sigma-blue/);
   assert.doesNotMatch(plan(SAME_SLOT).out, /остава вързан/);
-  assert.doesNotMatch(large, /Данните са отпреди/);
+  assert.doesNotMatch(large, /данните са отпреди/);
   const late = plan({}, {}, Date.parse('2026-03-23T00:00:00Z')).out;
-  assert.match(late, /Данните са отпреди 22 дни/);
-  const eop = readFileSync(new URL('../apps/etl/src/eop.ts', import.meta.url), 'utf8');
-  assert.ok(eop.includes(`const MAX_WORKER_WINDOW_DAYS = ${CATCH_UP_DAYS};`));
+  assert.match(late, /данните са отпреди 22 дни/);
+  for (const { out } of [plan(), plan(SAME_SLOT)]) {
+    const last = out.slice(out.indexOf('7. Не връщайте графика'));
+    assert.match(last, /Оттеглянията и корекциите, и спешните/);
+    assert.match(
+      last,
+      /в комита, който ще се внедрява, и после в\n +комита на действително внедрения ETL/,
+    );
+    assert.match(last, /etl_refresh_complete за целия период, не с integrity "ok"/);
+  }
+  assert.ok(
+    read('apps/etl/src/eop.ts').includes(`const MAX_WORKER_WINDOW_DAYS = ${CATCH_UP_DAYS};`),
+  );
 });
 
 test('older data needs its moment and a check of its own; a web-only rollback does not', () => {
