@@ -1,3 +1,4 @@
+import { RATE_LIMIT_COPY } from '../app/lib/rate-limit-copy';
 import { normalizedPathname, rateLimitRequest } from './rate-limit';
 
 interface SearchRateLimitEnv {
@@ -19,7 +20,7 @@ export async function rateLimitSearchRoute(
     request,
     suggest ? env.SUGGEST_RATE_LIMITER : env.SEARCH_RATE_LIMITER,
     isProd,
-    'Твърде много търсения за кратко време. Опитай пак след минута.',
+    RATE_LIMIT_COPY.search,
     suggest ? 'SUGGEST_RATE_LIMITER' : 'SEARCH_RATE_LIMITER',
   );
 }

@@ -1,4 +1,5 @@
 import { isRouteErrorResponse } from 'react-router';
+import { RATE_LIMIT_COPY } from './rate-limit-copy';
 
 export interface ErrorCopy {
   kicker: string;
@@ -8,12 +9,11 @@ export interface ErrorCopy {
   documentTitle: string;
 }
 
-/** What the worker answered over a rate limit (workers/rate-limit.ts): what there was too much of and when to
- *  try again. React Router keeps the body of a refused `.data` request but not its headers, so the wait of
- *  Retry-After reaches the page only in these words. Any other body, such as a page of a proxy in front of the
- *  site, is not ours to show. */
-function rateLimitMessage(data: unknown): string | null {
-  return typeof data === 'string' && /^Твърде много [^<>]{1,150}$/.test(data) ? data : null;
+/** What the worker answered over a rate limit: what there was too much of and when to try again. React Router
+ *  keeps the body of a refused `.data` request but not its headers, so the wait of Retry-After reaches the page
+ *  only in these words. Any other body, however alike, came from something else in front of the site. */
+function rateLimitMessage(data: unknown): string | undefined {
+  return Object.values(RATE_LIMIT_COPY).find((message) => message === data);
 }
 
 /** The site-wide error page in the reader's terms: a missing record, too many requests from this address, a

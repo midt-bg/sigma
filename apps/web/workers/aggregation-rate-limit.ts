@@ -1,3 +1,4 @@
+import { RATE_LIMIT_COPY } from '../app/lib/rate-limit-copy';
 import { normalizedPathname, rateLimitRequest } from './rate-limit';
 
 interface AggregationRateLimitEnv {
@@ -34,7 +35,7 @@ export async function rateLimitAggregationRoute(
     request,
     env.AGG_RATE_LIMITER,
     isProd,
-    'Твърде много отворени страници за кратко време. Опитай пак след минута.',
+    RATE_LIMIT_COPY.pages,
     'AGG_RATE_LIMITER',
   );
 }

@@ -1,3 +1,4 @@
+import { RATE_LIMIT_COPY } from '../app/lib/rate-limit-copy';
 import { normalizedPathname, rateLimitRequest } from './rate-limit';
 
 interface AssistantRateLimitEnv {
@@ -26,7 +27,7 @@ export async function rateLimitAssistantRoute(
     isProd,
     // User-facing 429 body — Bulgarian, consistent with the route's error responses (see
     // assistant-contracts.md §3).
-    'Твърде много заявки към асистента. Опитай отново след малко.',
+    RATE_LIMIT_COPY.assistant,
     'ASSISTANT_RATE_LIMITER',
     { failClosed: isProd || Boolean(env.BGGPT_API_KEY) }, // never run the paid loop unthrottled
   );
