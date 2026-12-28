@@ -13,7 +13,7 @@ it('counts resolved member sets once, preserves incomplete groups and every sour
       CREATE TABLE company_totals(bidder_id,won_eur);
       CREATE TABLE consortium_members(consortium_id,bidder_id);
       CREATE TABLE company_links(a_bidder_id,b_bidder_id,kind,directed,weight_eur,occurrences);
-      CREATE TABLE contracts(id,bidder_id,tender_id,contract_subject,signed_at,amount_eur);
+      CREATE TABLE contracts(id,bidder_id,tender_id,contract_subject,signed_at,amount_eur,value_flag,framework,signing_value_eur);
       CREATE TABLE tenders(id,title,authority_id);
       CREATE TABLE authorities(id,name);
       INSERT INTO bidders VALUES('a','A','company'),('b','B','company'),('ab','A; B','consortium'),('ba','B; A','consortium'),('abc','A; B; unresolved C','consortium'),('abd','A; B; unresolved D','consortium');
@@ -21,7 +21,7 @@ it('counts resolved member sets once, preserves incomplete groups and every sour
       INSERT INTO consortium_members VALUES('ab','a'),('ab','b'),('ba','a'),('ba','b'),('abc','a'),('abc','b'),('abd','a'),('abd','b');
       INSERT INTO authorities VALUES('auth:1','Възложител');
       INSERT INTO tenders VALUES('t','Subject','auth:1');
-      INSERT INTO contracts VALUES('c1','ab','t','One','2023-01-01',100),('c2','ba','t','Two','2024-01-01',200),('c3','abc','t','Three','2025-01-01',300),('c4','abd','t','Four',NULL,400);`);
+      INSERT INTO contracts(id,bidder_id,tender_id,contract_subject,signed_at,amount_eur) VALUES('c1','ab','t','One','2023-01-01',100),('c2','ba','t','Two','2024-01-01',200),('c3','abc','t','Three','2025-01-01',300),('c4','abd','t','Four',NULL,400);`);
     const precompute = readFileSync(
       resolve(dirname(fileURLToPath(import.meta.url)), '../../../scripts/precompute.sql'),
       'utf8',
@@ -32,7 +32,7 @@ it('counts resolved member sets once, preserves incomplete groups and every sour
       weight_eur: 1000,
       occurrences: 3,
     });
-    const contracts = await getParticipantContracts(d1FromSqlite(db), 'a');
+    const { items: contracts } = await getParticipantContracts(d1FromSqlite(db), 'a');
     expect(contracts).toHaveLength(4);
     expect(new Set(contracts.map((c) => c.id)).size).toBe(4);
     expect(contracts.reduce((sum, c) => sum + (c.valueEur ?? 0), 0)).toBe(1000);

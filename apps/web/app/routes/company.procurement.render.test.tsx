@@ -10,6 +10,7 @@ import type {
   ContractListItem,
   TrendData,
 } from '@sigma/api-contract';
+import type { ParticipantContract, ParticipantContracts } from '@sigma/db';
 import { layoutTies } from '../lib/tie-layout.server';
 import Company, { meta } from './company';
 
@@ -184,6 +185,40 @@ const declarant: ConflictLink = {
   ],
 };
 
+const jointContract: ParticipantContract = {
+  id: 'contract-test-2',
+  subject: 'Съвместна тестова доставка',
+  signedAt: '2024-02-01',
+  valueEur: 45_000,
+  valueReplaced: false,
+  valueUnverified: false,
+  frameworkAgreement: false,
+  frameworkCeilingEur: null,
+  authority: 'Тестова институция',
+  authorityId: 'auth:test-authority',
+  groupName: '„ТЕСТ ГРУП“ ДЗЗД',
+};
+const agreement: ParticipantContract = {
+  ...jointContract,
+  id: 'agreement-test-1',
+  subject: 'Тестово споразумение за доставки',
+  valueEur: null,
+  frameworkAgreement: true,
+  frameworkCeilingEur: 900_000,
+};
+function jointList(items: ParticipantContract[], paging = {}): ParticipantContracts {
+  const agreements = items.filter((c) => c.frameworkAgreement).length;
+  return {
+    items,
+    joint: items.length - agreements,
+    agreements,
+    page: 1,
+    pageCount: 1,
+    pageSize: 100,
+    ...paging,
+  };
+}
+
 const baseData = {
   company: richCompany,
   coverage: { asOf: '2026-09-01', refreshedAt: '2026-09-02', coverageEndYear: 2026 },
@@ -210,17 +245,7 @@ const baseData = {
     ],
   },
   declarants: [declarant],
-  jointContracts: [
-    {
-      id: 'contract-test-2',
-      subject: 'Съвместна тестова доставка',
-      signedAt: '2024-02-01',
-      valueEur: 45_000,
-      authority: 'Тестова институция',
-      authorityId: 'auth:test-authority',
-      groupName: '„ТЕСТ ГРУП“ ДЗЗД',
-    },
-  ],
+  jointContracts: jointList([jointContract]),
   tieLayout: layoutTies(ties),
 };
 
@@ -270,6 +295,166 @@ describe('/companies/:eik — procurement profile', () => {
     expect(section('latest')?.querySelectorAll('tbody tr')).toHaveLength(2);
   });
 
+  it('keeps joint contracts apart from the sums and lists them after the own contracts', async () => {
+    const own: CompanyDetail = {
+      ...richCompany,
+      kind: 'company',
+      isConsortium: false,
+      participants: [],
+    };
+    await mount({ ...baseData, company: own });
+
+    const fact = [...container.querySelectorAll('.facts .row')].find(
+      (row) => row.querySelector('dt')?.textContent === 'Съвместно изпълнение',
+    )!;
+    expect(fact.querySelector('a')?.getAttribute('href')).toBe('#joint-contracts');
+    expect(fact.querySelector('a')?.textContent).toBe('1 договор');
+    expect(fact.textContent).toContain('Отделно от общо спечеленото и броя договори.');
+
+    const joint = section('joint-contracts')!;
+    expect(joint.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(joint.textContent).toContain('индивидуален дял от тях не е установен');
+    expect(section('latest')!.compareDocumentPosition(joint)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it('shows a company with joint contracts only those, above its ties', async () => {
+    await mount({
+      ...baseData,
+      company: {
+        ...richCompany,
+        kind: 'company',
+        isConsortium: false,
+        contracts: 0,
+        wonEur: 0,
+        participants: [],
+      },
+    });
+    expect(section('latest')).toBeNull();
+    expect(container.querySelectorAll('#joint-contracts')).toHaveLength(1);
+    expect(container.querySelector('.facts')?.textContent).not.toContain('Отделно от общо');
+    expect(section('joint-contracts')!.compareDocumentPosition(section('network')!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  const ownCompany: CompanyDetail = {
+    ...richCompany,
+    kind: 'company',
+    isConsortium: false,
+    participants: [],
+  };
+  const jointFact = () =>
+    [...container.querySelectorAll('.facts .row')].find((row) =>
+      row.querySelector('a[href="#joint-contracts"]'),
+    );
+
+  it('says in the fact and in the section that companies are linked by name', async () => {
+    await mount({ ...baseData, company: ownCompany });
+    expect(jointFact()!.textContent).toContain('Свързваме по името на участника.');
+    expect(section('joint-contracts')!.textContent).toContain('свързваме го по името');
+  });
+
+  it('marks a framework agreement and leaves it out of the number of joint contracts', async () => {
+    await mount({
+      ...baseData,
+      company: ownCompany,
+      jointContracts: jointList([jointContract, agreement]),
+    });
+    expect(jointFact()!.querySelector('dt')?.textContent).toBe('Съвместно изпълнение');
+    expect(jointFact()!.querySelector('a')?.textContent).toBe('1 договор');
+    expect(jointFact()!.textContent).toContain('извън този брой: 1 рамково споразумение.');
+
+    const [contractRow, agreementRow] = section('joint-contracts')!.querySelectorAll('tbody tr');
+    expect(contractRow!.textContent).not.toContain('рамково споразумение');
+    expect(agreementRow!.textContent).toContain('рамково споразумение');
+    expect(agreementRow!.textContent).toMatch(/таван\s900\sхил\.\s€/);
+    expect(
+      [...agreementRow!.querySelectorAll('a')].map((link) => link.getAttribute('href')),
+    ).toEqual(['/contracts/agreement-test-1', '/authorities/test-authority']);
+  });
+
+  it('keeps the fact, the row and its links when the company is only a party to agreements', async () => {
+    await mount({
+      ...baseData,
+      company: { ...ownCompany, contracts: 0, wonEur: 0 },
+      jointContracts: jointList([agreement]),
+    });
+    expect(jointFact()!.querySelector('dt')?.textContent).toBe('Страна по рамково споразумение');
+    expect(jointFact()!.querySelector('a')?.textContent).toBe('1 рамково споразумение');
+    const parties = section('joint-contracts')!;
+    expect(parties.querySelector('h2')?.textContent).toBe('Страна по рамково споразумение');
+    expect(parties.textContent).toContain('свързваме го по името');
+    expect(parties.textContent).not.toMatch(/съвместно/i);
+    expect(parties.querySelectorAll('tbody a')).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      'a replaced value',
+      { valueEur: 10_000, valueReplaced: true },
+      /^10\sхил\.\s€заменена с прогнозната$/,
+    ],
+    [
+      'an unconfirmed value',
+      { valueEur: 7, valueUnverified: true },
+      /^7\s€\u26A0 — стойността в източника изглежда грешна$/,
+    ],
+    ['a missing value', { valueEur: null }, /^данните се проверяват$/],
+    ['a confirmed value', {}, /^45\sхил\.\s€$/],
+  ])('shows %s of a joint contract as the other lists do', async (_, value, text) => {
+    await mount({
+      ...baseData,
+      company: ownCompany,
+      jointContracts: jointList([{ ...jointContract, ...value }]),
+    });
+    expect(section('joint-contracts')!.querySelector('tbody td:last-child')?.textContent).toMatch(
+      text,
+    );
+  });
+
+  it('says that the joint contracts are unavailable instead of showing none', async () => {
+    await mount({ ...baseData, company: ownCompany, jointContracts: null });
+    expect(section('joint-contracts')?.textContent).toContain(
+      'Данните за съвместно изпълнение временно не са налични.',
+    );
+    expect(section('joint-contracts')?.querySelector('table')).toBeNull();
+    expect(jointFact()).toBeUndefined();
+    expect(section('latest')?.querySelectorAll('tbody tr')).toHaveLength(2);
+  });
+
+  it('links to the other pages of a long list and says how many contracts it has', async () => {
+    const paged = (page: number) =>
+      mount({
+        ...baseData,
+        company: ownCompany,
+        jointContracts: jointList([jointContract], { joint: 250, page, pageCount: 3 }),
+      });
+    const links = () =>
+      ['prev', 'next'].map((rel) =>
+        container.querySelector(`#joint-contracts ~ .paging a[rel="${rel}"]`)?.getAttribute('href'),
+      );
+    await paged(2);
+    expect(jointFact()!.querySelector('a')?.textContent).toBe('250 договора');
+    expect(section('joint-contracts')!.textContent).toContain('Показани са 101–101 от 250.');
+    expect(container.querySelector('.paging-status')?.textContent).toContain('Страница 2 от 3');
+    expect(links()).toEqual([
+      '/companies/test-group?page=1#joint-contracts',
+      '/companies/test-group?page=3#joint-contracts',
+    ]);
+    act(() => root.unmount());
+    root = createRoot(container);
+    await paged(3);
+    expect(links()).toEqual(['/companies/test-group?page=2#joint-contracts', undefined]);
+  });
+
+  it('has no pager when the list fits on one page', async () => {
+    await mount({ ...baseData, company: ownCompany });
+    expect(container.querySelector('.paging')).toBeNull();
+    expect(section('joint-contracts')!.textContent).not.toContain('Показани са');
+  });
+
   it('explains a procurement participant without a confirmed EIK and hides contract-only sections', async () => {
     const company: CompanyDetail = {
       ...richCompany,
@@ -308,7 +493,7 @@ describe('/companies/:eik — procurement profile', () => {
       ties: { center: null, nodes: [], edges: [], omitted: 0 },
       people: { asOf: null, roles: [] },
       declarants: [],
-      jointContracts: [],
+      jointContracts: jointList([]),
       tieLayout: null,
     });
 
@@ -358,7 +543,7 @@ describe('/companies/:eik — procurement profile', () => {
       ties: { center: null, nodes: [], edges: [], omitted: 0 },
       people: { asOf: null, roles: [] },
       declarants: [],
-      jointContracts: [],
+      jointContracts: jointList([]),
       tieLayout: null,
     });
 
@@ -381,7 +566,7 @@ describe('/companies/:eik — procurement profile', () => {
         membershipNote: 'Тестово описание на участниците в обединението.',
       },
       declarants: [],
-      jointContracts: [],
+      jointContracts: jointList([]),
       tieLayout: null,
     });
 

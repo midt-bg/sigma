@@ -75,7 +75,13 @@ export function useSite() {
   /** The bindings of the Worker, for a test that has to look behind a response. */
   const env = () => server.getWorker().getEnv();
 
-  return { get, env };
+  /** Changes the records of this file's own database. */
+  async function run(sql: string): Promise<void> {
+    const { DB } = await env();
+    await DB.batch(splitSql(sql).map((statement) => DB.prepare(statement)));
+  }
+
+  return { get, env, run };
 }
 
 /** How many requests a minute wrangler.jsonc allows one address on this limiter. */

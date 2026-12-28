@@ -57,6 +57,9 @@ const COMPANIES = [...LIST, 'count', 'kind'];
 const AUTHORITIES = [...LIST, 'type'];
 const EXPLORER = ['funding', 'sector', 'top', 'year'];
 const PERSON = ['authorities', 'authority', 'basis', 'company', 'page', 'view', 'year'];
+// The pages of the joint contracts.
+const COMPANY = ['page'];
+const COMPANY_PATH = /^\/companies\/[^/]+$/;
 const PLANS = [
   'buyerEik',
   'complainedOnly',
@@ -124,6 +127,7 @@ export function routeQueryParams(pathname: string): readonly string[] {
   const path = routePath(pathname);
   // /conflicts/official/:id is the old address of /persons/:id and forwards the query to it.
   if (/^\/(?:persons|conflicts\/official)\/[^/]+$/.test(path)) return PERSON;
+  if (COMPANY_PATH.test(path)) return COMPANY;
   return ROUTE_QUERY_PARAMS[path] ?? [];
 }
 
@@ -133,7 +137,8 @@ export function routeQueryParams(pathname: string): readonly string[] {
 // (q, authority, cursor, center) is unbounded anyway, and those routes are rate-limited instead.
 const UNKNOWN = '_';
 const KNOWN_SECTORS = new Set(CPV_SECTORS.map((s) => s.code));
-const EXPLORER_VALUE: Record<string, (value: string) => string | null> = {
+type Fold = Record<string, (value: string) => string | null>;
+const EXPLORER_VALUE: Fold = {
   sector: (v) => (KNOWN_SECTORS.has(v) ? v : UNKNOWN),
   year: (v) => (/^(?:19|20)\d\d$/.test(v) ? v : UNKNOWN),
   funding: (v) => (v === 'eu' || v === 'national' ? v : null),
@@ -141,16 +146,30 @@ const EXPLORER_VALUE: Record<string, (value: string) => string | null> = {
   g: (v) => (v === 'year' ? v : null),
 };
 const EXPLORER_PATHS = new Set(['/flows', '/competition', '/map', '/trends']);
+// A company profile costs over twenty statements and has no rate limit, so its page number is folded as well:
+// one that is not a number is the first page, and one past any real list is the last page in one spelling.
+const MAX_COMPANY_PAGE = 999;
+const COMPANY_VALUE: Fold = {
+  page: (v) => {
+    const page = Number(v);
+    return Number.isInteger(page) && page > 1 ? String(Math.min(page, MAX_COMPANY_PAGE)) : null;
+  },
+};
 
-/** The query that can change `pathname`'s response: its own params only, values folded on the explorers. */
+function foldFor(path: string): Fold | null {
+  if (EXPLORER_PATHS.has(path)) return EXPLORER_VALUE;
+  return COMPANY_PATH.test(path) ? COMPANY_VALUE : null;
+}
+
+/** The query that can change `pathname`'s response: its own params only, values folded where foldFor says so. */
 export function canonicalSearch(pathname: string, search: URLSearchParams): URLSearchParams {
   const allowed = new Set(routeQueryParams(pathname));
-  const explorer = EXPLORER_PATHS.has(routePath(pathname));
+  const fold = foldFor(routePath(pathname));
   const out = new URLSearchParams();
   const seen = new Set<string>();
   for (const [key, value] of search) {
     if (!allowed.has(key)) continue;
-    if (!explorer) {
+    if (!fold) {
       out.append(key, value);
       continue;
     }
@@ -158,7 +177,7 @@ export function canonicalSearch(pathname: string, search: URLSearchParams): URLS
     if (seen.has(key)) continue;
     seen.add(key);
     if (value === '') continue;
-    const folded = EXPLORER_VALUE[key]!(value);
+    const folded = fold[key]!(value);
     if (folded !== null) out.set(key, folded);
   }
   out.sort();

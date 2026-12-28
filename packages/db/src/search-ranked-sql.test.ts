@@ -5,14 +5,16 @@
 //    `kind = ? … ORDER BY rank LIMIT ?` statement per kind. Those are kept below VERBATIM as the reference.
 //    The fixture is built for the cases where the two could part: bm25 ties (rows with the same title rank
 //    the same), a tie straddling the company pool's edge, a rare kind behind many matches of another, and
-//    kinds whose rows interleave in the index the way the refresh leaves them.
+//    kinds whose rows interleave in the index the way the refresh leaves them. One difference is meant: the
+//    authorities bring back 40 rows where the old statement brought six, because search() re-orders them (#25).
+//    Their first six are still the old six, in the old order.
 // 2. search() over it keeps every hiding rule of the read path: no identifier on a person, and the
 //    свързани-лица badge only on a published, sealed ownership link whose company has contracts.
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { d1FromSqlite } from '@sigma/test-support';
 import { search, SEARCH_RANKED_SQL, SEARCH_RANKED_SQL_NO_CONFLICT } from './queries/search';
 
@@ -47,7 +49,7 @@ const oldHitsSql = (withConflict: boolean): string => `SELECT search_index.ref, 
 const OLD_LIMITS: Record<string, number> = {
   official: 6,
   person: 6,
-  authority: 6,
+  authority: 40, // was 6; see 1. above
   company: 50,
   contract: 6,
 };
@@ -159,6 +161,8 @@ function indexRows(sqlite: DatabaseSync): void {
       );
     if (i === 69)
       insert.run('authority', 'auth:000000001', 'ОБЩИНА ТЕСТ', '000000001', 'Тест', 5000);
+    // More authorities than the six shown, some with the same rank.
+    if (i % 5 === 2) insert.run('authority', `auth:t${i}`, `Училище Тест ${i % 3}`, '', 'Тест', i);
   }
 }
 
@@ -251,7 +255,164 @@ describe('the ranked read returns what the per-kind statements returned', () => 
       ).rank,
     );
     expect(counts.official).toBe(1);
+    // More authorities than the old statement's six.
+    expect(counts.authority).toBeGreaterThan(6);
   });
+});
+
+// Issue #25: bm25 rewards a word each time it occurs, so a long name that repeats the searched words came before the
+// authority named exactly so. All names are invented.
+describe('search() puts the authority named exactly as typed first', () => {
+  const LIST =
+    'Община Тестово - детска градина Перце, детска градина Листец, детска градина Камъче, детска градина Капка';
+  type Entry = [kind: string, title: string];
+
+  /** An index of these rows, among authorities and contracts the queries do not match. */
+  function index(entries: Entry[]): DatabaseSync {
+    const sqlite = new DatabaseSync(':memory:');
+    for (const f of migrations) sqlite.exec(readFileSync(resolve(migrationsDir, f), 'utf8'));
+    const insert = sqlite.prepare(
+      "INSERT INTO search_index (kind, ref, title, ident, subtitle, amount) VALUES (?, ?, ?, '', '', 1)",
+    );
+    // As long as most names are: bm25 weighs a name by the average length.
+    for (let i = 0; i < 200; i++)
+      insert.run(
+        'authority',
+        `auth:x${i}`,
+        `Болница за активно лечение Пример ${i} на Община Примерно`,
+      );
+    entries.forEach(([kind, title], i) => insert.run(kind, `${kind}:${i}`, title));
+    open = sqlite;
+    return sqlite;
+  }
+  const authorities = (titles: string[]) => index(titles.map((t) => ['authority', t]));
+  /** The titles by bm25 alone: what the group showed before. */
+  const byRank = (sqlite: DatabaseSync, kind: string, match: string) =>
+    (
+      sqlite
+        .prepare(
+          'SELECT title FROM search_index WHERE kind = ? AND search_index MATCH ? ORDER BY rank',
+        )
+        .all(kind, match) as { title: string }[]
+    ).map((r) => r.title);
+  const matchOf = (query: string) => query.replace(/(?= |$)/g, '*');
+  async function shown(sqlite: DatabaseSync, query: string, kind = 'authority') {
+    const { groups } = await search(d1FromSqlite(sqlite), query);
+    return groups.find((g) => g.kind === kind)!.hits.map((h) => h.title);
+  }
+
+  it('over seven names that repeat it, and leaves the others in their bm25 order', async () => {
+    const lists = Array.from({ length: 7 }, (_, i) => `${LIST} ${i}`);
+    const sqlite = authorities([...lists, 'Детска градина Звънче', 'ДЕТСКА ГРАДИНА']);
+    const before = byRank(sqlite, 'authority', 'детска* градина*');
+    expect(before.slice(0, 6)).not.toContain('ДЕТСКА ГРАДИНА');
+    expect(await shown(sqlite, 'детска градина')).toEqual([
+      'ДЕТСКА ГРАДИНА',
+      ...before.slice(0, 5),
+    ]);
+  });
+
+  // No name here is the query: what a name repeats, lists or adds says nothing about it.
+  it.each([
+    ['детска градина', [LIST, 'Детска градина № 8', 'Детска градина „Перце“ в село Тестово']],
+    ['градина', [LIST, 'Детска градина Градина', 'Градина № 8']],
+    ['средно', ['Средно училище, с. Средно Село', 'СРЕДНО УЧИЛИЩЕ – СРЕДНО СЕЛО']],
+    ['дирекция на', ['Дирекция на приходите на Тестово', 'Дирекция на горите']],
+    ['училище', ['Средно училище Перце, основно училище Листец', 'Училище Перце, бивше училище']],
+  ])('keeps the bm25 order when no name is the query: %s', async (query, names) => {
+    const others = Array.from({ length: 6 }, (_, i) => `${query} Пример тест ${i}`);
+    const sqlite = authorities([...others, ...names]);
+    expect(await shown(sqlite, query)).toEqual(
+      byRank(sqlite, 'authority', matchOf(query)).slice(0, 6),
+    );
+  });
+
+  // The index is not asked for one-letter words, one-digit numbers and what follows the eighth word, so all of
+  // these rank the same and the one meant comes last.
+  it.each([
+    ['a number', (i: number) => `Детска градина № ${i}`, 7],
+    ['a letter', (i: number) => `Детска градина Тестово ${'АБВГДЕЖЗИК'[i % 10]} ${i}`, 7],
+    ['the ninth word', (i: number) => `Общински център за подкрепа на деца от район Перце${i}`, 7],
+    ['a word after 160 letters', (i: number) => `${'Общинскидетскицентър '.repeat(8)}Перце${i}`, 7],
+  ])('tells names apart by %s, however many rank the same', async (_, name, meant) => {
+    const all = Array.from({ length: 100 }, (_x, i) => name(i + 100));
+    const sqlite = authorities([...all, name(meant)]);
+    expect((await shown(sqlite, name(meant)))[0]).toBe(name(meant));
+  });
+
+  it.each([
+    'СУ „Св. Тест“ – с. Тестово',
+    'су св тест с тестово',
+    'СУ "СВ.ТЕСТ", С.ТЕСТОВО',
+    '  Су  «Св. Тест»—с.  Тестово ',
+    'СУ „Cв. Тeст“ – с. Тестово', // two Latin letters
+  ])('whatever the case, the quotes, the dashes, the dots and the spaces: %s', async (typed) => {
+    const name = 'СУ „Св. Тест“ - с. Тестово';
+    const others = Array.from({ length: 6 }, (_, i) => `СУ „Св. Тест“ - гр. Тестово, Тестово ${i}`);
+    expect((await shown(authorities([...others, name]), typed))[0]).toBe(name);
+  });
+
+  // Many towns have an institution of the same name: whoever types it means any of them.
+  it.each(['Детска градина Перце', 'Детска градина № 7'])(
+    'every one of the authorities that share the name typed: %s',
+    async (name) => {
+      const others = Array.from({ length: 6 }, (_, i) => `${name} ${name} ${i}`);
+      const sqlite = authorities([...others, name, name]);
+      const all = (await shown(sqlite, name)).map((title) => title === name);
+      expect(all).toEqual([true, true, false, false, false, false]);
+    },
+  );
+
+  it('does not run two numbers together', async () => {
+    const sqlite = authorities(['Детска градина 12', 'Детска градина 1 2']);
+    expect((await shown(sqlite, 'детска градина 1 2'))[0]).toBe('Детска градина 1 2');
+    expect((await shown(sqlite, 'детска градина 12'))[0]).toBe('Детска градина 12');
+  });
+
+  it('leaves the contracts, the companies and the people in their bm25 order', async () => {
+    const clean = 'Детска градина Калинка в село Тестово край Примерно';
+    const sqlite = index(
+      ['contract', 'company', 'person', 'official'].flatMap((kind): Entry[] => [
+        [kind, clean],
+        [kind, LIST],
+      ]),
+    );
+    expect(byRank(sqlite, 'contract', 'детска* градина*')).toEqual([LIST, clean]);
+    expect(await shown(sqlite, 'детска градина', 'contract')).toEqual([LIST, clean]);
+    expect(await shown(sqlite, 'детска градина', 'company')).toEqual([LIST, clean]);
+    // One group: the officials, then the other people.
+    expect(await shown(sqlite, 'детска градина', 'official')).toEqual([LIST, clean, LIST, clean]);
+  });
+
+  // The people lead only when nothing else ranks better. The authorities' best rank is the best bm25 among them,
+  // here the list's, although the list is no longer the first one shown.
+  it('orders the groups by the bm25 rank, not by the new order of the authorities', async () => {
+    const exact = 'Детска градина А, Б, В, Г, Д и Е';
+    const person = 'Детска Градина Тестова Примерова Измислена';
+    const sqlite = index([
+      ['authority', LIST],
+      ['authority', exact],
+      ['person', person],
+    ]);
+    const all = sqlite
+      .prepare('SELECT title FROM search_index WHERE search_index MATCH ? ORDER BY rank')
+      .all('детска* градина*') as { title: string }[];
+    expect(all.map((r) => r.title)).toEqual([LIST, person, exact]);
+
+    const { groups } = await search(d1FromSqlite(sqlite), exact);
+    expect(groups.find((g) => g.kind === 'authority')!.hits[0]!.title).toBe(exact);
+    expect(groups.filter((g) => g.total > 0).map((g) => g.kind)).toEqual(['authority', 'official']);
+  });
+
+  it.each(['детска градина', 'детска градина № 7'])(
+    'still reads all groups with one statement: %s',
+    async (query) => {
+      const db = d1FromSqlite(authorities([LIST]));
+      const prepare = vi.spyOn(db, 'prepare');
+      await search(db, query);
+      expect(prepare.mock.calls.filter(([sql]) => sql.includes('MATCH'))).toHaveLength(1);
+    },
+  );
 });
 
 describe('search() over the ranked read keeps the hiding rules', () => {

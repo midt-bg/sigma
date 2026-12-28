@@ -55,6 +55,23 @@ test('classifyHolder — an initial never double-consumes one declarant token', 
   assert.notEqual(classifyHolder('И. И. И.', DECLARANT), 'self');
 });
 
+test('classifyHolder — two and four components', () => {
+  const FOUR = 'Анна Мария Петрова Тестова';
+  assert.equal(classifyHolder('Анна Мария Петрова Тестова', FOUR), 'self');
+  assert.equal(classifyHolder('Тестова Анна Мария Петрова', FOUR), 'self'); // full reorder
+  assert.equal(classifyHolder('Анна Петрова Тестова', FOUR), 'unknown'); // three of the four
+  assert.equal(classifyHolder('А. М. Петрова Тестова', FOUR), 'unknown'); // initials for two of them
+  // Two components are too common to prove identity, even when they are the declarant's whole name.
+  assert.equal(classifyHolder('Иван Тестов', 'Иван Тестов'), 'unknown');
+  assert.equal(classifyHolder('Тестов Иван', 'Иван Тестов'), 'unknown');
+});
+
+test('classifyHolder — one abbreviation of several letters attributes the stake to nobody', () => {
+  assert.equal(classifyHolder('Ив. Петров Георгиев', DECLARANT), 'unknown');
+  assert.equal(classifyHolder('Иван Петр. Георгиев', DECLARANT), 'unknown');
+  assert.equal(classifyHolder('Георгиев Ив. П.', DECLARANT), 'unknown');
+});
+
 test('classifyHolder — a missing declarant is unknown, never self/related', () => {
   assert.equal(classifyHolder('Иван Петров Георгиев', ''), 'unknown');
   assert.equal(classifyHolder('Иван Петров Георгиев', '   '), 'unknown');

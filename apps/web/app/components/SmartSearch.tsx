@@ -94,7 +94,8 @@ export function SmartSearch({
   const seeAllIndex = hasResults ? flatHits.length : -1;
   const optionCount = flatHits.length + (hasResults ? 1 : 0);
 
-  const showList = open && current.length >= MIN_QUERY && !refused;
+  const asked = open && current.length >= MIN_QUERY;
+  const showList = asked && !refused;
 
   // Any change to the option set invalidates the highlighted row, and so does closing the list, or
   // Enter on a reopened list would open a row the user no longer sees highlighted.
@@ -174,6 +175,17 @@ export function SmartSearch({
     }
   }
 
+  // The one announcement of the field, for each of its four states. A refusal says so: „Търсене…" was already
+  // read out, and it is not „no matches".
+  let status = '';
+  if (asked) {
+    if (loading) status = 'Търсене…';
+    else if (refused) status = 'Предложенията не са достъпни в момента';
+    else if (hasResults)
+      status = `${count(flatHits.length)} ${plural(flatHits.length, 'предложение', 'предложения')}`;
+    else status = 'Няма съвпадения';
+  }
+
   // Flat option index as we walk groups in render order, so keyboard and DOM agree.
   let runningIndex = -1;
 
@@ -221,11 +233,7 @@ export function SmartSearch({
       </form>
 
       <p className="sr-only" role="status">
-        {showList && !loading
-          ? hasResults
-            ? `${count(flatHits.length)} ${plural(flatHits.length, 'предложение', 'предложения')}`
-            : 'Няма съвпадения'
-          : ''}
+        {status}
       </p>
       <div
         className={`smart-search-pop${showList ? ' is-open' : ''}`}
@@ -303,18 +311,13 @@ export function SmartSearch({
               Всички резултати за „{query.trim()}" →
             </li>
           )}
-
-          {!hasResults && !loading && (
-            <li className="smart-search-empty" role="presentation">
-              Няма съвпадения. Пробвай с име, ЕИК или УНП.
-            </li>
-          )}
-          {!hasResults && loading && (
-            <li className="smart-search-empty" role="presentation" aria-live="polite">
-              Търсене…
-            </li>
-          )}
         </ul>
+        {/* Outside the listbox, which may hold only options. Plain text: the status above announces it. */}
+        {showList && !hasResults && (
+          <p className="smart-search-empty">
+            {loading ? 'Търсене…' : 'Няма съвпадения. Пробвай с име, ЕИК или УНП.'}
+          </p>
+        )}
       </div>
     </div>
   );

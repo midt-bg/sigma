@@ -2,8 +2,9 @@
 -- every record there, and tied to its invented authorities and companies. Never loaded into the local dev
 -- database: `pnpm run setup` does not know this file.
 --
--- 17 contracts, 16 of them of 2024, beside the three of 2022 in scripts/seed.sql: 20 in all, so /contracts has a second
--- page (15 a page, app/lib/filters.ts) and the year filter has something to leave out.
+-- 17 contracts, 16 of them of 2024, beside the three of 2022 in scripts/seed.sql, so /contracts has a second page
+-- (15 a page, app/lib/filters.ts) and the year filter has something to leave out. At the end 105 more of 2020, for
+-- the pages of the joint contracts on a company's profile: 125 in all.
 
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 17)
 INSERT INTO tenders
@@ -33,8 +34,13 @@ SELECT
   date('2024-01-08', '+' || (n * 14) || ' days')
 FROM seq;
 
--- Contract 1 is older than 15 others, so it is not on the first page of the list. Contract 5 has a value
--- the site shows as being checked instead of a sum.
+-- A group that names two of the companies, for the list of joint contracts on their pages. Precompute reads its
+-- members from the name.
+INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+  ('name:e2e-group', 'АЛФА СТРОЙ ООД; ГАМА ИНВЕСТ АД', NULL, NULL, 0, 'consortium');
+
+-- Contract 14 belongs to that group. Contract 1 is older than 15 others, so it is not on the first page of the list.
+-- Contract 5 has a value the site shows as being checked instead of a sum.
 WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 17)
 INSERT INTO contracts
   (id, tender_id, bidder_id, amount, currency, signed_at, contract_number, signing_value, eu_funded,
@@ -42,7 +48,9 @@ INSERT INTO contracts
 SELECT
   printf('c:e2e-%02d', n),
   't:' || printf('99999-2024-%04d', n),
-  CASE n % 3 WHEN 0 THEN 'eik:999000113' WHEN 1 THEN 'eik:999000120' ELSE 'eik:999000138' END,
+  CASE n WHEN 14 THEN 'name:e2e-group' ELSE
+    CASE n % 3 WHEN 0 THEN 'eik:999000113' WHEN 1 THEN 'eik:999000120' ELSE 'eik:999000138' END
+  END,
   100000 + n * 10000,
   'BGN',
   date('2024-02-05', '+' || (n * 14) || ' days'),
@@ -82,3 +90,37 @@ UPDATE contracts
 SET annex_count = 1, current_value = 121000, amount = 121000,
     amount_eur = round(121000 / 1.95583, 2), current_value_eur = round(121000 / 1.95583, 2)
 WHERE id = 'c:e2e-01';
+
+-- A second group, of two companies with no contracts of their own. Its 105 contracts fill one page of their list
+-- of joint contracts (100 a page, packages/db/src/queries/details.ts) and begin another. They are the oldest, so
+-- they come last in /contracts. The newest three are what the other lists mark: a value replaced with the
+-- estimate, an unconfirmed one, and the record of a framework agreement, which is no joint contract.
+INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
+  ('eik:999000145', 'ДЕЛТА ТЕСТ ООД', '999000145', '999000145', 1, 'company'),
+  ('eik:999000152', 'ЕПСИЛОН ТЕСТ АД', '999000152', '999000152', 1, 'company'),
+  ('name:e2e-long-group', 'ДЕЛТА ТЕСТ ООД; ЕПСИЛОН ТЕСТ АД', NULL, NULL, 0, 'consortium');
+INSERT INTO tenders
+  (id, source_id, title, authority_id, cpv_code, estimated_value, currency, procedure_type, contract_kind,
+   status, published_at)
+VALUES
+  ('t:99999-2020-0001', '99999-2020-0001', 'Поддръжка на детски площадки', 'auth:999000155', '45261000', 10000,
+   'EUR', 'открита процедура', 'Строителство', 'awarded', '2020-01-06');
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 105)
+INSERT INTO contracts
+  (id, tender_id, bidder_id, contract_subject, amount, currency, signed_at, contract_number, signing_value,
+   value_flag, amount_eur, signing_value_eur, framework)
+SELECT
+  printf('c:e2e-joint-%03d', n),
+  't:99999-2020-0001',
+  'name:e2e-long-group',
+  'Поддръжка на детски площадки, обект ' || n,
+  CASE n WHEN 105 THEN 1000000 WHEN 104 THEN 7 WHEN 103 THEN 90000 ELSE 1000 + n END,
+  'EUR',
+  date('2020-02-03', '+' || n || ' days'),
+  printf('Д-2020-%03d', n),
+  CASE n WHEN 105 THEN 1000000 WHEN 104 THEN 7 WHEN 103 THEN 90000 ELSE 1000 + n END,
+  CASE n WHEN 105 THEN 'value_suspect' WHEN 104 THEN 'value_low' ELSE 'ok' END,
+  CASE n WHEN 105 THEN 10000 WHEN 104 THEN 7 WHEN 103 THEN NULL ELSE 1000 + n END,
+  CASE n WHEN 105 THEN NULL WHEN 104 THEN 7 WHEN 103 THEN 90000 ELSE 1000 + n END,
+  CASE n WHEN 103 THEN 2 ELSE 0 END
+FROM seq;

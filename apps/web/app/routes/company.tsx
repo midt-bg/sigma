@@ -1,4 +1,4 @@
-import { data, Link } from 'react-router';
+import { data, Link, useLocation } from 'react-router';
 import {
   count,
   date,
@@ -21,6 +21,8 @@ import {
   getRegistryCompany,
   getSpendingTrend,
   getDb,
+  type ParticipantContract,
+  type ParticipantContracts,
 } from '@sigma/db';
 import type { Route } from './+types/company';
 import { Breadcrumbs } from '../components/Breadcrumbs';
@@ -32,10 +34,12 @@ import { TrendBlock } from '../components/TrendBlock';
 import { layoutTies } from '../lib/tie-layout.server';
 import { TieGraph, tieDescription } from '../components/TieGraph';
 import { ContractMiniTable } from '../components/ContractMiniTable';
+import { Pagination } from '../components/Pagination';
 import { CompanyRolesTables, RegistrySource } from '../components/RegistryRoles';
 import { ShareBar, Chip, OwnershipChip, Section, RegistryCta } from '../components/ui';
 import { publicCache } from '../lib/cache';
 import { declarantsChip } from '../lib/conflicts';
+import { FRAMEWORK_HINT, REPLACED_BADGE, UNVERIFIED_HINT } from '../lib/contractValue';
 import { coverageRange, getCoverageMeta } from '../lib/coverage';
 import { tieColumns, tieRows } from '../lib/entity-tables';
 import { withDbRetry } from '../lib/retry';
@@ -70,18 +74,48 @@ export function headers({ loaderHeaders }: Route.HeadersArgs) {
   return headers;
 }
 
-export async function loader({ params, context }: Route.LoaderArgs) {
+const IN_NO_GROUP: ParticipantContracts = {
+  items: [],
+  joint: 0,
+  agreements: 0,
+  page: 1,
+  pageCount: 1,
+  pageSize: 0,
+};
+
+/** Null when the read fails for good: the profile is worth showing without this one list. */
+async function readJointContracts(db: D1Database, id: string, page: number) {
+  try {
+    return await withDbRetry(() => getParticipantContracts(db, id, page));
+  } catch (error) {
+    console.error(
+      '[company] joint contracts read failed:',
+      error instanceof Error ? error.message : error,
+    );
+    return null;
+  }
+}
+
+export async function loader({ params, request, context }: Route.LoaderArgs) {
   if (!params.eik?.trim()) throw new Response('Not Found', { status: 404 });
   const id = bidderIdFromSlug(params.eik);
   if (!id) throw new Response('Not Found', { status: 404 });
   const db = getDb(context.cloudflare.env);
+  const sp = new URL(request.url).searchParams;
+  const asked = Number(sp.get('page') || 1);
+  const page = Number.isSafeInteger(asked) && asked > 0 ? asked : 1;
   return withDbRetry(async () => {
-    const [company, coverage, trend, ties, people] = await Promise.all([
-      getCompany(db, id),
+    const companyRead = getCompany(db, id);
+    const [company, coverage, trend, ties, people, jointContracts] = await Promise.all([
+      companyRead,
       getCoverageMeta(db),
       getSpendingTrend(db, { bidderId: id, granularity: 'year' }, { includeSectors: false }),
       getCompanyTies(db, id, { includeFunders: true }),
       getCompanyPeople(db, id),
+      // Only a company can be named in a group. Chained to its record, so nothing else waits for this read.
+      companyRead.then((c) =>
+        c?.kind === 'company' ? readJointContracts(db, id, page) : IN_NO_GROUP,
+      ),
     ]);
     if (!company) {
       // No procurement record: the register's partida alone, when the site has read it.
@@ -96,12 +130,10 @@ export async function loader({ params, context }: Route.LoaderArgs) {
         },
       );
     }
-    const [declarants, jointContracts] = await Promise.all([
-      company.eik && ties.center?.conflictsHref
-        ? getCompanyDeclarants(db, company.eik)
-        : Promise.resolve([]),
-      company.contracts === 0 ? getParticipantContracts(db, id) : Promise.resolve([]),
-    ]);
+    // The worker keeps a page without them at the edge only briefly (workers/edge-entry.ts).
+    if (!jointContracts) context.markDegraded?.('joint-contracts');
+    const declarants =
+      company.eik && ties.center?.conflictsHref ? await getCompanyDeclarants(db, company.eik) : [];
     return data(
       {
         company,
@@ -196,6 +228,134 @@ function RegistryCompany({
   );
 }
 
+/** The value with the marks and words the other contract lists use for it. */
+function JointContractValue({ contract: c }: { contract: ParticipantContract }) {
+  if (c.frameworkAgreement)
+    return (
+      <span className="muted" title={FRAMEWORK_HINT}>
+        таван
+        {c.frameworkCeilingEur != null && <> {money(c.frameworkCeilingEur)}</>}
+        <span className="sr-only"> — {FRAMEWORK_HINT}</span>
+      </span>
+    );
+  if (c.valueEur == null) return <span className="suspect">данните се проверяват</span>;
+  if (c.valueUnverified)
+    return (
+      <span className="money-unverified" title={UNVERIFIED_HINT}>
+        {money(c.valueEur)}
+        <span className="money-unverified-mark" aria-hidden="true">
+          {'\u26A0'}
+        </span>
+        <span className="sr-only"> — {UNVERIFIED_HINT}</span>
+      </span>
+    );
+  return (
+    <>
+      {money(c.valueEur)}
+      {c.valueReplaced && (
+        <>
+          <br />
+          <span className="small muted">{REPLACED_BADGE}</span>
+        </>
+      )}
+    </>
+  );
+}
+
+const agreementsText = (n: number) =>
+  `${count(n)} ${plural(n, 'рамково споразумение', 'рамкови споразумения')}`;
+// Parties to a framework agreement do not perform it together, so without a joint contract neither the fact nor
+// the section says „съвместно“.
+const jointTitle = (joint: number) =>
+  joint > 0 ? 'Съвместно изпълнение' : 'Страна по рамково споразумение';
+
+/** Contracts of groups that name this company. Their amounts belong to the group and enter none of its sums. */
+function JointContracts({ contracts }: { contracts: ParticipantContracts | null }) {
+  const { pathname } = useLocation();
+  if (!contracts)
+    return (
+      <Section id="joint-contracts" title={jointTitle(1)}>
+        <p>Данните за съвместно изпълнение временно не са налични.</p>
+      </Section>
+    );
+  const { items, joint, agreements, page, pageCount, pageSize } = contracts;
+  if (items.length === 0) return null;
+  const pageHref = (n: number) => `${pathname}?page=${n}#joint-contracts`;
+  const first = (page - 1) * pageSize + 1;
+  return (
+    <Section
+      id="joint-contracts"
+      title={jointTitle(joint)}
+      hint={
+        joint > 0
+          ? `Източникът посочва участник с това име заедно с други изпълнители; свързваме го по името. Стойностите са за целите договори; индивидуален дял от тях не е установен.${
+              agreements > 0
+                ? ' Рамковите споразумения са отбелязани и не влизат в броя на договорите.'
+                : ''
+            }`
+          : 'Източникът посочва участник с това име заедно с други доставчици по рамково споразумение; свързваме го по името. Таванът не е изразходвана сума и не влиза в сумите.'
+      }
+    >
+      {pageCount > 1 && (
+        <p className="small muted">
+          Показани са {count(first)}–{count(first + items.length - 1)} от{' '}
+          {count(joint + agreements)}.
+        </p>
+      )}
+      <DataTable
+        caption={joint > 0 ? 'Договори за съвместно изпълнение' : 'Рамкови споразумения'}
+        rows={items}
+        getKey={(r) => r.id}
+        columns={[
+          {
+            key: 'contract',
+            header: 'Договор',
+            isTitle: true,
+            cell: (r) => (
+              <>
+                <Link to={`/contracts/${contractSlug(r.id)}`}>{r.subject}</Link>
+                {r.frameworkAgreement && (
+                  <>
+                    <br />
+                    <span className="small muted">рамково споразумение</span>
+                  </>
+                )}
+              </>
+            ),
+          },
+          { key: 'group', header: 'Посочени изпълнители', cell: (r) => r.groupName },
+          {
+            key: 'authority',
+            header: 'Възложител',
+            cell: (r) => (
+              <Link to={`/authorities/${authoritySlug(r.authorityId)}`}>{r.authority}</Link>
+            ),
+          },
+          { key: 'date', header: 'Сключен на', cell: (r) => date(r.signedAt) },
+          {
+            key: 'value',
+            header: 'Стойност на договора',
+            align: 'money',
+            cell: (r) => <JointContractValue contract={r} />,
+          },
+        ]}
+      />
+      {pageCount > 1 && (
+        <Pagination
+          nav={{
+            page,
+            pageCount,
+            prevHref: page > 1 ? pageHref(page - 1) : null,
+            nextHref: page < pageCount ? pageHref(page + 1) : null,
+          }}
+          pageSize={pageSize}
+          unit="договори"
+        />
+      )}
+    </Section>
+  );
+}
+
 export default function Company({ loaderData }: Route.ComponentProps) {
   if ('registry' in loaderData) return <RegistryCompany loaderData={loaderData} />;
   const c = loaderData.company;
@@ -275,11 +435,29 @@ export default function Company({ loaderData }: Route.ComponentProps) {
           rows={[
             c.hasEik && c.eik && { term: 'ЕИК', value: c.eik },
             c.contracts > 0 && { term: 'Общо спечелено', value: money(c.wonEur) },
-            !!jointContracts?.length && {
-              term: 'Съвместно изпълнение',
-              value: `${count(jointContracts.length)} ${plural(jointContracts.length, 'договор', 'договора')}`,
-              sub: 'Индивидуалният дял от стойността не е установен.',
-            },
+            jointContracts &&
+              jointContracts.items.length > 0 && {
+                term: jointTitle(jointContracts.joint),
+                value: (
+                  <a href="#joint-contracts">
+                    {jointContracts.joint > 0
+                      ? `${count(jointContracts.joint)} ${plural(jointContracts.joint, 'договор', 'договора')}`
+                      : agreementsText(jointContracts.agreements)}
+                  </a>
+                ),
+                sub: [
+                  'Свързваме по името на участника.',
+                  c.contracts > 0 && 'Отделно от общо спечеленото и броя договори.',
+                  jointContracts.joint > 0 &&
+                    jointContracts.agreements > 0 &&
+                    `В същия списък, но извън този брой: ${agreementsText(jointContracts.agreements)}.`,
+                  jointContracts.joint > 0
+                    ? 'Индивидуалният дял от стойността не е установен.'
+                    : 'Таванът не е изразходвана сума и не влиза в сумите.',
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+              },
             c.contracts > 0 && { term: 'Брой договори', value: count(c.contracts) },
             c.contracts > 0 && { term: 'Период', value: periodRange(c.periodFirst, c.periodLast) },
             c.contracts > 0 && { term: 'Възложители', value: count(c.authorities) },
@@ -325,41 +503,9 @@ export default function Company({ loaderData }: Route.ComponentProps) {
         />
 
         <CompanyDeclarants links={declarants ?? []} />
-        {!!jointContracts?.length && (
-          <Section
-            id="joint-contracts"
-            title="Съвместно изпълнение"
-            hint="Източникът посочва този участник заедно с други изпълнители. Стойностите са за целите договори; индивидуален дял от тях не е установен."
-          >
-            <DataTable
-              rows={jointContracts}
-              getKey={(r) => r.id}
-              columns={[
-                {
-                  key: 'contract',
-                  header: 'Договор',
-                  isTitle: true,
-                  cell: (r) => <Link to={`/contracts/${contractSlug(r.id)}`}>{r.subject}</Link>,
-                },
-                { key: 'group', header: 'Посочени изпълнители', cell: (r) => r.groupName },
-                {
-                  key: 'authority',
-                  header: 'Възложител',
-                  cell: (r) => (
-                    <Link to={`/authorities/${authoritySlug(r.authorityId)}`}>{r.authority}</Link>
-                  ),
-                },
-                { key: 'date', header: 'Сключен на', cell: (r) => date(r.signedAt) },
-                {
-                  key: 'value',
-                  header: 'Стойност на договора',
-                  align: 'money',
-                  cell: (r) => money(r.valueEur),
-                },
-              ]}
-            />
-          </Section>
-        )}
+        {/* With contracts of its own the company's own record comes first and this list, which can be long,
+            follows it at the end of the page. */}
+        {c.contracts === 0 && <JointContracts contracts={jointContracts} />}
 
         {/* Consortium membership. Shown only when the source row gave us something to break out
             (a `;`-list or the rare free-text dump). Plain companies and one-name "ИНТЕРБОЛГАРСТРОЙ
@@ -642,6 +788,8 @@ export default function Company({ loaderData }: Route.ComponentProps) {
             </p>
           </Section>
         )}
+
+        {c.contracts > 0 && <JointContracts contracts={jointContracts} />}
       </main>
     </>
   );

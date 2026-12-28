@@ -13,6 +13,7 @@ import {
   allOfficesFormer,
   parseConsortiumMembers,
   searchTokens,
+  searchWords,
   type OfficeFiling,
 } from '@sigma/shared';
 import { hrefForEntity } from './identity';
@@ -104,8 +105,10 @@ export function deHomoglyph(q: string): string {
 export function searchMatchQuery(q: string): string | null {
   const terms = searchTokens(q);
   if (terms.length === 0) return null;
-  return terms.map((t) => `${CYRILLIC.test(t) ? deHomoglyph(t) : t}*`).join(' ');
+  return terms.map((t) => `${asIndexed(t)}*`).join(' ');
 }
+
+const asIndexed = (word: string): string => (CYRILLIC.test(word) ? deHomoglyph(word) : word);
 
 export function searchMoreHref(kind: SearchKind, query: string): string {
   const group = GROUPS.find((g) => g.kind === kind);
@@ -138,9 +141,16 @@ interface RankedRow extends HitRow {
 // then rows with a valid ЕИК, then bm25.
 const COMPANY_POOL = 50;
 
-// How many ranked rows each kind brings back: the group's own limit, the wider pool for companies.
+// bm25 also rewards a word for every time it occurs, so an authority named exactly as typed can come after longer
+// names that repeat its words. Authorities are drawn from a wider pool too, and rankAuthorities puts that one
+// first. Among the 4 371 authorities of 2026-12-28, each searched by its own name, none was further down than 36th
+// when the index is asked for every word of the name. When it is not, see exactNameQuery.
+const AUTHORITY_POOL = 40;
+
+// How many ranked rows each kind brings back: the group's own limit, the wider pool for the two kinds that are
+// re-ordered after the read.
 const poolSize = (g: (typeof GROUPS)[number]): number =>
-  g.kind === 'company' ? COMPANY_POOL : g.limit;
+  g.kind === 'company' ? COMPANY_POOL : g.kind === 'authority' ? AUTHORITY_POOL : g.limit;
 
 // The свързани-лица badge on a company row: a published self OR family stake on the winner's ЕИК (= the
 // company row's `ident`), backed by a Trade Register evidence SEAL, AND the winner must have LIVE contracts
@@ -171,19 +181,27 @@ const CONFLICT_BADGE = `EXISTS (
 // It replaces a COUNT … GROUP BY kind plus one `kind = ? … ORDER BY rank LIMIT ?` statement per kind, each
 // of which re-ranked every match — and a rare kind (the officials) walked the whole ranked list of a short
 // prefix to find its six. Ties in bm25 are common (contracts with the same subject); `rowid` breaks them
-// the way those per-kind statements did, so the same rows come back. Binds: match.
+// the way those per-kind statements did, so the same rows come back. Binds: match, and with `withExactName`
+// exactNameQuery, whose authorities come back too, wherever they rank; it is read only when an authority matches.
 //
 // Built with or without the badge. The badge reads BOTH свързани-лица migrations — interest_links (0003)
 // and interest_link_evidence (0006) — and on an env where either is unapplied it would make the ENTIRE
 // search 500 with „no such table". search() detects both tables once per request and picks the no-badge
 // variant when either is absent, so search degrades to has_conflict=0 rather than breaking (ADR-0031
 // robustness ask). Exported so search-sql.test runs the EXACT SQL (not a copy).
-const rankedSql = (withConflict: boolean): string => `WITH ranked AS (
+const rankedSql = (withConflict: boolean, withExactName = false): string => `WITH ranked AS (
   SELECT rowid AS rid, kind, rank,
          ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rank, rowid) AS rn,
          COUNT(*) OVER (PARTITION BY kind) AS n
   FROM search_index WHERE search_index MATCH ?
-)
+)${
+  withExactName
+    ? `, exact AS (
+  SELECT rowid AS rid FROM search_index
+  WHERE search_index MATCH ? AND kind = 'authority' ORDER BY rank LIMIT 6
+)`
+    : ''
+}
 SELECT ranked.kind, ranked.n, ranked.rn, ranked.rank,
        si.ref, si.title, si.ident, si.subtitle, si.amount,
        ct.kind AS entity_kind, ct.ownership_kind, ct.eik_valid,
@@ -191,7 +209,9 @@ SELECT ranked.kind, ranked.n, ranked.rn, ranked.rank,
 FROM ranked
 JOIN search_index si ON si.rowid = ranked.rid
 LEFT JOIN company_totals ct ON ranked.kind = 'company' AND ct.bidder_id = si.ref
-WHERE ranked.rn <= CASE ranked.kind ${GROUPS.map((g) => `WHEN '${g.kind}' THEN ${poolSize(g)}`).join(' ')} ELSE 0 END
+WHERE ranked.rn <= CASE ranked.kind ${GROUPS.map((g) => `WHEN '${g.kind}' THEN ${poolSize(g)}`).join(' ')} ELSE 0 END${
+  withExactName ? " OR (ranked.kind = 'authority' AND ranked.rid IN (SELECT rid FROM exact))" : ''
+}
 ORDER BY ranked.kind, ranked.rn`;
 
 function rankCompanies(rows: HitRow[], query: string): HitRow[] {
@@ -201,10 +221,42 @@ function rankCompanies(rows: HitRow[], query: string): HitRow[] {
   return [...rows].sort((a, b) => key(a) - key(b)); // stable: bm25 order within a tier
 }
 
+/** A name without what may be typed differently: letter case, punctuation and spaces, a Latin look-alike letter.
+ *  Every word, number and single letter stays, and a space between two numbers („1 2" is not „12"). */
+function nameKey(text: string): string {
+  return deHomoglyph(searchWords(text).join(' ')).replace(/(?<!\p{N}) | (?!\p{N})/gu, '');
+}
+
+// More words than any authority's name has (23 on 2026-12-28); rankAuthorities compares the whole name.
+const EXACT_NAME_WORDS = 24;
+
+/** The authorities whose name begins with everything typed, or null when the ranked read already asks for every
+ *  word. That read drops one-letter words and one-digit numbers and stops at MAX_QUERY_TOKENS, so „Детска градина
+ *  № 7" ties with every numbered kindergarten and may be anywhere among them. */
+function exactNameQuery(typed: string): string | null {
+  const words = searchWords(typed);
+  if (words.join(' ') === searchTokens(typed).join(' ')) return null;
+  return `title : ^"${words.slice(0, EXACT_NAME_WORDS).map(asIndexed).join(' ')}"`;
+}
+
+// Every authority named exactly as typed first, for many towns have one of the same name; the others keep their
+// bm25 place.
+function rankAuthorities(rows: HitRow[], typed: string): HitRow[] {
+  const key = nameKey(typed);
+  const exact = new Set(rows.filter((r) => nameKey(r.title) === key));
+  return [...exact, ...rows.filter((r) => !exact.has(r))];
+}
+
 export const SEARCH_RANKED_SQL = rankedSql(true);
 export const SEARCH_RANKED_SQL_NO_CONFLICT = rankedSql(false);
 
-export async function search(db: D1Database, rawQuery: string): Promise<SearchResults> {
+/** `typed` is the visitor's whole text when `rawQuery` is only its terms, as on /search: an authority is compared
+ *  by all of it. */
+export async function search(
+  db: D1Database,
+  rawQuery: string,
+  typed = rawQuery,
+): Promise<SearchResults> {
   const query = (rawQuery ?? '').trim();
   const match = searchMatchQuery(query);
   // No searchable content (empty, or punctuation-only like a lone „"") → empty-query shape, with the
@@ -228,15 +280,16 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
         .first<{ n: number }>()
     )?.n === 2;
 
+  const exactName = exactNameQuery(typed);
   const { results: ranked } = await db
-    .prepare(hasConflictTable ? SEARCH_RANKED_SQL : SEARCH_RANKED_SQL_NO_CONFLICT)
-    .bind(match)
+    .prepare(rankedSql(hasConflictTable, exactName !== null))
+    .bind(...(exactName === null ? [match] : [match, exactName]))
     .all<RankedRow>();
   const byKind = new Map<SearchKind, RankedRow[]>();
   for (const r of ranked) byKind.set(r.kind, [...(byKind.get(r.kind) ?? []), r]);
 
   const built = GROUPS.map((g) => {
-    const pool = (byKind.get(g.kind) ?? []).sort((a, b) => a.rn - b.rn).slice(0, poolSize(g));
+    const pool = (byKind.get(g.kind) ?? []).sort((a, b) => a.rn - b.rn);
     const total = pool[0]?.n ?? 0;
     if (total === 0) {
       return {
@@ -251,8 +304,13 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
         refs: [] as string[],
       };
     }
-    const isCompanyGroup = g.kind === 'company';
-    const results = isCompanyGroup ? rankCompanies(pool, query).slice(0, g.limit) : pool;
+    const ordered =
+      g.kind === 'company'
+        ? rankCompanies(pool, query)
+        : g.kind === 'authority'
+          ? rankAuthorities(pool, typed)
+          : pool;
+    const results = ordered.slice(0, g.limit);
     const hits: SearchHit[] = results.map((r) => {
       const href = hrefForEntity(g.kind, r.ref);
       const isCompany = g.kind === 'company';
@@ -290,7 +348,8 @@ export async function search(db: D1Database, rawQuery: string): Promise<SearchRe
         hits,
         moreHref: total > hits.length && g.path ? searchMoreHref(g.kind, query) : null,
       },
-      // Best (lowest bm25) rank in the group = its top row, for the relevance gate below.
+      // Best (lowest bm25) rank in the group = the read's top row, whatever the order shown, for the
+      // relevance gate below.
       bestRank: pool[0]!.rank,
     };
   });
