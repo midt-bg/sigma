@@ -107,11 +107,73 @@ describe('the shared budget of model calls (issue #135)', () => {
       expect(ms).toBeGreaterThanOrEqual(100 * 2 ** i);
       expect(ms).toBeLessThanOrEqual(200 * 2 ** i);
     });
+  });
 
-    for (const broken of ['', 'null', '{}', '{"calls":"0","minute":"","minuteCalls":0}']) {
-      const { bucket } = memoryBucket(new Map([[DAY, broken]]));
-      expect(await take({ REPORTS: bucket, BGGPT_DAILY_CALLS: '5' })).toBe('quota_unavailable');
+  it('refuses on a damaged count instead of starting anew', async () => {
+    const minute = '2031-02-03T04:05';
+    const damaged = [
+      { calls: -1, minute, minuteCalls: 1 },
+      { calls: 0, minute, minuteCalls: 0 },
+      { calls: 2, minute, minuteCalls: 0 },
+      { calls: 2, minute, minuteCalls: -3 },
+      { calls: 2, minute, minuteCalls: 3 },
+      { calls: 1.5, minute, minuteCalls: 1 },
+      { calls: '1', minute, minuteCalls: 1 },
+      { calls: 1, minuteCalls: 1 },
+      { calls: 1, minute: '', minuteCalls: 1 },
+      { calls: 1, minute: '2031-02-02T04:05', minuteCalls: 1 }, // another day
+      { calls: 1, minute: '2031-02-03T24:00', minuteCalls: 1 },
+      { calls: 1, minute: '2031-02-03T04:60', minuteCalls: 1 },
+      { calls: 1, minute: '2031-02-03T04:05:06', minuteCalls: 1 },
+    ].map((count) => JSON.stringify(count));
+    for (const text of ['', 'null', '[]', '{}', '{"calls":1', ...damaged]) {
+      const { bucket, objects } = memoryBucket(new Map([[DAY, text]]));
+      const env = { REPORTS: bucket, BGGPT_DAILY_CALLS: '5' };
+      expect(await take(env), text).toBe('quota_unavailable');
+      expect(objects.get(DAY)).toBe(text);
     }
+  });
+
+  describe('when the period ends while the call is being counted', () => {
+    /** The clock moves to each of `times` in turn, at the end of a read. */
+    function slowReads(times: string[], objects = new Map<string, string>()) {
+      const { bucket } = memoryBucket(objects);
+      const get = async (key: string) => {
+        const stored = await bucket.get(key);
+        const time = times.shift();
+        if (time) vi.setSystemTime(new Date(time));
+        return stored;
+      };
+      return { objects, bucket: { ...bucket, get } as typeof bucket };
+    }
+
+    it('takes the call from the day in which it is made', async () => {
+      vi.setSystemTime(new Date('2031-02-03T23:59:59Z'));
+      const { bucket, objects } = slowReads(['2031-02-04T00:00:01Z']);
+      const env = { REPORTS: bucket, BGGPT_DAILY_CALLS: '1' };
+      expect(await take(env)).toBe('ok');
+      expect(JSON.parse(objects.get('model-quota/2031-02-04.json')!).calls).toBe(1);
+      expect(await take(env)).toBe('quota_day_spent');
+    });
+
+    it('takes it from the minute in which it is made, once from the day', async () => {
+      const { bucket, objects } = slowReads(['2031-02-03T04:06:00Z']);
+      const env = { REPORTS: bucket, BGGPT_DAILY_CALLS: '1', BGGPT_RATE_LIMIT_RPM: '1' };
+      expect(await take(env)).toBe('ok');
+      expect(JSON.parse(objects.get(DAY)!)).toEqual({
+        calls: 1,
+        minute: '2031-02-03T04:06',
+        minuteCalls: 1,
+      });
+      expect(await take({ ...env, BGGPT_DAILY_CALLS: '5' })).toBe('quota_minute_spent');
+    });
+
+    it('gives up after a bounded number of periods', async () => {
+      const minutes = Array.from({ length: 20 }, (_, i) => `2031-02-03T05:${10 + i}:00Z`);
+      const { bucket } = slowReads(minutes);
+      expect(await take({ REPORTS: bucket, BGGPT_DAILY_CALLS: '100' })).toBe('quota_unavailable');
+      expect(minutes).toHaveLength(20 - 6);
+    });
   });
 
   it('has a message only for a spent budget', () => {

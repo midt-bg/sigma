@@ -7,8 +7,9 @@
 // one write per model call, and R2 takes about one write a second to the same object: under more load than
 // that the calls wait, then are refused.
 //
-// Fails closed: no cap, no bucket, an unreadable count or a write that keeps failing all refuse the call. A
-// call is counted before it is made, so a crash in between can only overcount.
+// Fails closed: no cap, no bucket, a damaged count or a write that keeps failing all refuse the call. A call
+// is counted before it is made, and again if the day or the minute ended while it was being counted, so a
+// crash or a slow bucket can only overcount.
 
 export interface ModelQuotaEnv {
   REPORTS?: Pick<R2Bucket, 'get' | 'put'>;
@@ -49,15 +50,23 @@ interface Count {
   minuteCalls: number;
 }
 
-function parseCount(text: string): Count {
-  const count = JSON.parse(text) as Count;
+/** Only a count that this module can have written that day. */
+function parseCount(text: string, day: string): Count {
+  const { calls, minute, minuteCalls } = JSON.parse(text) as Count;
   const valid =
-    Number.isSafeInteger(count.calls) &&
-    Number.isSafeInteger(count.minuteCalls) &&
-    typeof count.minute === 'string';
+    Number.isSafeInteger(calls) &&
+    Number.isSafeInteger(minuteCalls) &&
+    1 <= minuteCalls &&
+    minuteCalls <= calls &&
+    typeof minute === 'string' &&
+    minute.startsWith(`${day}T`) &&
+    /^T([01]\d|2[0-3]):[0-5]\d$/.test(minute.slice(day.length));
   if (!valid) throw new Error('model quota: malformed count');
-  return count;
+  return { calls, minute, minuteCalls };
 }
+
+/** The current UTC minute, which begins with the day: "2031-02-03T04:05". */
+const currentMinute = () => new Date().toISOString().slice(0, 16);
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -69,27 +78,33 @@ export async function takeModelCall(env: ModelQuotaEnv, wait = sleep): Promise<v
   const perMinute = positiveInteger(env.BGGPT_RATE_LIMIT_RPM) ?? DEFAULT_RPM;
 
   let failure: unknown;
+  let countedDay = ''; // the day that has already counted this call
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     // Random, so that the clients that collided do not collide again.
     if (attempt > 0) await wait(FIRST_WAIT_MS * 2 ** attempt * (0.5 + Math.random() / 2));
     try {
-      const now = new Date().toISOString();
-      const key = `model-quota/${now.slice(0, 10)}.json`;
+      const now = currentMinute();
+      const day = now.slice(0, 10);
+      const key = `model-quota/${day}.json`;
       const stored = await bucket.get(key);
       const count = stored
-        ? parseCount(await stored.text())
+        ? parseCount(await stored.text(), day)
         : { calls: 0, minute: '', minuteCalls: 0 };
-      if (count.calls >= daily) throw new ModelQuotaError('quota_day_spent');
+      const calls = countedDay === day ? count.calls : count.calls + 1;
+      if (calls > daily) throw new ModelQuotaError('quota_day_spent');
       // An isolate whose clock is behind stays in the minute already begun.
-      const minute = now.slice(0, 16) > count.minute ? now.slice(0, 16) : count.minute;
+      const minute = now > count.minute ? now : count.minute;
       const minuteCalls = minute === count.minute ? count.minuteCalls : 0;
       if (minuteCalls >= perMinute) throw new ModelQuotaError('quota_minute_spent');
 
-      const next: Count = { calls: count.calls + 1, minute, minuteCalls: minuteCalls + 1 };
+      const next: Count = { calls, minute, minuteCalls: minuteCalls + 1 };
       const written = await bucket.put(key, JSON.stringify(next), {
         onlyIf: stored ? { etagMatches: stored.etag } : { etagDoesNotMatch: '*' },
       });
-      if (written) return;
+      if (!written) continue;
+      // The call is made now, so it must be counted in the period that is running now.
+      if (currentMinute() <= minute) return;
+      countedDay = day;
     } catch (error) {
       if (error instanceof ModelQuotaError) throw error;
       failure = error;
