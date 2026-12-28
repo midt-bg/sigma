@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { CONTRACTS, CONTRACTS_CSV_COLUMNS, SAMPLE, type ListedContract } from './records';
+import {
+  CONTRACTS,
+  CONTRACTS_CSV_COLUMNS,
+  CONTRACTS_CSV_ROWS,
+  SAMPLE,
+  type ListedContract,
+} from './records';
 import { links, useSite } from './site';
 
 const { get } = useSite();
@@ -51,36 +57,30 @@ describe('/contracts.csv', () => {
       .split(/\r?\n/)
       .map((line) => line.split(','));
 
-  it('exports every contract under the published columns', async () => {
-    const csv = await get('/contracts.csv');
-    expect(csv.status).toBe(200);
-    expect(csv.headers.get('Content-Type')).toBe('text/csv; charset=utf-8');
-    expect(csv.headers.get('Content-Disposition')).toBe(
-      'attachment; filename="sigma-contracts.csv"',
-    );
-    const [header, ...records] = rows(csv.body);
-    expect(header).toEqual(CONTRACTS_CSV_COLUMNS);
-    const exported = records.map((row) => Object.fromEntries(header!.map((c, i) => [c, row[i]])));
-    expect(exported.map((record) => record.id).sort()).toEqual(ids);
-    expect(exported.find((record) => record.id === SAMPLE.id)).toMatchObject({
-      unp: SAMPLE.unp,
-      subject: SAMPLE.subject,
-      authority: SAMPLE.authority.name,
-      authority_eik: SAMPLE.authority.eik,
-      contractor: SAMPLE.company.name,
-      contractor_eik: SAMPLE.company.eik,
-      signed_at: SAMPLE.signedAt,
-      value_eur: String(SAMPLE.valueEur),
-      value_flag: 'ok',
-    });
-  });
-
-  it('answers the second download from the stored file, byte for byte', async () => {
-    const first = await get('/contracts.csv');
-    const second = await get('/contracts.csv');
-    expect(second.status).toBe(200);
-    expect(second.headers.get('X-Csv-Cache')).toBe('HIT');
-    expect(second.body).toBe(first.body);
+  // One test for both: only a first download known to be complete says anything about the second. No other test
+  // of this file asks for the whole export.
+  it('exports every contract, then answers from the stored file with the same bytes', async () => {
+    let first: string | undefined;
+    for (const cache of ['MISS', 'HIT']) {
+      const csv = await get('/contracts.csv');
+      expect(csv.status, cache).toBe(200);
+      expect(csv.headers.get('X-Csv-Cache')).toBe(cache);
+      expect(csv.headers.get('Content-Type'), cache).toBe('text/csv; charset=utf-8');
+      expect(csv.headers.get('Content-Disposition'), cache).toBe(
+        'attachment; filename="sigma-contracts.csv"',
+      );
+      const [header, ...records] = rows(csv.body);
+      expect(header, cache).toEqual(CONTRACTS_CSV_COLUMNS);
+      for (const record of records) expect(record, cache).toHaveLength(header!.length);
+      expect(records.map(([id]) => id).sort(), cache).toEqual(ids);
+      for (const known of CONTRACTS_CSV_ROWS)
+        expect(
+          records.find(([id]) => id === known[0]),
+          cache,
+        ).toEqual(known);
+      first ??= csv.body;
+      expect(csv.body, cache).toBe(first);
+    }
   });
 
   it('exports only what the filter selects', async () => {
