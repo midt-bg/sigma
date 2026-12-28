@@ -18,8 +18,10 @@ on:
       - 'scripts/cacbg/progress.mjs'
       - 'packages/ingest/**'
       - 'packages/db/migrations/**'
+      - '.npmrc'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - 'tsconfig.base.json'
       - 'vitest.shared.ts'
   pull_request:
@@ -31,8 +33,10 @@ on:
       - 'scripts/cacbg/progress.mjs'
       - 'packages/ingest/**'
       - 'packages/db/migrations/**'
+      - '.npmrc'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - 'tsconfig.base.json'
       - 'vitest.shared.ts'
 

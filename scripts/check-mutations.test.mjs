@@ -74,10 +74,12 @@ test('the workflow runs when anything the check runs or reads changes', () => {
     'scripts/mutations/node-reporter.mjs',
     'scripts/mutations/vitest-reporter.mjs',
     'scripts/mutations/recorded.mjs',
-    // The command itself and "type": "module"; the installed versions. pnpm-workspace.yaml and .npmrc change
-    // an installation only together with the lockfile, `--frozen-lockfile` refuses anything else.
+    // The command itself and "type": "module"; what is installed and where. The settings of pnpm can move
+    // the dependencies (modulesDir) while the lockfile stays the same.
     'package.json',
     'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    '.npmrc',
     // The ship reads the triggers from the migrations.
     'packages/db/migrations/0003_related_persons_foundation.sql',
     ...sourcesOf('scripts/check-mutations.mjs'),
@@ -337,6 +339,11 @@ test('fails when mutated code also breaks something no one named', async (t) => 
       "if (allowed(9)) setTimeout(() => { throw new Error('boom'); }, 50);",
     'a signal':
       "process.on('exit', () => { if (allowed(9)) process.kill(process.pid, 'SIGKILL'); });",
+    'an exit code': "process.on('exit', () => { if (allowed(9)) process.exitCode = 3; });",
+  };
+  const expected = {
+    'a signal': /the tests were stopped by SIGKILL/,
+    'an exit code': /exit code 3 on mutated code, expected 1/,
   };
   for (const [what, source] of Object.entries(onMutated)) {
     const tree = fixture(t, [mutation('no-limit', NO_LIMIT, [LIMIT], [LABEL.name])], {
@@ -345,17 +352,12 @@ test('fails when mutated code also breaks something no one named', async (t) => 
     const { status, output } = await run(tree);
     assert.equal(status, 1, `${what}: ${output}`);
     assert.doesNotMatch(output, /RED ON CLEAN CODE/, what);
-    assert.match(
-      output,
-      what === 'a signal'
-        ? /the tests were stopped by SIGKILL/
-        : /unexpected failure of ".*": .*boom/,
-    );
+    assert.match(output, expected[what] ?? /unexpected failure of ".*": .*boom/);
   }
 });
 
 test('reads vitest the same way: names, messages, and the hooks its json report leaves out', async (t) => {
-  const suite = (hook) => `import { afterAll, describe, expect, it } from 'vitest';
+  const suite = (hook) => `import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { allowed } from './guard.mjs';
 describe('guard', () => {
   ${hook}
@@ -383,10 +385,11 @@ describe('guard', () => {
     );
     return made;
   };
-  const [good, clean, mutated] = await Promise.all([
+  const [good, clean, mutated, sameTest] = await Promise.all([
     run(tree('')),
     run(tree("afterAll(() => { throw new Error('boom'); });")),
     run(tree("afterAll(() => { if (allowed(9)) throw new Error('boom'); });")),
+    run(tree("afterEach(() => { if (allowed(9)) throw new Error('boom'); });")),
   ]);
   assert.equal(good.status, 0, good.output);
   assert.equal(clean.status, 1, clean.output);
@@ -398,6 +401,12 @@ describe('guard', () => {
   assert.match(
     mutated.output,
     /✖ no-limit .*\n +guard\.test\.mjs: unexpected failure of "guard": Error: boom/,
+  );
+  // The hook fails inside the test that was expected to fail, so both errors carry its name.
+  assert.equal(sameTest.status, 1, sameTest.output);
+  assert.match(
+    sameTest.output,
+    /✖ no-limit .*\n.*unexpected failure of "guard refuses above the limit": Error: boom/,
   );
 });
 

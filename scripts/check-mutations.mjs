@@ -115,7 +115,9 @@ function strayProblems({ code, signal, results, tail }, expected) {
     .map((r) => `unexpected failure of "${r.name}": ${firstLines(r.message)}`);
   if (expected.length === 0 && code !== 0 && problems.length === 0)
     problems.push(`exit code ${code} without a failed test:\n      ${tail.trim()}`);
-  if (expected.length > 0 && code === 0) problems.push('exit code 0 in spite of the mutation');
+  // Both node:test and vitest end with 1 after a failed test. Any other code has a cause of its own.
+  if (expected.length > 0 && code !== 1)
+    problems.push(`exit code ${code} on mutated code, expected 1:\n      ${tail.trim()}`);
   return problems;
 }
 
