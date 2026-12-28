@@ -1,0 +1,52 @@
+name: Recorded mutations
+
+# Applies each recorded fault (scripts/mutations/recorded.mjs) to a temporary copy and checks that the
+# tests written for it go red with the recorded message (#294, docs/review-testing.md).
+#
+# Path-filtered, because the same tests already run on every pull request in scripts-test.yml and ci.yml;
+# only a change in these files can make them stop noticing a fault. Do not make this a required check:
+# GitHub leaves a required check pending when the filter skips the workflow.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mutations.yml'
+      - 'scripts/*'
+      - 'scripts/mutations/**'
+      - 'scripts/cacbg/build-proof.mjs'
+      - 'scripts/cacbg/progress.mjs'
+      - 'packages/ingest/**'
+      - 'packages/db/migrations/**'
+      - 'pnpm-lock.yaml'
+  pull_request:
+    paths:
+      - '.github/workflows/mutations.yml'
+      - 'scripts/*'
+      - 'scripts/mutations/**'
+      - 'scripts/cacbg/build-proof.mjs'
+      - 'scripts/cacbg/progress.mjs'
+      - 'packages/ingest/**'
+      - 'packages/db/migrations/**'
+      - 'pnpm-lock.yaml'
+
+concurrency:
+  group: mutations-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check:mutations
