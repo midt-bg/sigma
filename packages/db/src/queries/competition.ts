@@ -71,6 +71,7 @@ interface TotalsRow {
   single_offer: number;
   value_eur: number;
   single_value_eur: number;
+  value_known: number | null;
 }
 
 // Headline: of contracts with a KNOWN offer count (bids_received >= 1), what share were awarded on a
@@ -91,7 +92,10 @@ export async function competitionTotals(
       .all<{ key: string; value_eur: number; contracts: number }>();
     const one = stored.results?.find((r) => r.key === 'one');
     const known = stored.results?.find((r) => r.key === 'known');
-    if (one && known) return shares(known.contracts, one.contracts, known.value_eur, one.value_eur);
+    if (one && known) {
+      const { contracts, value_eur } = known;
+      return shares(contracts, one.contracts, value_eur, one.value_eur, value_eur > 0);
+    }
   }
   const s = scope(p);
   const where = ['c.bids_received IS NOT NULL', 'c.bids_received >= 1', ...s.where];
@@ -101,7 +105,8 @@ export async function competitionTotals(
          COUNT(*) AS contracts,
          SUM(CASE WHEN c.bids_received = 1 THEN 1 ELSE 0 END) AS single_offer,
          COALESCE(SUM(CASE WHEN c.amount_eur > 0 THEN c.amount_eur ELSE 0 END), 0) AS value_eur,
-         COALESCE(SUM(CASE WHEN c.bids_received = 1 AND c.amount_eur > 0 THEN c.amount_eur ELSE 0 END), 0) AS single_value_eur
+         COALESCE(SUM(CASE WHEN c.bids_received = 1 AND c.amount_eur > 0 THEN c.amount_eur ELSE 0 END), 0) AS single_value_eur,
+         MAX(c.amount_eur IS NOT NULL) AS value_known
        FROM contracts c INDEXED BY idx_contracts_analytics_cover ${s.join} WHERE ${where.join(' AND ')}`,
     )
     .bind(...s.params)
@@ -111,6 +116,7 @@ export async function competitionTotals(
     row?.single_offer ?? 0,
     row?.value_eur ?? 0,
     row?.single_value_eur ?? 0,
+    row?.value_known === 1,
   );
 }
 
@@ -119,12 +125,14 @@ function shares(
   singleOffer: number,
   valueEur: number,
   singleValueEur: number,
+  valueKnown: boolean,
 ): CompetitionTotals {
   return {
     contracts,
     singleOffer,
     singleOfferShare: contracts > 0 ? singleOffer / contracts : 0,
     valueEur,
+    valueKnown,
     singleOfferValueEur: singleValueEur,
     singleOfferValueShare: valueEur > 0 ? singleValueEur / valueEur : 0,
   };

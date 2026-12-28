@@ -84,6 +84,8 @@ export async function loader({ params, context }: Route.LoaderArgs) {
         numericEik ? getAuthorityPlansAndActive(db, numericEik) : Promise.resolve(null),
       ]);
     if (!authority) throw new Response('Not Found', { status: 404 });
+    // What it says of the totals' age must not outlive the refresh (workers/edge-entry.ts).
+    if (authority.totalsOutdated) context.markDegraded?.('data');
     return {
       authority,
       coverage,
@@ -279,7 +281,7 @@ export default function Authority({ loaderData }: Route.ComponentProps) {
                 ratingLabel={
                   singleOfferRating ? RATING_LABEL[singleOfferRating] : SMALL_SAMPLE_LABEL
                 }
-                detail={`${count(ct.singleOffer)} от ${count(ct.contracts)} ${plural(ct.contracts, 'договор', 'договора')} · ${ct.valueEur > 0 ? `${money(ct.singleOfferValueEur)} от ${money(ct.valueEur)} по стойност (${pct(ct.singleOfferValueShare)})` : 'делът по стойност е неизвестен: общата им стойност не е над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.'}`}
+                detail={`${count(ct.singleOffer)} от ${count(ct.contracts)} ${plural(ct.contracts, 'договор', 'договора')} · ${ct.valueKnown ? `${money(ct.singleOfferValueEur)} от ${money(ct.valueEur)} по стойност${ct.valueEur > 0 ? ` (${pct(ct.singleOfferValueShare)})` : ''}` : 'делът по стойност е неизвестен: общата им стойност не е над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.'}`}
               />
             ) : (
               <p className="muted">Няма договори с известен брой оферти.</p>

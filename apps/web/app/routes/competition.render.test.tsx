@@ -49,6 +49,7 @@ const full: CompetitionData = {
     valueEur: 1_000_000,
     singleOfferValueEur: 300_000,
     singleOfferValueShare: 0.3,
+    valueKnown: true,
   },
   procedure: {
     classifiedContracts: 80,

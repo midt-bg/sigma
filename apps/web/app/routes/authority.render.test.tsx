@@ -110,6 +110,7 @@ const competition: CompetitionTotals = {
   valueEur: 500_000,
   singleOfferValueEur: 50_000,
   singleOfferValueShare: 0.1,
+  valueKnown: true,
 };
 
 // The direct-award share counts the classified contracts only: 3 of the 14 open or direct ones.
@@ -704,11 +705,15 @@ describe('/authorities/:eik — the contract counts', () => {
       valueEur: 0,
       singleOfferValueEur: 0,
       singleOfferValueShare: 0,
+      valueKnown: false,
     });
     expect(none).toContain(
       '3 от 3 договора · делът по стойност е неизвестен: общата им стойност не е над 0\u00a0€. Броят се и договорите без стойност и рамковите споразумения.',
     );
     expect(none).not.toContain('(0%)');
+    // A known zero stays, without a share of it.
+    const zero = { valueEur: 0, singleOfferValueEur: 0, singleOfferValueShare: 0 };
+    expect(await single(zero)).toMatch(/· 0\s€ от 0\s€ по стойност(?! \()/);
     // A zero of a sum is an answer.
     expect(await single({ singleOfferValueEur: 0, singleOfferValueShare: 0 })).toMatch(
       /· 0\s€ от 500\sхил\.\s€ по стойност \(0%\)/,

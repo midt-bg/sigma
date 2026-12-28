@@ -152,6 +152,7 @@ describe('competitionTotals — the national share from the precomputed rows', (
     expect(totals).toMatchObject({ contracts: 200, singleOffer: 90, valueEur: 5000 });
     expect(totals.singleOfferShare).toBeCloseTo(0.45);
     expect(totals.singleOfferValueShare).toBeCloseTo(0.3);
+    expect(totals.valueKnown).toBe(true);
     expect(f.sql.some((s) => s.includes('FROM contracts'))).toBe(false);
   });
 

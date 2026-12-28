@@ -154,6 +154,23 @@ describe('the home page', () => {
     expect(markDegraded).not.toHaveBeenCalled();
   });
 
+  it('shows a total of zero that the values do add up to', async () => {
+    const changes = `UPDATE contracts SET amount_eur = 0;
+      UPDATE contracts SET amount_eur = 100 WHERE id = (SELECT MIN(id) FROM contracts);
+      UPDATE contracts SET amount_eur = -100 WHERE id = (SELECT MAX(id) FROM contracts)`;
+    await render('/', listDatabase({ changes }));
+    expect(notice()).toBeNull();
+    expect(totals().slice(0, 2)).toEqual(['9', '0']);
+    expect(markDegraded).not.toHaveBeenCalled();
+  });
+
+  it('marks the missing total of values that are not above zero', async () => {
+    const database = listDatabase({ refreshed: false });
+    database.exec('UPDATE contracts SET amount_eur = -100');
+    await render('/', database);
+    expect(totals()).toEqual(['—', '—', '—', '—']);
+  });
+
   it('shows the zeros of a database confirmed to be empty', async () => {
     await render('/', emptyDatabase());
     expect(notice()).toContain(EMPTY);

@@ -17,7 +17,7 @@ afterEach(() => sqlite.close());
 const NOTHING = {
   hasContracts: false,
   hasPriced: false,
-  hasValue: false,
+  lacksValue: false,
   hasCompanyTotals: false,
   hasListedCompanies: false,
   hasAuthorityTotals: false,
@@ -34,10 +34,17 @@ it('tells an empty database from what its totals and its search index still lack
   contract('c:1', 'NULL');
   expect(await corpusState(db)).toEqual({ ...NOTHING, hasContracts: true });
   contract('c:2', '0');
-  expect(await corpusState(db)).toEqual({ ...NOTHING, hasContracts: true, hasPriced: true });
-  contract('c:3', '5');
-  const held = { ...NOTHING, hasContracts: true, hasPriced: true, hasValue: true };
+  const held = { ...NOTHING, hasContracts: true, hasPriced: true, lacksValue: true };
   expect(await corpusState(db)).toEqual(held);
+
+  // A zero is the total of what adds up to it, and only of that.
+  sqlite.exec(`INSERT INTO home_totals (id, contracts, value_eur, authorities, bidders, suspect, refreshed_at)
+               VALUES (1, 2, 0, 0, 0, 0, '2026-10-01')`);
+  contract('c:3', '5');
+  expect(await corpusState(db)).toEqual(held);
+  contract('c:4', '-5');
+  expect(await corpusState(db)).toEqual({ ...held, lacksValue: false });
+  sqlite.exec('DELETE FROM home_totals');
 
   const company = (id: string, kind: string) =>
     sqlite.exec(`INSERT INTO company_totals (bidder_id, name, kind, won_eur, contracts, authorities)

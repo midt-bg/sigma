@@ -749,6 +749,7 @@ export interface CompetitionTotals {
   singleOffer: number; // of those, awarded on a single offer (bids_received = 1)
   singleOfferShare: number; // 0 to 1, by contract count
   valueEur: number; // value over known-offer contracts (positive amount_eur only, the value-share basis)
+  valueKnown: boolean; // whether any of them has a value: without one, a zero valueEur is unknown
   singleOfferValueEur: number; // value of the single-offer subset (same basis)
   singleOfferValueShare: number; // 0 to 1, by value
 }

@@ -15,7 +15,7 @@ export type DataState = 'ready' | 'empty' | 'totals-missing' | 'search-missing' 
 // Contracts without a value make no company and no authority, so with them alone those lists are rightly empty.
 const MISSING = {
   contracts: (held) => held.hasContracts,
-  value: (held) => held.hasValue,
+  value: (held) => held.lacksValue,
   companies: (held) => held.hasPriced && (!held.hasCompanyTotals || held.hasListedCompanies),
   authorities: (held) => held.hasPriced,
   // Only some kinds of authority are ranked on the home page.
