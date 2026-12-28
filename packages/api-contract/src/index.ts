@@ -505,7 +505,7 @@ export interface CompanyTieNode {
   kind: 'company' | 'authority' | 'person';
   label: string;
   slug: string; // /companies/:slug | /authorities/:slug | /persons/:slug
-  valueEur: number; // the entity's total procurement — node size; 0 for a person
+  valueEur: number | null; // the entity's total procurement; null when no total is stored for it; 0 for a person
   hop: number; // 0 centre, 1 tied directly, 2 tied through a node of hop 1
   /** Set when the entity has published declared-interest links; the surface offers the /conflicts page. */
   conflictsHref: string | null;

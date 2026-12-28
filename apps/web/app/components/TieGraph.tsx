@@ -44,10 +44,16 @@ export function tieDescription(e: CompanyTieEdge): string {
       ? `${TIE_LABEL.declared_stake} — ${count(e.occurrences)} лица`
       : TIE_LABEL.declared_stake;
   }
-  if (e.kind === 'consortium')
-    return `${TIE_LABEL.consortium} — ${count(e.occurrences)} ${e.occurrences === 1 ? 'състав' : 'състава'} изпълнители, ${money(e.weightEur)} обща стойност на договорите`;
+  // The weight of a tie whose contracts have no value is stored as 0, which is not what they are worth.
+  if (e.kind === 'consortium') {
+    const value =
+      e.weightEur === 0
+        ? 'няма данни за стойността на договорите'
+        : `${money(e.weightEur)} обща стойност на договорите`;
+    return `${TIE_LABEL.consortium} — ${count(e.occurrences)} ${e.occurrences === 1 ? 'състав' : 'състава'} изпълнители, ${value}`;
+  }
   const n = e.occurrences > 1 ? ` — ${count(e.occurrences)} пъти` : '';
-  return `${TIE_LABEL[e.kind]}${n}, ${money(e.weightEur)}`;
+  return `${TIE_LABEL[e.kind]}${n}, ${e.weightEur === 0 ? 'няма данни за стойността' : money(e.weightEur)}`;
 }
 
 const KIND_WORD: Record<TieLayoutNode['kind'], string> = {
@@ -56,13 +62,15 @@ const KIND_WORD: Record<TieLayoutNode['kind'], string> = {
   person: 'лице',
 };
 
+const nodeValue = (n: TieLayoutNode) =>
+  n.valueEur == null ? 'няма данни за сумата' : money(n.valueEur);
 // A person wins nothing, so a person's box is never labelled with a sum.
 const nodeTitle = (n: TieLayoutNode) =>
-  n.kind === 'person' ? personName(n.name) : `${n.name}: ${money(n.valueEur)}`;
+  n.kind === 'person' ? personName(n.name) : `${n.name}: ${nodeValue(n)}`;
 const nodeAria = (n: TieLayoutNode) =>
   n.kind === 'person'
     ? `${personName(n.name)} — ${KIND_WORD.person}`
-    : `${n.name} — ${KIND_WORD[n.kind]}, ${money(n.valueEur)}`;
+    : `${n.name} — ${KIND_WORD[n.kind]}, ${nodeValue(n)}`;
 
 const pathD = (e: TieLayoutEdge) =>
   e.points.map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join(' ');

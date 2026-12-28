@@ -169,7 +169,7 @@ describe('a centre with more people and companies than the ring holds', () => {
     expect(net.edges.filter((e) => e.kind === 'role')).toHaveLength(13);
     // A reached company without a rollup row is drawn at zero, not left without a size.
     expect(net.nodes.find((n) => n.id === 'eik:200000001')?.valueEur).toBe(500);
-    expect(net.nodes.find((n) => n.id === 'eik:200000002')?.valueEur).toBe(0);
+    expect(net.nodes.find((n) => n.id === 'eik:200000002')?.valueEur).toBeNull();
   });
 });
 

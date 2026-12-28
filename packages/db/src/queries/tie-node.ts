@@ -18,7 +18,8 @@ export function companyNode(
     kind: 'company',
     label: entityName(cleanName(name), kind),
     slug,
-    valueEur: wonEur ?? 0,
+    // Null and not zero without a stored total: the rollup may only not have a row for it yet.
+    valueEur: wonEur,
     hop,
     // Only offered when the company actually has a published link — the declared-people section exists
     // on its page only then.
