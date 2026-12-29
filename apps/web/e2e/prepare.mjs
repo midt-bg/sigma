@@ -3,13 +3,15 @@
 // scripts/seed.sql, the extra ones of e2e/seed.sql, and the rollups the pages read. It has a directory of
 // its own, so the developer's local database is neither read nor changed.
 import { execFileSync } from 'node:child_process';
-import { globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, globSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
 const web = resolve(import.meta.dirname, '..');
-// The same directory as in playwright.config.ts.
+// The same directories as in playwright.config.ts.
 const STATE = '.wrangler/e2e-state';
+// A copy for the server with the assistant demo on: two servers cannot share one database.
+const DEMO_STATE = '.wrangler/e2e-demo-state';
 const wranglerBin = resolve(
   createRequire(import.meta.url).resolve('wrangler/package.json'),
   '../bin/wrangler.js',
@@ -47,4 +49,6 @@ const answer = d1('execute', 'sigma', '--json', '--file', records);
 const [total] = JSON.parse(answer.slice(answer.indexOf('['))).at(-1).results;
 if (total?.contracts !== 125)
   throw new Error(`Expected 125 contracts in the rollups, found ${total?.contracts}`);
+rmSync(resolve(web, DEMO_STATE), { recursive: true, force: true });
+cpSync(resolve(web, STATE), resolve(web, DEMO_STATE), { recursive: true });
 console.log('Browser check database: 125 invented contracts, rollups built.');

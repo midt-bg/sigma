@@ -1,0 +1,283 @@
+/* The assistant demo: its button, its panel and the conversation in both of its places. The file is loaded by
+   the demo itself, before app.css, so a rule that changes a shared component needs a more specific selector. */
+
+.assistant-dock-button {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  /* Below the backdrop of the open menu, which keeps the keyboard to itself; the panel too. */
+  z-index: 29;
+  box-sizing: border-box;
+  min-height: 48px;
+  padding: 14px var(--s-4);
+  border: 1px solid var(--paper);
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 0.875rem/1.3 var(--font-sans);
+  text-decoration: none;
+  cursor: pointer;
+}
+a.assistant-dock-button:visited {
+  color: var(--paper);
+}
+.assistant-dock-button:hover {
+  background: var(--accent);
+  color: var(--paper);
+}
+.assistant-dock-button:focus-visible,
+.assistant-dock button:focus-visible,
+.assistant-demo button:focus-visible,
+.assistant-demo input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* The accessibility button sits 420 px below the top, at the right edge; in a low window it reaches the corner. */
+@media (min-width: 761px) and (max-height: 560px) {
+  .assistant-dock-button {
+    right: 72px;
+  }
+}
+
+.assistant-dock {
+  position: fixed;
+  inset: auto 72px 88px auto;
+  z-index: 29;
+  width: 480px;
+  max-width: calc(100vw - 96px);
+  height: 720px;
+  /* Below the header of a page that is not scrolled, so that its buttons stay within reach. */
+  max-height: calc(100vh - 192px);
+  max-height: calc(100dvh - 192px);
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-elevate);
+}
+/* A low window has no room for both. */
+@media (max-height: 560px) {
+  .assistant-dock {
+    max-height: calc(100vh - 112px);
+    max-height: calc(100dvh - 112px);
+  }
+}
+.assistant-dock[open] {
+  display: flex;
+  flex-direction: column;
+}
+.assistant-dock header {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4);
+}
+.assistant-dock h2 {
+  flex: 1;
+  font-size: 1.25rem;
+}
+.assistant-dock header a {
+  font-size: 0.8125rem;
+  line-height: 24px;
+}
+.assistant-dock header button {
+  box-sizing: border-box;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 1.75rem/1 var(--font-sans);
+  cursor: pointer;
+}
+.assistant-dock-body {
+  flex: 1;
+  min-height: 0;
+  /* Positioned, so that the screen-reader-only texts scroll with it and do not stretch the panel. */
+  position: relative;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--s-4);
+}
+
+.assistant-demo-banner {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  border-block: 1px solid var(--accent);
+  background: var(--accent-bg);
+  color: var(--ink);
+  font: 600 0.8125rem/1.4 var(--font-sans);
+}
+.assistant-demo-page .assistant-demo-banner {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: var(--s-5) 0;
+}
+/* Room for the banner after the conversation: a sticky box leaves the screen together with its container. */
+.assistant-demo-page::after {
+  content: '';
+  display: block;
+  height: 10rem;
+}
+/* What gets the focus, or a new answer, stops below the banner and not under it. */
+html:has(.assistant-demo-page) {
+  scroll-padding-top: 8rem;
+}
+
+.assistant-demo-label {
+  margin: 0 0 var(--s-2);
+  color: var(--ink-soft);
+  font: 500 0.75rem/1.3 var(--font-mono);
+}
+.assistant-demo-questions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-5);
+  padding: 0;
+  list-style: none;
+}
+.assistant-demo-questions li {
+  margin: 0;
+}
+.assistant-demo-questions button {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--ink-soft);
+  background: transparent;
+  color: var(--ink);
+  font: 0.875rem/1.35 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+.assistant-demo-questions button:hover:enabled {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.assistant-demo button:disabled {
+  cursor: default;
+}
+
+.assistant-demo-turns {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.assistant-demo-turns > li {
+  margin: 0 0 var(--s-6);
+  overflow-wrap: break-word;
+}
+.assistant-demo-asked {
+  margin: 0 0 var(--s-4);
+  padding: var(--s-2) var(--s-3);
+  background: var(--paper-deep);
+  font-weight: 600;
+}
+.assistant-demo-turns h3 {
+  margin-bottom: var(--s-2);
+}
+.assistant-demo-sample {
+  font-weight: 600;
+}
+.assistant-demo-turns .totals {
+  margin: var(--s-5) 0;
+}
+/* A narrow panel on a wide screen: the shared components follow the width of the screen, not of the panel. */
+.assistant-dock .totals.totals {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.assistant-dock .totals .cell.cell {
+  padding: var(--s-3) var(--s-2) var(--s-3) 0;
+  border-right: 1px solid var(--rule);
+  border-bottom: 0;
+}
+.assistant-dock .totals .cell.cell:last-child {
+  border-right: 0;
+}
+.assistant-dock .totals .cell.cell + .cell {
+  padding-left: var(--s-2);
+}
+.assistant-dock .totals .cell .num {
+  font-size: 1.25rem;
+}
+.assistant-dock .totals .cell .label {
+  letter-spacing: 0;
+  text-transform: none;
+}
+@media (min-width: 601px) {
+  .assistant-dock .table-wrap thead th.num,
+  .assistant-dock .table-wrap thead th {
+    padding-right: var(--s-2);
+    letter-spacing: 0;
+    text-transform: none;
+    white-space: normal;
+  }
+  .assistant-dock .table-wrap tbody td.num,
+  .assistant-dock .table-wrap tbody td {
+    padding-right: var(--s-2);
+  }
+}
+
+.assistant-demo-form > div {
+  display: flex;
+  gap: var(--s-2);
+}
+.assistant-demo-form label {
+  display: block;
+  margin-bottom: var(--s-2);
+  font-weight: 600;
+}
+.assistant-demo-form input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--ink);
+  background: transparent;
+  color: var(--ink);
+  font: 1rem/1.3 var(--font-sans);
+}
+.assistant-demo-form button {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: var(--s-2) var(--s-4);
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 0.875rem/1.3 var(--font-sans);
+  cursor: pointer;
+}
+.assistant-demo-form button:hover:enabled {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+@media (max-width: 760px) {
+  /* The accessibility and the back-to-top buttons are on the right. */
+  .assistant-dock-button {
+    right: auto;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    left: 16px;
+  }
+  .assistant-dock {
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border: 0;
+  }
+}
+
+@media print {
+  .assistant-dock-button,
+  .assistant-dock[open] {
+    display: none;
+  }
+}

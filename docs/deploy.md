@@ -70,6 +70,7 @@ wrangler deploy --config build/server/wrangler.deploy.json      # изпраща
 | `SIGMA_REPORTS_NAME` | *(незададена → `sigma-reports`)* | собствено име на средата | render → R2 кофата на асистента (`REPORTS`) |
 | `SIGMA_VECTORIZE_NAME` | *(незададена → `sigma-assistant`)* | собствено име на средата | render → Vectorize индекса на асистента |
 | `SIGMA_SHIP_ENV` | `production` (committ-натите `namespace_id`) | `staging` | render → `namespace_id` на rate-limit binding-ите на web worker-а (собствен набор за staging и dev, защото id-тата са общи за акаунта) и `SIGMA_SHIP_ENV` на etl worker-а, по която контейнерът на декларациите проверява целевата база |
+| `SIGMA_ASSISTANT_DEMO_MODE` | *(незададена)* | *(незададена)* | само за Dev, стойност `mock`: render → `vars` на web worker-а (виж „Демо на асистента“) |
 | `SIGMA_SOURCE_COMMIT` | `github.sha` | `github.sha` | render → `[vars]` на etl worker-а; изграждането записва комита в `data_version` |
 
 > Секретите на etl worker-а се поставят в последната стъпка на деплоя, след самото качване. Между двете
@@ -96,6 +97,20 @@ Production задава само `SIGMA_D1_NAME` (слотът) и оставя 
 > name`←`SIGMA_REGISTRY_WORKFLOW_NAME`, `database_name`←`SIGMA_D1_NAME`; `database_id` идва от
 > sentinel-а `SIGMA_D1_ID`. Рендерът избира Workflow-а по `binding`, затова двете имена не могат да
 > се презапишат едно друго. `class_name`/`binding` никога не се променят.
+
+### Демо на асистента (само Dev)
+
+Демото показва как би изглеждал асистентът: готови въпроси и подготвени справки с измислени числа и
+организации. Няма модел, няма заявки към него и въпросите не напускат браузъра. По подразбиране е изключено.
+
+- **Включване:** задайте `SIGMA_ASSISTANT_DEMO_MODE=mock` до останалите променливи на Dev, при
+  `SIGMA_SHIP_ENV=dev`, и деплойнете web worker-а (`pnpm --filter @sigma/web run deploy`).
+- **Изключване:** махнете променливата и деплойнете отново. Без нея няма бутон, няма панел, а `/assistant`
+  връща 404.
+
+Рендерът спира с грешка, ако променливата е зададена при друга среда или има друга стойност. Не я пишете в
+`wrangler.jsonc` и не я добавяйте на ръка в Cloudflare. На продукционния адрес демото не се показва, дори
+променливата да е сложена (`apps/web/app/lib/assistant-demo/flag.ts`).
 
 ### Защо явни имена (запис на решение)
 

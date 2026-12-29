@@ -1,3 +1,4 @@
+import { lazy } from 'react';
 import { getDb } from '@sigma/db';
 import {
   Links,
@@ -17,6 +18,7 @@ import { SiteFooter } from './components/SiteFooter';
 import { AccessibilityWidget } from './components/AccessibilityWidget';
 import { ScrollToTop } from './components/ScrollToTop';
 import { ErrorPage } from './components/ErrorPage';
+import { assistantDemoEnabled } from './lib/assistant-demo/flag';
 import { getFooterCoverage, type FooterCoverage } from './lib/coverage';
 import { serializeJsonForScript } from './lib/json-ld';
 import { canonicalPathname } from './lib/canonical-path';
@@ -25,6 +27,10 @@ import { sigmaVersion } from './lib/meta';
 import { isD1Refusal, withDbRetry } from './lib/retry';
 import { useRouteFocus } from './lib/route-focus';
 import stylesheet from './app.css?url';
+
+// Downloaded only where the demo is on (lib/assistant-demo/flag.ts). There is no <Suspense>: the button is a part
+// of the page the server sends.
+const AssistantDemoDock = lazy(() => import('./components/assistant-demo/AssistantDemoDock'));
 
 // The editorial design uses a system serif/mono/sans stack (see app.css @theme) — no webfont request.
 // Brand favicons (white „С“ on the deep-red tile) live in /public; declare them so the head is explicit.
@@ -67,6 +73,8 @@ export async function loader({ context, request }: Route.LoaderArgs) {
     coverageUnavailable: coverage === null,
     origin: url.origin,
     budgetUrl: budgetUrl(context.cloudflare.env.BUDGET_URL),
+    // The key is absent without the demo, so the page stays exactly what it was.
+    ...(assistantDemoEnabled(context.cloudflare.env, request) && { assistantDemo: true as const }),
   };
 }
 
@@ -190,6 +198,7 @@ export default function App({ loaderData }: Route.ComponentProps) {
         budgetUrl={loaderData.budgetUrl}
       />
       <ScrollToTop />
+      {loaderData.assistantDemo && <AssistantDemoDock />}
       <AccessibilityWidget />
       <p className="sr-only" aria-live="polite">
         {routeAnnouncement}

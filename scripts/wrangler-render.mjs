@@ -10,6 +10,7 @@
 // `SIGMA_DECLARATIONS_BUCKET`, `SIGMA_SHIP_ENV`, `SIGMA_D1_NAME`,
 // `SIGMA_CSV_CACHE_NAME`, `SIGMA_REPORTS_NAME`, `SIGMA_VECTORIZE_NAME`) explicitly override
 // resource names for alternate environments while leaving committed names unchanged when unset.
+// `SIGMA_ASSISTANT_DEMO_MODE=mock` turns the assistant demo on, in Dev alone (docs/deploy.md).
 //
 // usage: node scripts/wrangler-render.mjs <path/to/wrangler.toml|jsonc>
 
@@ -62,6 +63,8 @@ if (!input) {
   process.exit(2);
 }
 
+const assistantDemoMode = assistantDemo(process.env.SIGMA_ASSISTANT_DEMO_MODE);
+
 const src = readFileSync(input, 'utf8');
 let out = src;
 const missing = [];
@@ -93,6 +96,7 @@ if (ext === '.json' || ext === '.jsonc') {
     vectorizeName: process.env.SIGMA_VECTORIZE_NAME || '',
     // Production is the committed config, so it renders exactly as before.
     shipEnv: process.env.SIGMA_SHIP_ENV === 'production' ? '' : process.env.SIGMA_SHIP_ENV || '',
+    assistantDemoMode,
   };
   if (Object.values(names).some(Boolean)) {
     out = renderJson(out, names);
@@ -196,6 +200,8 @@ function renderJson(text, names) {
       binding.namespace_id = ids[binding.name];
     }
   }
+  if (names.assistantDemoMode)
+    obj.vars = { ...obj.vars, SIGMA_ASSISTANT_DEMO_MODE: names.assistantDemoMode };
   return `${JSON.stringify(obj, null, 2)}\n`;
 }
 
@@ -270,6 +276,24 @@ function etlSchedule(value) {
   if (schedule !== 'on' && schedule !== 'off')
     throw new Error(`SIGMA_ETL_SCHEDULE must be on or off, got ${JSON.stringify(value)}`);
   return schedule;
+}
+
+/**
+ * SIGMA_ASSISTANT_DEMO_MODE: unset, the web config is rendered without the variable and the site has no demo;
+ * `mock` shows the assistant demo with invented data. It is for Dev alone: any other value or environment is
+ * refused, whichever config is being rendered.
+ */
+function assistantDemo(value) {
+  if (!value) return '';
+  if (value !== 'mock')
+    throw new Error(
+      `SIGMA_ASSISTANT_DEMO_MODE must be mock or unset, got ${JSON.stringify(value)}`,
+    );
+  if (process.env.SIGMA_SHIP_ENV !== 'dev')
+    throw new Error(
+      `SIGMA_ASSISTANT_DEMO_MODE is for SIGMA_SHIP_ENV=dev only, got ${JSON.stringify(process.env.SIGMA_SHIP_ENV ?? '')}`,
+    );
+  return value;
 }
 
 /**
