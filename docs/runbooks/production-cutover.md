@@ -165,26 +165,41 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      ```bash
      git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
        --format= <source_commit>..<таг> -- \
-       scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
+       scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../withdrawn.jsonl
+     echo "${PIPESTATUS[@]}"                               # 0 0; иначе спрете: историята не е прочетена
      ```
 
-     Всеки ред с `+` е връзка, която не трябва да е публична, и когато по-късен комит го е махнал: редът на
-     корекция е еднократен. Изключение е само спиране, махнато нарочно от `link-suppressions.jsonl`. Редът носи
-     само отпечатък (`fp`); ключът на връзката се намира в изградения слот със солта (`SUPPRESSION_SALT`):
+     Всеки ред в `../withdrawn.jsonl` е връзка, която не трябва да е публична, и когато по-късен комит го е махнал:
+     редът на корекция е еднократен. Изключение е само спиране, махнато нарочно от `link-suppressions.jsonl`. Редът
+     носи само отпечатък (`fp`); ключът на връзката се намира в изградения слот със солта, под която е записан. При
+     празен файл минете на следващата точка. Иначе, със `SUPPRESSION_SALT` и `SUPPRESSION_KEY_VERSION` от **една и съща**
+     версия:
 
      ```bash
-     wrangler d1 execute <изграден слот> --remote --json --command "SELECT link_key FROM interest_links" |
-       node -e "
-         const fps = new Set(process.argv.slice(1));
-         import('./scripts/cacbg/suppressions.mjs').then(async (m) => {
-           let text = '';
-           for await (const c of process.stdin) text += c;
-           for (const { link_key } of JSON.parse(text.slice(text.indexOf('[')))[0].results)
-             if (fps.has(m.fingerprint(link_key, process.env.SUPPRESSION_SALT))) console.log(link_key);
-         });" <fp> [<fp> …]
+     wrangler d1 execute <изграден слот> --remote --json --command "SELECT link_key FROM interest_links" > ../built.json
+     node -e "
+       const { readFileSync } = require('node:fs');
+       const { SUPPRESSION_SALT: salt, SUPPRESSION_KEY_VERSION: version } = process.env;
+       if ([salt, version].some((value) => (value || '') === '')) throw new Error('STOP: липсва SUPPRESSION_SALT или SUPPRESSION_KEY_VERSION');
+       const rows = readFileSync('../withdrawn.jsonl', 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line));
+       const keys = JSON.parse(readFileSync('../built.json', 'utf8'))[0].results.map((row) => row.link_key);
+       const fps = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
+       if (fps.size === 0 || keys.length === 0) throw new Error('STOP: няма какво да се свери под key_version ' + version);
+       import('./scripts/cacbg/suppressions.mjs').then((m) => {
+         const found = keys.map((key) => [m.fingerprint(key, salt), key]).filter(([fp]) => fps.has(fp));
+         for (const [fp, key] of found) console.log('FOUND', fp, key);
+         console.log('key_version', version, 'fingerprints', fps.size, 'found', found.length);
+         console.log('all versions', [...new Set(rows.map((row) => String(row.key_version)))].join(' '));
+       });"
      ```
 
-     Отпечатък без ключ в слота значи, че връзката там и не е изградена.
+     Пуснете `node -e` за **всяка** версия от `all versions`, със солта от нея. Командата сверява само своята версия:
+     редовете под друга сол не дават грешка, а просто не се намират. Ако солта на някоя версия не е достъпна или версия
+     не е сверена, **не превключвайте**.
+
+     Отпечатък, който не е намерен, значи, че връзката там не е изградена — само ако солта е вярната. При `found 0` я
+     докажете: същата команда с ключовете на живия слот в `../built.json` или с ключ от сигнала трябва да намери поне
+     един. Без такова доказателство версията не е сверена. Накрая изтрийте `../withdrawn.jsonl` и `../built.json`.
    - На двата слота: `SELECT link_key FROM interest_links WHERE status = 'suppressed'`. Всеки ключ, спрян в
      живия, но не в изградения, е спешно спиране направо в живия слот.
    - За всяка такава връзка: UPDATE-ът от спешното спиране, но в **изградения** слот. После проверка, че

@@ -154,14 +154,21 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
 `has_persons` е 0 или `persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
 Датата в `SINCE` е точно в този вид: при неразбрана дата git не дава грешка, а празен отговор.
 
-- **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите.
-  Отпечатъците от двата списъка (целите, на последния `main`, и редовете от `git log`) се намират в слота с
-  командата от [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4,
-  стъпка 2. Редът на корекция е еднократен и се трие след внедряването, затова добавете и **всички** корекции от
-  историята на списъка (`../corrections.jsonl`, командата е в раздел 4, стъпка 10). Групирайте отпечатъците по
-  `key_version` и сверете всяка група със солта от нейната версия: с друга сол запис не дава грешка, а просто не
-  съвпада. Всеки намерен ключ и всеки ключ от `suppressed.json` трябва там да е `suppressed` или да липсва. Ако
-  някоя сол не е достъпна или група не е сверена, не превключвайте.
+- **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите. Редът на
+  корекция е еднократен и се трие след внедряването, затова се взема цялата история на двата списъка:
+
+  ```bash
+  git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+    --format= FETCH_HEAD -- \
+    scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../withdrawn.jsonl
+  echo "${PIPESTATUS[@]}"                                 # 0 0; иначе спрете: историята не е прочетена
+  ```
+
+  Сверете `../withdrawn.jsonl` с предишния слот по
+  [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4, стъпка 2, от командата
+  за `../built.json` нататък: за **всяка** `key_version`, със солта от нейната версия. Всеки намерен ключ и всеки ключ
+  от `suppressed.json` трябва там да е `suppressed` или да липсва. Ако някоя сол не е достъпна или версия не е
+  сверена, не превключвайте.
 - **Time Travel:** копието не може да се прегледа предварително, а кога едно оттегляне е стигнало точно до тази база,
   не е записано никъде накуп. Затова Time Travel е допустим **само ако никога нищо не е оттегляно или коригирано**:
   - `suppressed.json` от раздел 1 е с 0 реда и не е имало спешно спиране направо в базата, дори вече отменено;
@@ -289,7 +296,26 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
 
    GitHub Deploy не става: `deploy.yml` не подава `SIGMA_ETL_SCHEDULE` и винаги връща графика. Остава ръчното
    внедряване от [deploy.md](../deploy.md), от чист checkout, с Docker, токена на production, `SUPPRESSION_SALT` и
-   `SUPPRESSION_KEY_VERSION`. **С паркиран график то не е пробвано.** Изпълнявайте ред по ред:
+   `SUPPRESSION_KEY_VERSION`. **С паркиран график то не е пробвано.**
+
+   Първо изберете комита: той трябва да смята **версията на данните в слота**.
+
+   ```bash
+   wrangler d1 execute <слот, който ще обслужва> --remote --command "SELECT version FROM data_version WHERE id = 1"
+   git show FETCH_HEAD:packages/db/data-version.json | grep '"version"'          # main
+   ```
+
+   - **Същата като в `main`:** комит от `main` с поправките и със сегашните списъци.
+   - **Друга** (след връщане от голяма промяна): кодът от `main` не може да пише в този слот и проверката по-долу
+     отказва. Вземете комита, до който е върнат web: неговият ETL е писал в слота. Става само ако `listed` минава за
+     него и `git diff <SHA от SIGMA_SOURCE_COMMIT> <SHA за внедряване> -- apps/etl/wrangler.toml` не показва разлика в
+     `[[migrations]]`: миграция на Durable Object не се връща.
+   - **Няма такъв комит:** ETL остава паркиран, а слотът обслужва без обновяване. Стъпки 4, 5 и 11 отпадат; никой
+     `sigma-*` ход не се пуска на ръка. Обновяването се връща с ново пълно изграждане в другия слот и превключване
+     ([production-cutover.md](production-cutover.md)). То изтрива повреденото състояние там: запазете преди това
+     нужното за разследването.
+
+   Изпълнявайте ред по ред:
 
    ```bash
    env | grep '^SIGMA_'                                   # празно
@@ -304,9 +330,10 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    node scripts/release-schema.mjs plan "$SIGMA_D1_NAME"  # „0 to mark, 0 to apply, 0 refused“ и „OK“
    node scripts/wrangler-render.mjs apps/etl/wrangler.toml
    grep '^crons' apps/etl/wrangler.deploy.toml            # crons = []
-   bash scripts/d1-file.sh "$SIGMA_D1_NAME" ../../scripts/seed-state-owned.sql
-   bash scripts/d1-file.sh "$SIGMA_D1_NAME" ../../scripts/seed-authority-registers.sql
-   pnpm --filter @sigma/etl run deploy
+   for list in seed-state-owned seed-authority-registers; do   # само списъците на този комит: по-старият няма втория
+     [ ! -f "scripts/$list.sql" ] || bash scripts/d1-file.sh "$SIGMA_D1_NAME" "../../scripts/$list.sql" || echo "STOP: $list"
+   done
+   pnpm --filter @sigma/etl run deploy                    # само без STOP по-горе
    ```
 
    При друг отговор спрете: ETL остава паркиран до поправка напред, а стъпки 4, 5 и 11 чакат. Накрая, и след
@@ -420,8 +447,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
     `registry_refresh_complete`. Тикът в 03 UTC не доказва нищо: в него може да няма събитие и при работещ график.
     Ако `etl_scheduled` липсва, вижте графика и грешките при стартиране; `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
-    Изтрийте `../suppressed.json`, `../suppressed-2.json`, `../published.json` и `../corrections.jsonl`: в тях има
-    ключове или отпечатъци на лица.
+    Изтрийте `../suppressed.json`, `../suppressed-2.json`, `../published.json`, `../corrections.jsonl`,
+    `../withdrawn.jsonl`, `../built.json` и `../etl-list.jsonl`: в тях има ключове или отпечатъци на лица.
 
 ## Закъсняло обновяване
 

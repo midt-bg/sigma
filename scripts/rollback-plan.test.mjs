@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { COMMANDS, main, parseArgs, readHistory } from './rollback-plan.mjs';
 import { TAKEDOWN_LISTS } from './release-readiness.mjs';
+import { fingerprint } from './cacbg/suppressions.mjs';
 
 const runbook = readFileSync(
   new URL('../docs/runbooks/release-rollback.md', import.meta.url),
@@ -513,7 +514,11 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
     git('merge', '-q', '--no-ff', '--no-commit', other);
     fill('');
     git('commit', '-q', '-a', '-m', 'test: merge');
-    // The runbooks read the same history by hand: their commands are run as they are written there, up to HEAD.
+    // The runbooks read the same history by hand: their commands are run as they are written there. The copy and
+    // the deployed commit are the first one, the line came after them, and only the fetched main holds it.
+    const end = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '--detach', start);
+    writeFileSync(join(dir, '.git/FETCH_HEAD'), `${end}\t\tbranch 'main' of test\n`);
     const commands = ['data-corruption.md', 'production-cutover.md']
       .map((name) => readFileSync(new URL(`../docs/runbooks/${name}`, import.meta.url), 'utf8'))
       .join('\n')
@@ -523,14 +528,20 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
       .map((line) =>
         line
           .trim()
-          .replace(/(\S+\.\.)?FETCH_HEAD|<\S+>\.\.<\S+>/, 'HEAD')
+          .replace('<source_commit>..<таг>', `${start}..${end}`)
           .replace(/ > \S+$/, ''),
       );
-    assert.equal(commands.length, 4);
+    assert.equal(commands.length, 5);
+    assert.doesNotMatch(commands.join('\n'), /</);
     const seen = () => {
-      assert.equal(ever(), true);
+      assert.equal(readHistory({ from: end, to: start, cwd: dir }).takedownsEver, true);
+      const env = { ...process.env, BASE: start };
       for (const command of commands)
-        assert.match(execFileSync('bash', ['-c', command], { cwd: dir, encoding: 'utf8' }), /\{\}/);
+        assert.match(
+          execFileSync('bash', ['-c', command], { cwd: dir, encoding: 'utf8', env }),
+          /\{\}/,
+          command,
+        );
     };
     for (const setting of ['off', 'combined', 'dense-combined', 'first-parent', 'separate']) {
       git('config', 'log.diffMerges', setting);
@@ -540,6 +551,58 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
     git('config', 'log.follow', 'true');
     writeFileSync(join(dir, '.git/info/attributes'), '*.jsonl -diff\n');
     seen();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the runbook looks for a withdrawn link under the salt of its own version', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rollback-plan-'));
+  try {
+    const runbook = readFileSync(
+      new URL('../docs/runbooks/production-cutover.md', import.meta.url),
+      'utf8',
+    );
+    const [, script] = /^ *(node -e "\n[^"]*withdrawn\.jsonl[^"]*")$/m.exec(runbook);
+    const checkout = join(dir, 'checkout');
+    mkdirSync(join(checkout, 'scripts/cacbg'), { recursive: true });
+    copyFileSync(
+      new URL('./cacbg/suppressions.mjs', import.meta.url),
+      join(checkout, 'scripts/cacbg/suppressions.mjs'),
+    );
+    const row = (key, salt, key_version) =>
+      JSON.stringify({ fp: fingerprint(key, salt), key_version });
+    const write = (name, text) => writeFileSync(join(dir, name), text);
+    write('withdrawn.jsonl', `${row('a|1', 'old', '1')}\n${row('b|2', 'new', '2')}\n`);
+    const built = (keys) =>
+      write('built.json', JSON.stringify([{ results: keys.map((link_key) => ({ link_key })) }]));
+    built(['a|1', 'b|2', 'c|3']);
+    const look = (SUPPRESSION_SALT, SUPPRESSION_KEY_VERSION) => {
+      const env = { ...process.env, SUPPRESSION_SALT, SUPPRESSION_KEY_VERSION };
+      const found = spawnSync('bash', ['-c', script], { cwd: checkout, encoding: 'utf8', env });
+      return { status: found.status, out: found.stdout, err: found.stderr };
+    };
+    for (const [key, salt, version] of [
+      ['a|1', 'old', '1'],
+      ['b|2', 'new', '2'],
+    ])
+      assert.deepEqual(look(salt, version), {
+        status: 0,
+        out: `FOUND ${fingerprint(key, salt)} ${key}\nkey_version ${version} fingerprints 1 found 1\nall versions 1 2\n`,
+        err: '',
+      });
+    // Another salt finds nothing and says so; a version without rows, no salt and an empty slot are refused.
+    assert.match(look('new', '1').out, /^key_version 1 fingerprints 1 found 0$/m);
+    for (const [salt, version] of [
+      ['new', '3'],
+      ['', '2'],
+      ['new', ''],
+    ])
+      assert.match(look(salt, version).err, /STOP: /);
+    built([]);
+    const empty = look('new', '2');
+    assert.equal(empty.status, 1);
+    assert.match(empty.err, /STOP: /);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
