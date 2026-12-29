@@ -29,17 +29,23 @@
 ## 1. Запишете състоянието, преди да променяте каквото и да е
 
 ```bash
-curl -fsS https://sigma.midt.bg/health > ../health.json                 # извън хранилището
+curl -fsS https://sigma.midt.bg/health > ../health.json.tmp && mv ../health.json.tmp ../health.json   # извън хранилището
 wrangler d1 time-travel info <жив слот>                          # bookmark на сегашното състояние
 wrangler d1 execute <жив слот> --remote --command \
   "SELECT run_started_at, decided_at, verdict, checks, window_from, window_to FROM refresh_verdict ORDER BY decided_at DESC LIMIT 20"
 wrangler d1 execute <жив слот> --remote --json --command \
-  "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed.json   # извън хранилището
-node -p "JSON.parse(require('node:fs').readFileSync('../suppressed.json', 'utf8'))[0].results.length"
+  "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed.json.tmp &&   # извън хранилището
+  node -p "JSON.parse(require('node:fs').readFileSync('../suppressed.json.tmp', 'utf8'))[0].results.length" &&
+  mv ../suppressed.json.tmp ../suppressed.json
 ```
 
-Последният ред трябва да даде число (и 0 е отговор). **При грешка не продължавайте:** след връщане този списък вече
-го няма откъде да се вземе. „no such table: refresh_verdict“ значи само, че в този слот още няма проверен ход.
+Последната команда трябва да даде число (и 0 е отговор) и да свърши без грешка. **Иначе не продължавайте:** след
+връщане този списък вече го няма откъде да се вземе. Ако `../suppressed.json` от същия случай вече съществува, не я
+повтаряйте: след раздел 2 в него са събрани и по-късните спирания. „no such table: refresh_verdict“ значи само, че в
+този слот още няма проверен ход.
+
+Във всички наръчници списъците се записват първо като `….tmp` и се преместват с `mv` само след успешна команда.
+Прекъснат запис така не оставя наполовина записан списък. Не заменяйте това с пряко `>` върху готовия файл.
 
 Запишете и часа по UTC, живия слот (`SIGMA_D1_NAME` на средата), един-два конкретни примера с очакваната
 стойност от източника и **последния момент, в който данните със сигурност са били верни**. Без този момент
@@ -126,112 +132,84 @@ Time Travel не може да се избере разумно.
 новите ключове към първия списък:
 
 ```bash
+rm -f ../suppressed-live.json
 wrangler d1 execute <жив слот> --remote --json --command \
-  "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed-live.json
+  "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed-live.json.tmp &&
+  mv ../suppressed-live.json.tmp ../suppressed-live.json
 node -e "
-  const { readFileSync, writeFileSync } = require('node:fs');
+  const { readFileSync, renameSync, writeFileSync } = require('node:fs');
   const [first, now] = ['../suppressed.json', '../suppressed-live.json'].map((file) =>
     JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key));
   const all = [...new Set([...first, ...now])];
-  writeFileSync('../suppressed.json', JSON.stringify([{ results: all.map((link_key) => ({ link_key })) }]));
+  writeFileSync('../suppressed.json.tmp', JSON.stringify([{ results: all.map((link_key) => ({ link_key })) }]));
+  renameSync('../suppressed.json.tmp', '../suppressed.json');
   console.log('first', first.length, 'now', now.length, 'all', all.length);"
 ```
 
 Минава само при ред `first … now … all …`. При грешка връщане няма: първият списък остава какъвто е бил, повторете
-двете команди. Ключ от първия списък не се маха, и когато вече не е спрян. Оттук нататък `suppressed.json` е общият
-списък. **Сверка по раздел 3, направена преди това четене, не важи, също и подадената в плана като
-`--target-checked yes`: повторете я цялата с общия списък.** Ако после нещо пак е писало в живия слот, повторете и
-четенето, и сверката.
+командите. Ключ от първия списък не се маха, и когато вече не е спрян. Оттук нататък `suppressed.json` е общият
+списък и само по него се проверява условието в раздел 3. Ако после нещо пак е писало в живия слот, повторете и
+четенето, и проверката на условието.
 
 ## 3. Изберете път за връщане
 
 | положение | път | какво се губи |
 |---|---|---|
 | Договорите са верни, грешат само обобщенията | пълно преизчисление ([refresh-failure.md](refresh-failure.md#разминаване-което-не-се-лекува-само)) | нищо |
-| Повредата е дошла **с превключване** на слот или след него, предишният слот е здрав и раздел 2 е изпълнен | **връщане на слота** ([release-rollback.md](release-rollback.md), стъпки 3–4) | всичко, записано след превключването, докато обновяването не го навакса |
-| Живият слот е бил здрав до **известен момент** в срока на Time Travel, раздел 2 е изпълнен и **никога нищо не е оттегляно** (по-долу) | **Time Travel** (по-долу) | всички записи в базата след този момент |
+| Повредата е дошла **с превключване** на слот или след него, предишният слот е здрав, раздел 2 е изпълнен и **никога нищо не е оттегляно** (по-долу) | **връщане на слота** ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпки 3–5: и кешът, веднага) | всичко, записано след превключването, докато обновяването не го навакса; дотогава връзка, която сега е `held` или `withdrawn` или вече не се строи, може пак да е публикувана |
+| Живият слот е бил здрав до **известен момент** в срока на Time Travel, раздел 2 е изпълнен и **никога нищо не е оттегляно** (по-долу) | **Time Travel** (по-долу), после веднага кешът | всички записи в базата след този момент; за връзките важи същото |
+| Едно от двете по-горе, но **някога нещо е оттегляно, коригирано или спирано** | пълно изграждане в празния слот и превключване ([production-cutover.md](production-cutover.md)) | нищо, но трае часове |
 | Грешен е самият източник или правилото за изчисление | поправка в кода, после пълно изграждане и превключване ([production-cutover.md](production-cutover.md)) | нищо, но трае часове |
 | Няма успешен край по раздел 2 или не е ясно кога е започнало | пълно изграждане; не гадайте момент за Time Travel | нищо, но трае часове |
 
 ### Първо: оттеглените данни
 
-Сверката важи само с общия `suppressed.json` от
-[края на раздел 2](#накрая-прочетете-спрените-връзки-отново). Направена по-рано, тя е предварителна и се повтаря.
+Предишният слот и копието от Time Travel връщат всичко, спряно след **техния** момент, а `wrangler rollback` връща и
+стария ключ на кеша, под който може да има страници отпреди спирането. Правилото за трите е едно: `wrangler rollback`,
+само на web или към друг слот, и Time Travel са позволени **само ако никога нищо не е оттегляно, коригирано или
+спирано**. Проверява се след края на раздел 2 и трябва да е изпълнено всичко:
 
-Копието връща всичко, оттеглено след **неговия** момент. За Time Travel важи само условието му по-долу. При слот
-моментът е този, в който той е спрял да се обновява, и може да е много преди последния здрав момент. Намерете го:
-
-```bash
-wrangler d1 execute <предишен слот> --remote --command \
-  "SELECT (SELECT built_at FROM data_version WHERE id = 1) AS built, (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT COUNT(*) FROM sqlite_master WHERE name = 'rp_generation') AS has_persons"
-wrangler d1 execute <предишен слот> --remote --command \
-  "SELECT MAX(published_at) AS persons FROM rp_generation"      # само ако has_persons е 1
-git rev-parse --is-shallow-repository                         # false
-git fetch origin main
-SINCE=<секунда преди момента на копието, напр. 2026-01-31T04:59:59Z>
-BASE=$(git rev-list -1 --first-parent --before="$SINCE" FETCH_HEAD); echo "$BASE"   # празно: спрете
-git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
-  --format= "$BASE"..FETCH_HEAD -- scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
-```
-
-Командата показва всичко, влязло в `main` след копието, също и оттегляне, записано в клон **преди** него и слято
-след него. Само по датата на записа (`git log --since`) то се пропуска.
-
-Ако `built` е след превключването, слотът вече е изграден наново и не е предишният: не го връщайте. Ако
-`has_persons` е 0 или `persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
-Датата в `SINCE` е точно в този вид: при неразбрана дата git не дава грешка, а празен отговор.
-
-- **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите. Редът на
-  корекция е еднократен и се трие след внедряването, затова се взема цялата история на двата списъка:
+- общият `suppressed.json` от [края на раздел 2](#накрая-прочетете-спрените-връзки-отново) е с 0 реда (`all 0`);
+- не е имало спешно спиране направо в базата, дори вече отменено, нито друго оттегляне или корекция на публични данни;
+- двата списъка са били празни винаги, а не само сега. От пълен checkout:
 
   ```bash
+  git rev-parse --is-shallow-repository                 # false
+  git fetch origin main
   git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
     --format= FETCH_HEAD -- \
-    scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../withdrawn.jsonl
-  echo "${PIPESTATUS[@]}"                                 # 0 0; иначе спрете: историята не е прочетена
+    scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | grep '^[-+][^-+]'
+  echo "${PIPESTATUS[@]}"                               # 0 1 и нито един ред над него
   ```
 
-  При празен файл сверете само ключовете от `suppressed.json`. Иначе сверете `../withdrawn.jsonl` с ключовете на
-  **предишния** слот (те отиват в `../built.json`) по
-  [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4, стъпка 2, от командата
-  за `../built.json` нататък: за **всяка** `key_version`, със солта от нейната версия. Всеки намерен ключ и всеки ключ
-  от `suppressed.json` трябва там да е `suppressed` или да липсва. За всеки друг пуснете в предишния слот команда 1 от
-  [спешното спиране](related-persons-suppression.md#urgent-takedown-cannot-wait-for-a-ship) и сверете наново. Изключение
-  е само спиране, махнато нарочно от `link-suppressions.jsonl`. Ако някоя сол не е достъпна или версия не е сверена,
-  не превключвайте.
+  `0 1` значи, че git е прочел историята и в нея няма нито един добавен или махнат ред. Всеки друг отговор е отказ.
 
-  Спряната връзка не стига: сумата ѝ в търсенето и името на роднината в профилите се пазят отделно, а спирането на
-  ръка не ги променя. Затова **винаги**, и когато всички ключове вече са `suppressed`, пуснете в предишния слот
-  команди 2 и 3 оттам. Ако команда 2 даде грешка или команда 3 не даде три нули, не превключвайте. Само слот изобщо
-  без таблица `interest_links` няма какво да чисти. В по-стар слот може да липсва само `person_relatives` или `company_links`
-  (`SELECT name FROM sqlite_master WHERE name IN ('person_relatives', 'company_links')`): тогава махнете от двете
-  команди единствено частите за липсващата таблица, останалите са задължителни.
-- **Time Travel:** копието не може да се прегледа предварително, а кога едно оттегляне е стигнало точно до тази база,
-  не е записано никъде накуп. Затова Time Travel е допустим **само ако никога нищо не е оттегляно или коригирано**:
-  - общият `suppressed.json` от края на раздел 2 е с 0 реда (`all 0`) и не е имало спешно спиране
-    направо в базата, дори вече отменено;
-  - двата списъка са били празни винаги, а не само сега. От пълен checkout:
+**Иначе спрете.** И едно спиране затваря тези пътища, колкото и старо да е; съмнението също. Изключения и сверка на
+отделни ключове в старото копие няма. Остават:
 
-    ```bash
-    git rev-parse --is-shallow-repository                 # false
-    git fetch origin main
-    git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
-      --format= FETCH_HEAD -- \
-      scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | grep '^[-+][^-+]'
-    echo "${PIPESTATUS[@]}"                               # 0 1 и нито един ред над него
-    ```
-
-    `0 1` значи, че git е прочел историята и в нея няма нито един добавен или махнат ред. Всеки друг отговор е отказ.
-
-  Има ли дори едно оттегляне или корекция, Time Travel няма, колкото и старо да е то: пътят е пълно изграждане
-  ([production-cutover.md](production-cutover.md)): то прилага списъците от своя комит, а спряното сверява Фаза 4, стъпка 2.
-- **Несверен ключ, друго оттеглено съдържание или съмнение:** спрете и следвайте
-  [„Връщане след оттегляне“](release-rollback.md#връщане-след-оттегляне) вместо обичайните стъпки.
+- **данните в живия слот са верни, а грешен е кодът на web** →
+  [„Връщане след оттегляне“](release-rollback.md#връщане-след-оттегляне): нов build върху живия слот, с нов ключ на кеша;
+- **данните са повредени** → пълно изграждане в празния слот ([production-cutover.md](production-cutover.md)): то прилага
+  списъците от своя комит, а спряното сверява Фаза 4, стъпка 2.
 
 ### Връщане на слот или Time Travel
 
+Важи само при изпълнено условие по-горе.
+
 - **Слотът е по-безопасният избор, когато е възможен:** нищо не се презаписва, а повреденото състояние остава
   за разследване. Предишният слот обаче не се обновява след превключването и трябва да се догони (раздел 4).
+- **Моментът на копието** е нужен за догонването (раздел 4, стъпка 4). При Time Travel е моментът на bookmark-а. При
+  слот е този, в който той е спрял да се обновява, и може да е много преди последния здрав момент:
+
+  ```bash
+  wrangler d1 execute <предишен слот> --remote --command \
+    "SELECT (SELECT built_at FROM data_version WHERE id = 1) AS built, (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT COUNT(*) FROM sqlite_master WHERE name = 'rp_generation') AS has_persons"
+  wrangler d1 execute <предишен слот> --remote --command \
+    "SELECT MAX(published_at) AS persons FROM rp_generation"      # само ако has_persons е 1
+  ```
+
+  Ако `built` е след превключването, слотът вече е изграден наново и не е предишният: не го връщайте. Ако
+  `has_persons` е 0 или `persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
 - **Данните и кодът се връщат заедно,** ако версията на данните е различна: `data_version` на слота трябва да
   е тази, с която работи върнатият web.
 - **Time Travel връща цялата база,** не една таблица. Връщат се и лицата, регистърът, журналът на
@@ -242,7 +220,7 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
 
 ### Time Travel, стъпка по стъпка
 
-1. Уверете се, че раздел 2 още важи. Запишете два bookmark-а:
+1. Уверете се, че раздел 2 и условието по-горе още важат. Запишете два bookmark-а:
 
    ```bash
    wrangler d1 time-travel info <жив слот>                       # сегашният: обратният път
@@ -258,7 +236,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    ```
 
    При грешка или прекъсната връзка не продължавайте, докато примерите от раздел 1 не покажат коя версия на
-   данните е в базата.
+   данните е в базата. **Веднага след възстановяването изчистете кеша**
+   ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 5), преди всичко друго.
 4. Сверете схемата с кода:
 
    ```bash
@@ -272,13 +251,18 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
 
 Графикът остава паркиран до стъпка 11.
 
-1. Проверете на ръка примерите от раздел 1 направо в базата, преди да ги търсите на сайта.
+1. След връщане на слот или база кешът вече трябва да е изчистен
+   ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 5). Ако не е, изчистете го сега, преди всичко
+   друго: стъпки 4 и 5 траят часове. После проверете на ръка примерите от раздел 1 направо в базата, преди да ги
+   търсите на сайта.
 2. **Спешните оттегляния и корекции да са във внедрения ETL.** Ходът на декларациите строи връзките наново с кода и
    списъците от **своята** версия. Прочетете и слота, който ще обслужва:
 
    ```bash
+   rm -f ../suppressed-2.json
    wrangler d1 execute <слот, който ще обслужва> --remote --json --command \
-     "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed-2.json
+     "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed-2.json.tmp &&
+     mv ../suppressed-2.json.tmp ../suppressed-2.json
    ```
 
    Вижте какво е внедрено. С `--json`, защото без него SHA е съкратен:
@@ -297,14 +281,17 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
      local fix lists=(scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl)
      [[ $1 =~ ^[0-9a-f]{40}$ ]] || { echo 'STOP: иска се пълен SHA'; return 1; }
      git fetch origin main || { echo 'STOP: main не е изтеглен'; return 1; }
-     git cat-file blob "$1:${lists[0]}" > ../etl-list.jsonl || { echo 'STOP: списъкът не се чете'; return 1; }
+     git cat-file blob "$1:${lists[0]}" > ../etl-list.jsonl.tmp && mv ../etl-list.jsonl.tmp ../etl-list.jsonl || { echo 'STOP: списъкът не се чете'; return 1; }
      git diff --quiet --no-ext-diff --no-textconv "$1" FETCH_HEAD -- "${lists[@]}" || { echo 'STOP: списъците не са като в main'; return 1; }
      [ -z "$(git rev-list --full-history "$1"..FETCH_HEAD -- "${lists[1]}" || echo error)" ] || { echo 'STOP: в main има по-нова корекция'; return 1; }
      for fix in "${@:2}"; do
        git merge-base --is-ancestor "$fix" "$1" || { echo "STOP: поправката $fix не е в този комит"; return 1; }
      done
-     git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
-       --format= "$1" -- "${lists[1]}" | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../etl-corrections.jsonl
+     (
+       set -o pipefail
+       git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+         --format= "$1" -- "${lists[1]}" | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../etl-corrections.jsonl.tmp
+     ) && mv ../etl-corrections.jsonl.tmp ../etl-corrections.jsonl || { echo 'STOP: историята на корекциите не се чете'; return 1; }
      node -e "
        const { readFileSync } = require('node:fs');
        const salt = process.env.SUPPRESSION_SALT;
@@ -413,7 +400,7 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    `sigma-declarations`: първо внедрете ETL наново по тази стъпка.
 4. **Догонете целия период**, и след слот, и след Time Travel. Обичайният ход стига най-много 21 дни назад и
    записва като дължим само отрязания прозорец: по-старите дни се губят без следа. Нека N е броят дни от 3 дни
-   преди момента на копието до днес, включително. Ако N е над 21:
+   преди [момента на копието](#връщане-на-слот-или-time-travel) до днес, включително. Ако N е над 21:
 
    ```bash
    wrangler workflows trigger sigma-refresh '{"maxWindowDays": <N>}'
@@ -446,8 +433,9 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    Това **не** доказва, че няма пропуснати дни. И стъпка 4 не доказва пълнота докрай: втори файл от същия вид за
    деня се пропуска и при ненулев брояч, затова сверете с източника и броя на файловете за всеки ден.
 7. `node scripts/post-deploy-check.mjs https://sigma.midt.bg --commit <sha на обслужвания web код> --strict`.
-8. **Кешът.** Връщането на данните не чисти страниците в кеша на края: те стоят до изтичането си, най-много 6
-   часа. Изчистете кеша на зоната ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 5).
+8. **Кешът, още веднъж.** Първото чистене е веднага след връщането, не тук. Сега изчистете страниците с данните отпреди
+   догонването: иначе стоят до изтичането си, най-много 6 часа ([release-rollback.md](release-rollback.md#стъпки-в-този-ред),
+   стъпка 5).
 9. **CSV.** `/contracts.csv`, `/companies.csv` и `/authorities.csv` без филтър са файлове в R2 с ключ от
    `home_totals.refreshed_at`; ходът мести ключа. `/plans.csv` се чете направо от D1. Изтеглете и четирите
    (`/plans.csv` и с `?tab=plans`) и проверете примерите. Ако повредата е била в първите три, минете и
@@ -461,11 +449,15 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
 
     ```bash
     git fetch origin main
-    git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
-      --format= HEAD FETCH_HEAD -- scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../corrections.jsonl
-    echo "${PIPESTATUS[@]}"                               # 0 0; иначе спрете: историята не е прочетена
+    rm -f ../corrections.jsonl ../published.json
+    (
+      set -o pipefail
+      git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+        --format= HEAD FETCH_HEAD -- scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../corrections.jsonl.tmp
+    ) && mv ../corrections.jsonl.tmp ../corrections.jsonl && echo saved   # без „saved“ спрете: историята не е прочетена
     wrangler d1 execute <обслужван слот> --remote --json --command \
-      "SELECT link_key, status FROM interest_links WHERE status <> 'suppressed'" > ../published.json
+      "SELECT link_key, status FROM interest_links WHERE status <> 'suppressed'" > ../published.json.tmp &&
+      mv ../published.json.tmp ../published.json
     node -e "
       const { readFileSync } = require('node:fs');
       const shallow = require('node:child_process').execSync('git rev-parse --is-shallow-repository', { encoding: 'utf8' });
@@ -514,8 +506,9 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
     Ако `etl_scheduled` липсва, вижте графика и грешките при стартиране; `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
     Изтрийте `../suppressed.json`, `../suppressed-live.json`, `../suppressed-2.json`, `../published.json`,
-    `../corrections.jsonl`, `../withdrawn.jsonl`, `../built.json`, `../live.json`, `../etl-list.jsonl` и
-    `../etl-corrections.jsonl`: в тях има ключове или отпечатъци на лица. Изтрийте и `../health.json`.
+    `../corrections.jsonl`, `../withdrawn.jsonl`, `../built.json`, `../live.json`, `../etl-list.jsonl`,
+    `../etl-corrections.jsonl` и останалите от тях `….tmp`: в тях има ключове или отпечатъци на лица. Изтрийте и
+    `../health.json`.
     Прегледайте редовете, добавени в стъпка 2 само заради `MISSING`. Ред се маха с отделна промяна, ако записите ви
     показват, че никой не е искал спирането: следващият ход на декларациите проверява връзката наново.
 

@@ -35,17 +35,12 @@ const LARGE = {
   'target-slot': 'sigma-green',
   'target-slot-id': uuid('2'),
   withdrawals: 'none',
-  'target-as-of': '2026-03-01T05:00:00Z',
-  'target-checked': 'yes',
 };
-const NOW = Date.parse('2026-03-05T00:00:00Z');
 const SAME_SLOT = { 'target-slot': 'sigma-blue', 'target-slot-id': uuid('1') };
 const CLEAN = {
   complete: true,
   main: true,
   ancestor: true,
-  takedownsChanged: false,
-  takedownsSince: false,
   takedownsEver: false,
   migrationsChanged: false,
   dataVersions: { from: 10, to: 10 },
@@ -56,7 +51,7 @@ const argv = (values) =>
   );
 
 /** One run over a history that is given, not read. */
-function plan(changes = {}, history = {}, now = NOW) {
+function plan(changes = {}, history = {}) {
   const out = [];
   const err = [];
   const code = main(argv({ ...LARGE, ...changes }), {
@@ -64,7 +59,6 @@ function plan(changes = {}, history = {}, now = NOW) {
       if (history instanceof Error) throw history;
       return { ...CLEAN, ...history };
     },
-    now,
     log: (text) => out.push(text),
     error: (text) => err.push(text),
   });
@@ -97,11 +91,14 @@ test('the steps come in the order of the runbook', () => {
     'wrangler-render.mjs',
     'triggers deploy',
     'раздел 2,',
-    'СПРЕТЕ ТУК',
+    'СПРЕТЕ ТУК, ако нещо',
+    'раздел 3, „Първо: оттеглените данни“',
+    'СПРЕТЕ ТУК и ако е спряна дори една връзка',
     'wrangler rollback',
     'time-travel restore',
     'Purge Everything',
     'post-deploy-check.mjs',
+    'раздел 3, „Time Travel, стъпка',
     'раздел 4, докрай',
   ].map((text) => out.indexOf(text));
   assert.ok(!at.includes(-1), String(at));
@@ -157,7 +154,7 @@ test('the sections that the plan and the runbook lean on say what they are cited
   const section = (n) =>
     corruption.match(new RegExp(`^## ${n}\\. [\\s\\S]*?(?=^## )`, 'm'))?.[0] ?? '';
   const cited = [...plan().out.matchAll(/data-corruption\.md, раздел (\d)/g)].map(([, n]) => n);
-  assert.deepEqual(cited, ['1', '2', '4', '4']);
+  assert.deepEqual(cited, ['1', '2', '3', '4', '4']);
   assert.match(section(1), /interest_links WHERE status = 'suppressed'/);
   assert.match(section(2), /GitHub Deploy/);
   // Only a restored database leaves the new ETL on an older schema.
@@ -197,40 +194,104 @@ test('the ETL is brought to the slot web reads by section 4, with its schedule p
     );
 });
 
-test('older data needs its moment and a check of its own; a web-only rollback does not', () => {
-  const missing = { 'target-as-of': undefined, 'target-checked': undefined };
-  assert.equal(plan({ ...SAME_SLOT, ...missing }).code, 0);
-  assert.match(plan({ ...SAME_SLOT, ...missing, bookmark: BOOKMARK }).err, /--target-as-of/);
-  assert.match(plan({ 'target-as-of': '2027-01-01T00:00:00Z' }).err, /в бъдещето/);
-  // A change of the lists after the copy only matters where the copy is what is served.
-  assert.equal(plan({ ...SAME_SLOT, ...missing }, { takedownsSince: true }).code, 0);
-});
-
-test('a bookmark is refused once anything was ever withdrawn; another slot can be checked instead', () => {
-  const ever = { takedownsEver: true };
-  const { code, out, err } = plan({ ...SAME_SLOT, bookmark: BOOKMARK }, ever);
-  assert.deepEqual([code, out], [1, '']);
-  assert.match(err, /само ако никога нищо не е оттегляно/);
-  assert.match(err, /„Връщане след оттегляне“/);
-  assert.equal(plan({}, ever).code, 0);
-  assert.equal(plan(SAME_SLOT, ever).code, 0);
-  // The two runbooks say the same as the script.
-  assert.match(
-    read('docs/runbooks/data-corruption.md'),
-    /само ако никога нищо не е оттегляно или коригирано/,
-  );
-  assert.match(runbook, /никога нищо не е оттегляно или коригирано/);
-});
-
-test('without origin/main nothing older is brought back, for a withdrawal may wait there', () => {
-  for (const values of [{}, { ...SAME_SLOT, bookmark: BOOKMARK }]) {
-    const { code, err } = plan(values, { main: false });
-    assert.equal(code, 1);
-    assert.match(err, /липсва origin\/main/);
-    assert.match(err, /Връщане след оттегляне/);
+test('there is one rule for every way back: nothing was ever withdrawn, corrected or stopped', () => {
+  // Web alone, another slot, a bookmark.
+  const ways = [SAME_SLOT, {}, { ...SAME_SLOT, bookmark: BOOKMARK }];
+  for (const values of ways) {
+    assert.equal(plan(values).code, 0);
+    for (const [answer, history] of [
+      [{}, { takedownsEver: true }],
+      [{ withdrawals: 'present' }, {}],
+      [{ withdrawals: undefined }, {}],
+      // A withdrawal may wait on main.
+      [{}, { main: false }],
+    ]) {
+      const { code, out, err } = plan({ ...values, ...answer }, history);
+      assert.deepEqual([code, out], [1, '']);
+      assert.match(err, /„Връщане след оттегляне“/);
+      assert.match(err, /пълно изграждане в празния слот/);
+    }
   }
-  const web = { ...SAME_SLOT, 'target-as-of': undefined, 'target-checked': undefined };
-  assert.equal(plan(web, { main: false }).code, 0);
+  assert.match(plan({}, { takedownsEver: true }).err, /само ако никога нищо не е оттегляно/);
+  assert.match(plan({}, { main: false }).err, /липсва origin\/main/);
+  // No answer opens the way again.
+  for (const old of ['--target-checked=yes', '--target-as-of=2026-03-01T05:00:00Z'])
+    assert.equal(main([...argv(LARGE), old], { history: () => CLEAN, error: () => {} }), 2);
+
+  // The runbooks say the same, and none of them looks for single links in the older slot any more.
+  const flat = (name) => read(`docs/runbooks/${name}`).replaceAll(/\s+/g, ' ');
+  const corruption = flat('data-corruption.md');
+  for (const text of [corruption, flat('release-rollback.md')])
+    assert.match(text, /\*\*само ако никога нищо не е оттегляно, коригирано или спирано\*\*/);
+  const rule = corruption.slice(
+    corruption.indexOf('### Първо: оттеглените данни'),
+    corruption.indexOf('### Връщане на слот или Time Travel'),
+  );
+  assert.match(rule, /е с 0 реда \(`all 0`\)/);
+  assert.match(rule, /Изключения и сверка на отделни ключове в старото копие няма/);
+  assert.doesNotMatch(rule, /предишен слот>|withdrawn\.jsonl|built\.json|urgent-takedown/);
+  const rows = read('docs/runbooks/data-corruption.md')
+    .split('\n')
+    .filter((line) => /^\| .*\*\*(връщане на слота|Time Travel)\*\*/.test(line));
+  assert.equal(rows.length, 2);
+  for (const row of rows)
+    assert.match(row, /раздел 2 е изпълнен и \*\*никога нищо не е оттегляно\*\*/);
+  assert.match(flat('release-rollback.md'), /Предишният слот и копие от Time Travel не стават/);
+});
+
+test('the cache is cleared right after what was brought back, not after the runs that take hours', () => {
+  for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }])
+    assert.match(plan(values).out, /^5\. Веднага след това изчистете кеша: .*Purge Everything/m);
+  assert.match(runbook, /^5\. \*\*Веднага след това изчистете кеша\*\*/m);
+  const corruption = read('docs/runbooks/data-corruption.md');
+  const at = (part) => {
+    assert.equal(corruption.split(part).length, 2, part);
+    return corruption.indexOf(part);
+  };
+  assert.match(corruption, /\*\*връщане на слота\*\* \([^|]*, стъпки 3–5: и кешът, веднага\)/);
+  const restored = at('wrangler d1 time-travel restore <жив слот>');
+  const purged = at('**Веднага след възстановяването изчистете кеша**');
+  assert.ok(restored < purged && purged < at('4. Сверете схемата с кода:'));
+  const first = at('1. След връщане на слот или база кешът вече трябва да е изчистен');
+  assert.ok(first < at('4. **Догонете целия период**'));
+  assert.ok(first < at('`wrangler workflows trigger sigma-declarations`, до `Completed` (часове)'));
+});
+
+test('a slot is switched only after the declarations run that may still stop a link in the live one', () => {
+  const text = read('docs/runbooks/production-cutover.md');
+  const step = text.slice(
+    text.indexOf('0. **Задръжте графика**'),
+    text.indexOf('1. **Махнете временния Worker'),
+  );
+  assert.match(step, /Изчакайте, докато в живия слот нищо не пише/);
+  for (const flow of ['sigma-refresh', 'sigma-registry', 'sigma-declarations'])
+    assert.ok(step.includes(`\`${flow}\``), flow);
+  // The run of the schedule is in the container and in no list of workflows; it ends in one of two ways.
+  assert.match(step, /Ход на декларациите от графика не личи в този списък/);
+  const run = read('apps/etl/src/declarations.ts');
+  for (const proof of ['declarations_run_failed', 'runId']) {
+    assert.ok(step.includes(proof), proof);
+    assert.ok(run.includes(proof), proof);
+  }
+  assert.match(step, /accepted\.json/);
+  assert.match(step, /стъпка 2 чете двата слота \*\*след\*\* него/);
+});
+
+test('no list is written straight over the file that is read', () => {
+  for (const name of readdirSync(new URL('../docs/runbooks/', import.meta.url))) {
+    if (!name.endsWith('.md')) continue;
+    const text = read(`docs/runbooks/${name}`);
+    // Every redirection to a file next to the checkout, and every file a script writes there.
+    for (const [written, file] of text.matchAll(/>\s*(\.\.\/[\w.-]+\.jsonl?(?:\.tmp)?)/g)) {
+      assert.ok(file.endsWith('.tmp'), `${name}: ${written}`);
+      const ready = file.replace(/\.tmp$/, '');
+      assert.ok(text.includes(`mv ${file} ${ready}`), `${name}: ${ready}`);
+    }
+    for (const [, file] of text.matchAll(/writeFileSync\('([^']+)'/g)) {
+      assert.ok(file.endsWith('.tmp'), `${name}: ${file}`);
+      assert.ok(text.includes(`renameSync('${file}', '${file.replace(/\.tmp$/, '')}')`));
+    }
+  }
 });
 
 test('nothing is left to fill in', () => {
@@ -241,12 +302,8 @@ test('nothing is left to fill in', () => {
 test('a withdrawal, or no word about one, is refused and sent to its own procedure', () => {
   const cases = [
     [{ withdrawals: undefined }, {}, /не е посочено/],
-    [{ withdrawals: 'present' }, {}, /отбелязано е оттегляне/],
-    [{ 'target-as-of': undefined }, {}, /не е посочено от кога са данните/],
-    [{ 'target-checked': undefined }, {}, /не е потвърдено/],
-    [{ 'target-checked': 'no' }, {}, /не е потвърдено/],
-    [{}, { takedownsSince: true }, /целевите данни са отпреди това/],
-    [{}, { takedownsChanged: true }, /отбелязано е --withdrawals none, но/],
+    [{ withdrawals: 'present' }, {}, /отбелязано е, че нещо е оттегляно/],
+    [{}, { takedownsEver: true }, /отбелязано е --withdrawals none, но/],
     [{}, { ancestor: false }, /не може да се провери/],
     [{}, { complete: false }, /не може да се провери/],
     [{}, new Error('git: bad object'), /не може да се провери/],
@@ -278,20 +335,12 @@ test('values that contradict each other are refused', () => {
 });
 
 test('an argument that is missing or not of its shape never reaches a command', () => {
-  for (const name of Object.keys(LARGE).filter(
-    (key) => !['withdrawals', 'target-as-of', 'target-checked'].includes(key),
-  )) {
+  for (const name of Object.keys(LARGE).filter((key) => key !== 'withdrawals')) {
     assert.throws(() => parseArgs(argv({ ...LARGE, [name]: undefined })), new RegExp(`--${name}`));
     assert.throws(() => parseArgs(argv({ ...LARGE, [name]: 'x; echo' })), new RegExp(`--${name}`));
   }
   for (const values of [
     { withdrawals: 'не' },
-    { 'target-as-of': '2026-03-01' },
-    { 'target-as-of': '2026-13-01T00:00:00Z' },
-    { 'target-as-of': '2026-02-31T05:00:00Z' },
-    { 'target-as-of': '2026-02-29T05:00Z' },
-    { 'target-as-of': '2026-02-28T24:00:00Z' },
-    { 'target-checked': 'да' },
     { bookmark: '$(id)' },
     { ...SAME_SLOT, bookmark: 'a-b' },
     { ...SAME_SLOT, bookmark: BOOKMARK.slice(0, -1) },
@@ -313,7 +362,6 @@ test('an argument given twice is refused, whichever answer comes last', () => {
     const err = [];
     const code = main([...argv(asked), ...extra], {
       history: () => CLEAN,
-      now: NOW,
       log: (text) => out.push(text),
       error: (text) => err.push(text),
     });
@@ -326,22 +374,13 @@ test('an argument given twice is refused, whichever answer comes last', () => {
       assert.deepEqual([code, out], [2, []], name);
       assert.match(err, new RegExp(`--${name} е подаден повече от веднъж`));
     }
-  for (const answers of [{ withdrawals: 'present' }, { 'target-checked': 'no' }]) {
-    const { code, out } = plan(answers);
-    assert.deepEqual([code, out], [1, '']);
-    const twice = main([...argv(answers), ...argv(asked)], {
-      history: () => CLEAN,
-      now: NOW,
-      log: () => assert.fail('printed a plan'),
-      error: () => {},
-    });
-    assert.equal(twice, 2);
-  }
-});
-
-test('a time on the calendar is taken with and without its seconds', () => {
-  for (const at of ['2028-02-29T05:00:00Z', '2026-02-28T23:59Z'])
-    assert.equal(parseArgs(argv({ ...LARGE, 'target-as-of': at }))['target-as-of'], at);
+  assert.equal(plan({ withdrawals: 'present' }).code, 1);
+  const twice = main([...argv({ withdrawals: 'present' }), ...argv(asked)], {
+    history: () => CLEAN,
+    log: () => assert.fail('printed a plan'),
+    error: () => {},
+  });
+  assert.equal(twice, 2);
 });
 
 test('the history is read from git: takedowns, migrations, data versions and the order of the commits', () => {
@@ -361,7 +400,7 @@ test('the history is read from git: takedowns, migrations, data versions and the
       return git('rev-parse', 'HEAD');
     };
     git('init', '-q');
-    const read = (to, from, since) => readHistory({ from, to, since, cwd: dir });
+    const read = (to, from) => readHistory({ from, to, cwd: dir });
 
     const bare = commit('README.md', 'a');
     const start = commit('packages/db/data-version.json', '{"version": 1}');
@@ -370,8 +409,6 @@ test('the history is read from git: takedowns, migrations, data versions and the
       complete: true,
       main: false,
       ancestor: true,
-      takedownsChanged: false,
-      takedownsSince: false,
       takedownsEver: false,
       migrationsChanged: false,
       dataVersions: { from: 1, to: 1 },
@@ -380,103 +417,35 @@ test('the history is read from git: takedowns, migrations, data versions and the
     assert.equal(read(code, start).ancestor, false);
     const schema = commit('packages/db/migrations/0001_x.sql', 'SELECT 1;');
     assert.equal(read(code, schema).migrationsChanged, true);
+    // Taken back later, it was still there between the two versions.
+    git('rm', '-q', 'packages/db/migrations/0001_x.sql');
+    git('commit', '-q', '-m', 'test: taken back');
+    assert.equal(git('diff', code, 'HEAD'), '');
+    assert.equal(read(code, git('rev-parse', 'HEAD')).migrationsChanged, true);
     // The lists as they were first added, with nothing in them.
     for (const list of TAKEDOWN_LISTS) commit(list, '');
     assert.equal(read(schema, git('rev-parse', 'HEAD')).takedownsEver, false);
-    for (const list of TAKEDOWN_LISTS) {
-      const before = git('rev-parse', 'HEAD');
-      commit(list, '{}\n');
-      // Taken back later, it was still in force between the two versions.
-      assert.equal(read(before, commit(list, '')).takedownsChanged, true);
-    }
-    // Listed before both versions, but after the copy of the data was last written.
     const listed = git('rev-parse', 'HEAD');
-    const later = commit('README.md', 'c');
-    assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsChanged, false);
-    assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsSince, true);
-    assert.equal(read(listed, later, '2999-01-01T00:00:00Z').takedownsSince, false);
-    // The lists are empty again, and nothing changed since: the lines are still in the history.
-    assert.equal(read(listed, later, '2999-01-01T00:00:00Z').takedownsEver, true);
     assert.throws(() => read('c'.repeat(40), code));
-
-    // Written on a branch before the copy, merged after it: the copy is without it.
-    const on = (day, ...args) =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
-        cwd: dir,
-        stdio: 'ignore',
-        env: {
-          ...process.env,
-          GIT_COMMITTER_DATE: `2099-01-${String(day).padStart(2, '0')}T00:00:00Z`,
-        },
-      });
-    const base = git('rev-parse', 'HEAD');
-    const main = git('rev-parse', '--abbrev-ref', 'HEAD');
-    git('branch', 'older');
-    git('checkout', '-q', '-b', 'fix');
-    writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"merged": true}\n');
-    on(2, 'commit', '-q', '-a', '-m', 'test: correction');
-    git('checkout', '-q', main);
-    on(5, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'fix');
-    const merged = git('rev-parse', 'HEAD');
-    assert.equal(read(base, merged).takedownsChanged, true);
-    const released = commit('README.md', 'd');
-    assert.equal(read(merged, released, '2099-01-04T00:00:00Z').takedownsChanged, false);
-    assert.equal(read(merged, released, '2099-01-04T00:00:00Z').takedownsSince, true);
-    assert.equal(read(merged, released, '2099-01-06T00:00:00Z').takedownsSince, false);
-    // A branch from before the correction brings nothing about it when it is merged later.
-    git('checkout', '-q', 'older');
-    writeFileSync(join(dir, 'other.md'), 'x');
-    git('add', '.');
-    on(7, 'commit', '-q', '-m', 'test: other');
-    git('checkout', '-q', main);
-    on(8, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'older');
-    const unrelated = git('rev-parse', 'HEAD');
-    assert.equal(read(released, unrelated, '2099-01-06T00:00:00Z').takedownsChanged, false);
-    assert.equal(read(released, unrelated, '2099-01-06T00:00:00Z').takedownsSince, false);
-    // A list changed by the merge itself and taken back later was still in force in between.
-    git('checkout', '-q', '-b', 'third', released);
-    writeFileSync(join(dir, 'third.md'), 'x');
-    git('add', '.');
-    on(8, 'commit', '-q', '-m', 'test: third');
-    git('checkout', '-q', main);
-    git('merge', '-q', '--no-ff', '--no-commit', 'third');
-    writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"in the merge": true}\n');
-    on(9, 'commit', '-q', '-a', '-m', 'test: merge');
-    writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"merged": true}\n');
-    on(9, 'commit', '-q', '-a', '-m', 'test: taken back');
-    assert.equal(read(unrelated, git('rev-parse', 'HEAD')).takedownsChanged, true);
-    // The same on a branch, both times by a merge, and all of it brought to the release at once.
-    const before = git('rev-parse', 'HEAD');
-    git('checkout', '-q', '-b', 'side');
-    for (const text of ['{"on a branch": true}\n', '{"merged": true}\n']) {
-      git('checkout', '-q', '-b', 'topic', before);
-      git('commit', '-q', '--allow-empty', '-m', 'test: topic');
-      git('checkout', '-q', 'side');
-      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
-      writeFileSync(join(dir, TAKEDOWN_LISTS[0]), text);
-      on(9, 'commit', '-q', '-a', '-m', 'test: merge');
-      git('branch', '-q', '-D', 'topic');
+    // One line in either list is enough, and it counts for good: taken back, and older than both versions.
+    for (const list of TAKEDOWN_LISTS) {
+      git('checkout', '-q', '--detach', listed);
+      assert.equal(read(schema, commit(list, '{}\n')).takedownsEver, true);
+      const back = commit(list, '');
+      const later = commit('README.md', list);
+      assert.equal(git('diff', '--name-only', listed, later), 'README.md');
+      assert.equal(read(back, later).takedownsEver, true);
     }
-    git('checkout', '-q', main);
-    on(9, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'side');
-    const after = git('rev-parse', 'HEAD');
-    assert.equal(git('diff', before, after), '');
-    assert.equal(read(before, after).takedownsChanged, true);
-    const next = commit('README.md', 'e');
-    assert.equal(read(after, next).takedownsChanged, false);
-    // Written and taken back on a branch before the copy, brought to the release after it.
-    git('checkout', '-q', '-b', 'early');
-    for (const text of ['{"early": true}\n', '{"merged": true}\n']) {
-      writeFileSync(join(dir, TAKEDOWN_LISTS[0]), text);
-      on(1, 'commit', '-q', '-a', '-m', 'test: early');
-    }
-    git('checkout', '-q', main);
-    on(10, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'early');
-    const last = git('rev-parse', 'HEAD');
-    assert.equal(read(last, last, '2099-01-09T12:00:00Z').takedownsSince, true);
-    // Merged in the very second of the copy: nothing says which came first.
-    assert.equal(read(last, last, '2099-01-10T00:00:00Z').takedownsSince, true);
-    assert.equal(read(last, last, '2099-01-11T00:00:00Z').takedownsSince, false);
+    // Written and taken back on a branch, which brings nothing to the release but its history.
+    git('checkout', '-q', '-b', 'side', listed);
+    commit(TAKEDOWN_LISTS[0], '{}\n');
+    commit(TAKEDOWN_LISTS[0], '');
+    git('checkout', '-q', '--detach', listed);
+    const other = commit('other.md', 'x');
+    assert.equal(read(listed, other).takedownsEver, false);
+    git('merge', '-q', '--no-ff', '-m', 'test: merge', 'side');
+    assert.equal(git('diff', other, 'HEAD'), '');
+    assert.equal(read(listed, git('rev-parse', 'HEAD')).takedownsEver, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -516,7 +485,6 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
     const released = { from: start, to: start, cwd: dir };
     assert.equal(readHistory(released).takedownsEver, true);
     assert.equal(readHistory(released).main, true);
-    assert.equal(readHistory({ ...released, since: '2026-01-01T00:00:00Z' }).takedownsSince, true);
     git('update-ref', '-d', 'refs/remotes/origin/main');
     assert.equal(readHistory(released).takedownsEver, false);
     // Taken back in a merge as well, so no ordinary commit ever shows the line.
@@ -527,8 +495,8 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
     git('merge', '-q', '--no-ff', '--no-commit', other);
     fill('');
     git('commit', '-q', '-a', '-m', 'test: merge');
-    // The runbooks read the same history by hand: their commands are run as they are written there. The copy and
-    // the deployed commit are the first one, the line came after them, and only the fetched main holds it.
+    // The runbooks read the same history by hand: their commands are run as they are written there. The deployed
+    // commit is the first one, the line came after it, and only the fetched main holds it.
     const end = git('rev-parse', 'HEAD');
     git('checkout', '-q', '--detach', start);
     writeFileSync(join(dir, '.git/FETCH_HEAD'), `${end}\t\tbranch 'main' of test\n`);
@@ -545,14 +513,13 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
           .replace('"$1" -- "${lists[1]}"', `${end} -- ${TAKEDOWN_LISTS.join(' ')}`)
           .replace(/ > \S+$/, ''),
       );
-    assert.equal(commands.length, 6);
+    assert.equal(commands.length, 4);
     assert.doesNotMatch(commands.join('\n'), /<|lists/);
     const seen = () => {
       assert.equal(readHistory({ from: end, to: start, cwd: dir }).takedownsEver, true);
-      const env = { ...process.env, BASE: start };
       for (const command of commands)
         assert.match(
-          execFileSync('bash', ['-c', command], { cwd: dir, encoding: 'utf8', env }),
+          execFileSync('bash', ['-c', command], { cwd: dir, encoding: 'utf8' }),
           /\{\}/,
           command,
         );
@@ -733,6 +700,12 @@ test('a link stopped by a run that ended after the first list is still checked a
     assert.deepEqual(again.look(), { status: 0, out: 'first 1 now 1 all 2\n', err: '' });
     assert.equal(list(), back.keys('a|1', 'b|2'));
     assert.equal(again.look().out, 'first 2 now 1 all 2\n');
+    // A write that breaks off leaves the list as it was, and the same command can be run again.
+    again.write('../suppressed.json', first);
+    const refused = again.look('', '', 'node -e', "trap '' XFSZ; ulimit -f 0; node -e");
+    assert.notEqual(refused.status, 0);
+    assert.equal(list(), first);
+    assert.equal(again.look().out, 'first 1 now 1 all 2\n');
 
     // The older slot publishes that link again and holds nothing stopped itself.
     execFileSync('git', ['init', '-q'], { cwd: back.checkout });
@@ -761,8 +734,8 @@ test('a link stopped by a run that ended after the first list is still checked a
   assert.ok(at('4. **Докажете края на всеки процес, който пише в D1.**') < reading);
   assert.ok(reading < at('## 3. Изберете път за връщане'));
   assert.match(text, /успешен край и след това спрените връзки са \[прочетени отново\]/);
-  assert.match(text, /Сверка по раздел 3, направена преди това четене, не важи/);
-  assert.match(text, /общият `suppressed\.json` от края на раздел 2 е с 0 реда/);
+  assert.match(text, /само по него се проверява условието в раздел 3/);
+  assert.match(text, /общият `suppressed\.json` от \[края на раздел 2\]\([^)]*\) е с 0 реда/);
 });
 
 test('a link withdrawn by hand leaves no sum in search, no named relative and no tie between companies', () => {
@@ -895,12 +868,11 @@ test('a link withdrawn by hand leaves no sum in search, no named relative and no
     2,
   );
 
-  // Both ways to put a slot in service ask for all of it.
-  for (const name of ['data-corruption.md', 'production-cutover.md'])
-    assert.match(
-      read(`docs/runbooks/${name}`),
-      /related-persons-suppression\.md#urgent-takedown-cannot-wait-for-a-ship\)/,
-    );
+  // The way to put a new slot in service asks for all of it; an older slot has none.
+  assert.match(
+    read('docs/runbooks/production-cutover.md'),
+    /related-persons-suppression\.md#urgent-takedown-cannot-wait-for-a-ship\)/,
+  );
 });
 
 test('the takedowns of the deployed ETL: listed, or corrected at the input by a commit it holds', () => {

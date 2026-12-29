@@ -137,9 +137,19 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
    ```
 
    Ход, тръгнал преди паузата, си довършва. Внедряването в стъпка 4 проверява изградения слот, не този,
-   който се напуска, затова този ход се гледа на ръка: изчакайте
-   `wrangler workflows instances list sigma-refresh` да не показва ход в движение (той трае минути) и чак
-   тогава стъпка 3.
+   който се напуска, затова този ход се гледа на ръка. **Изчакайте, докато в живия слот нищо не пише**, и чак тогава
+   продължете:
+
+   - `sigma-refresh`, `sigma-registry` и `sigma-declarations` нямат ход, който върви или чака: командата е в
+     [data-corruption.md](data-corruption.md#2-спрете-записите), раздел 2, стъпка 4. Първите два траят минути.
+   - **Ход на декларациите от графика не личи в този списък**, а трае часове. Вземете `result.runId` от последния
+     `etl_scheduled` с `job: "declarations"` в логовете на `sigma-etl`. Ходът е свършил, ако `accepted.json` (командата е
+     пак там) носи този `runId` или този на по-късен ход, или ако в логовете има `declarations_run_failed` със същия
+     `runId`. Ръчен ход, завършил с `Errored`, също може още да работи в контейнера: и за него се иска едно от двете.
+     Липсващ лог и „не знам“ значат, че може още да върви.
+
+   Ход на декларациите може да спре връзка до самия си край. Затова стъпка 2 чете двата слота **след** него; прочетеното
+   по-рано не важи. До стъпка 6 не пускайте ходове на ръка. Ако чакането изяде паузата, задайте я отново и проверете пак.
 1. **Махнете временния Worker — преди превключването.** Той помни живия слот от Фаза 1 и с него сверява
    целта си. След превключването изграденият слот обслужва, но за Worker-а той е още „празният“: същата
    команда от Фаза 2, пусната повторно, би го изтрила. Затова:
@@ -163,10 +173,13 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
    - Редовете, добавени между двата комита, от пълен checkout:
 
      ```bash
-     git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
-       --format= <source_commit>..<таг> -- \
-       scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../withdrawn.jsonl
-     echo "${PIPESTATUS[@]}"                               # 0 0; иначе спрете: историята не е прочетена
+     rm -f ../withdrawn.jsonl
+     (
+       set -o pipefail
+       git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+         --format= <source_commit>..<таг> -- \
+         scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../withdrawn.jsonl.tmp
+     ) && mv ../withdrawn.jsonl.tmp ../withdrawn.jsonl && echo saved   # без „saved“ спрете: историята не е прочетена
      ```
 
      Всеки ред в `../withdrawn.jsonl` е връзка, която не трябва да е публична, и когато по-късен комит го е махнал:
@@ -176,7 +189,9 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      версия:
 
      ```bash
-     wrangler d1 execute <изграден слот> --remote --json --command "SELECT link_key, status FROM interest_links" > ../built.json
+     rm -f ../built.json
+     wrangler d1 execute <изграден слот> --remote --json --command \
+       "SELECT link_key, status FROM interest_links" > ../built.json.tmp && mv ../built.json.tmp ../built.json
      node -e "
        const { readFileSync } = require('node:fs');
        const { SUPPRESSION_SALT: salt, SUPPRESSION_KEY_VERSION: version } = process.env;
@@ -198,8 +213,8 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      не е сверена, **не превключвайте**.
 
      Отпечатък, който не е намерен, значи, че връзката там не е изградена — само ако солта е вярната. При `found 0` я
-     докажете: запишете ключовете на **живия** слот в отделен файл, `../live.json`, и пуснете същата команда с
-     `../live.json` накрая вместо `../built.json`. Тя трябва да намери поне един. Ако и там няма, вземете ключ на
+     докажете: запишете по същия начин ключовете на **живия** слот в отделен файл, `../live.json`, и пуснете същата
+     команда с `../live.json` накрая вместо `../built.json`. Тя трябва да намери поне един. Ако и там няма, вземете ключ на
      връзка от същата версия от записа по сигнала: `[{"results":[{"link_key":"<ключ>"}]}]` в `../live.json`.
      `../built.json` не се презаписва: всяка версия се сверява с изградения слот. Без такова доказателство версията не
      е сверена.
@@ -214,7 +229,7 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      поправена на входа връзка вече я няма в живия, а в изградения още я има.
    - Проверка: изтеглете `../built.json` наново и повторете `node -e` за всяка версия — всеки `FOUND` освен нарочно
      махнатите е `suppressed`. Ключовете от сравнението на слотовете са `suppressed` или ги няма. Накрая изтрийте
-     `../withdrawn.jsonl`, `../built.json` и `../live.json`.
+     `../withdrawn.jsonl`, `../built.json`, `../live.json` и останалите от тях `….tmp`.
    - Накрая, **винаги**, и когато двата списъка вече съвпадат: команди 2 и 3 оттам в изградения слот. Без тях сумата
      на спряна връзка може да е останала в търсенето, а името на роднината — в профилите; прекъснато спиране не личи
      от списъците. Ако команда 2 даде грешка или команда 3 не даде три нули, не превключвайте.
@@ -260,7 +275,8 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
 
 ## Фаза 5 — след превключването
 
-- Предишният слот остава непокътнат поне седмица — това е връщането назад.
+- Предишният слот остава непокътнат поне седмица. Връщане към него има само ако никога нищо не е
+  [оттегляно, коригирано или спирано](release-rollback.md#условието-никога-нищо-не-е-оттегляно).
 
 ## Времена
 

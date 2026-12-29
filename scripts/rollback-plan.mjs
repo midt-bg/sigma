@@ -6,19 +6,17 @@
 //   node scripts/rollback-plan.mjs \
 //     --from-version <uuid> --from-commit <sha> --live-slot <name> --live-slot-id <uuid> \
 //     --to-version <uuid> --to-commit <sha> --target-slot <name> --target-slot-id <uuid> \
-//     --withdrawals none|present [--bookmark <bookmark>] [--target-as-of <UTC time> --target-checked yes|no]
+//     --withdrawals none|present [--bookmark <bookmark>]
 //
 // „from“ is what production serves now, „to“ is the version it goes back to; the target slot is the one that
-// version read. When the data goes back too (another slot, or a bookmark), --target-as-of is the moment that
-// copy stopped being written, or the moment of the bookmark, and --target-checked says whether the operator
-// found nothing withdrawn in it.
+// version read.
 //
-// It refuses, and points to „Връщане след оттегляне“, when public data was withdrawn or corrected since the
-// version or the copy it goes back to, and just as much when nobody said whether it was: a missing answer is
-// not „none“. The git history can only contradict „none“ (the takedown lists changed), never prove it: a
-// correction may have been written straight to the database, and a listed one reaches a slot only with the next
-// declarations run, so a copy may still publish what was listed before it. A bookmark cannot be looked into
-// before it serves, so it is refused as soon as the lists have ever held a line (docs/runbooks/data-corruption.md).
+// One rule for every way back (web alone, another slot, a bookmark): only if nothing was EVER withdrawn, corrected
+// or stopped. The older version brings its old cache key along and the older copy its old rows, and which stopped
+// link either of them still publishes is not looked into. Otherwise it refuses and points to „Връщане след
+// оттегляне“, and just as much when nobody said: a missing answer is not „none“. The git history can only
+// contradict „none“ (the takedown lists held a line once), never prove it: a link may have been stopped straight in
+// the database, by hand or by the audit of a declarations run (docs/runbooks/data-corruption.md).
 //
 // Exit 0 when it printed a plan, 1 when it refused, 2 when the arguments cannot be read.
 import { execFileSync } from 'node:child_process';
@@ -68,22 +66,10 @@ const OPTIONS = {
 };
 const BOOKMARK = [/^([0-9a-f]{8}-){3}[0-9a-f]{32}$/, 'bookmark от стъпката „Schema apply“'];
 const WITHDRAWALS = [/^(none|present)$/, 'none или present'];
-const AS_OF = [/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?Z$/, 'час по UTC като 2026-01-31T05:00:00Z'];
-const CHECKED = [/^(yes|no)$/, 'yes или no'];
 
 const USAGE = `node scripts/rollback-plan.mjs ${Object.keys(OPTIONS)
   .map((name) => `--${name} …`)
-  .join(' ')} --withdrawals none|present [--bookmark …] [--target-as-of … --target-checked yes|no]`;
-
-/** Whether the rollback puts older data in front of the reader, not only older code. */
-const dataGoesBack = (values) =>
-  values['live-slot'] !== values['target-slot'] || values.bookmark !== undefined;
-
-/** Whether a UTC time is on the calendar. Date.parse moves 31 February on to March instead of refusing it. */
-function exists(utc) {
-  const at = Date.parse(utc);
-  return !Number.isNaN(at) && new Date(at).toISOString().startsWith(utc.slice(0, -1));
-}
+  .join(' ')} --withdrawals none|present [--bookmark …]`;
 
 /** The arguments, or an Error that says which one is wrong. An answer about withdrawals is refused, not wrong. */
 export function parseArgs(argv) {
@@ -91,8 +77,6 @@ export function parseArgs(argv) {
     ...OPTIONS,
     bookmark: BOOKMARK,
     withdrawals: WITHDRAWALS,
-    'target-as-of': AS_OF,
-    'target-checked': CHECKED,
   };
   const { values, tokens } = parseOptions({
     args: argv,
@@ -108,13 +92,11 @@ export function parseArgs(argv) {
       if (name in OPTIONS) throw new Error(`липсва --${name}: ${meaning}`);
     } else if (!pattern.test(values[name])) throw new Error(`--${name} не е ${meaning}`);
   }
-  if (values['target-as-of'] && !exists(values['target-as-of']))
-    throw new Error('--target-as-of не е съществуващ час');
   return values;
 }
 
 /** What this checkout knows about the way from one commit to the other. Reads only. */
-export function readHistory({ from, to, since, cwd = root }) {
+export function readHistory({ from, to, cwd = root }) {
   const git = (...args) =>
     execFileSync('git', args, {
       cwd,
@@ -123,29 +105,6 @@ export function readHistory({ from, to, since, cwd = root }) {
       // A partial clone would otherwise fetch what it lacks.
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
     }).trim();
-  // When `paths` changed in `revisions`, as commit times. A change written on a branch counts twice: when it was
-  // committed there, and when the merge brought it to the release, which may be days later. The merges are read
-  // against their first parent only: against the other one, any older branch would seem to change the lists.
-  // A merge anywhere counts as well when it left the file unlike all its parents: then the merge itself wrote it.
-  const changes = (revisions, ...paths) => {
-    const times = (...walk) =>
-      git('log', ...walk, '--format=%x00%ct', ...revisions, '--', ...paths)
-        .split('\0')
-        .filter(Boolean)
-        .map((entry) => entry.trim().split('\n'));
-    return [
-      ...times('--full-history', '--no-merges'),
-      ...times('--first-parent'),
-      // Every merge is listed here; only those that name a file changed it.
-      ...times('--full-history', '--merges', '--diff-merges=combined', '--name-only').filter(
-        (lines) => lines.length > 1,
-      ),
-    ].map(([seconds]) => Number(seconds) * 1000);
-  };
-  // The commits as well as the two ends: a change that a later commit took back is still a change between them.
-  const changed = (...paths) =>
-    changes([`${to}..${from}`], ...paths).length > 0 ||
-    git('diff', '--name-only', to, from, '--', ...paths) !== '';
   // Null for a commit older than the file.
   const dataVersion = (sha) =>
     git('ls-tree', '--name-only', sha, '--', DATA_VERSION) === ''
@@ -155,50 +114,40 @@ export function readHistory({ from, to, since, cwd = root }) {
   // A withdrawal may be on main and not yet released. As fresh as the last fetch.
   const newest = git('for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main');
   const known = newest === '' ? [from] : [from, newest];
-  // What the release held a second before the copy was last written: a commit of that very second may be newer.
-  // The rest came to it later, whenever it was committed.
-  const before = (tip) =>
-    git('rev-list', '-1', '--first-parent', `--min-age=${Date.parse(since) / 1000 - 1}`, tip)
-      .split('\n')
-      .filter(Boolean)
-      .map((sha) => `^${sha}`);
   return {
     // A shallow checkout may end between the two commits and hide the changes beyond its edge.
     complete: git('rev-parse', '--is-shallow-repository') === 'false',
     main: newest !== '',
     ancestor: git('merge-base', from, to) === to,
-    takedownsChanged: changed(...TAKEDOWN_LISTS),
-    takedownsSince:
-      since !== undefined &&
-      (changes(known, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)) ||
-        known.some((tip) => changes([tip, ...before(tip)], ...TAKEDOWN_LISTS).length > 0)),
     // Any line the lists ever held, also one taken back, or written in a merge or on a merged branch. The options
     // are spelled out, so that no git setting of whoever runs it (log.diffMerges, attributes) can hide a line.
     takedownsEver: /^[-+][^-+]/m.test(
       git(
-        ...['log', '-p', '--diff-merges=separate', '--full-history', '--no-follow', '--text'],
+        'log',
+        ...['-p', '--diff-merges=separate', '--full-history', '--no-follow', '--text'],
         ...['--no-color', '--no-ext-diff', '--no-textconv', '--format='],
         ...[...known, '--', ...TAKEDOWN_LISTS],
       ),
     ),
-    migrationsChanged: changed(MIGRATIONS),
+    // The commits as well as the two ends: a change that a later commit took back is still a change between them.
+    migrationsChanged:
+      git('rev-list', '-1', '--full-history', `${to}..${from}`, '--', MIGRATIONS) !== '' ||
+      git('diff', '--name-only', to, from, '--', MIGRATIONS) !== '',
     dataVersions: { from: dataVersion(from), to: dataVersion(to) },
   };
 }
 
 /** Why there is no ordinary way back: `{ reason, takedown }`, or null. `history` is null when git had no answer. */
-export function refusal(values, history, now) {
+export function refusal(values, history) {
   const takedown = (reason) => ({ reason, takedown: true });
   const inputs = (reason) => ({ reason, takedown: false });
   if (values.withdrawals === undefined)
     return takedown(
-      'не е посочено дали след целевата версия и нейните данни има оттегляне или корекция на публични данни. Липсващ отговор ' +
-        'не значи „няма“: проверете и подайте --withdrawals none или --withdrawals present',
+      'не е посочено дали някога нещо е оттегляно, коригирано или спирано. Липсващ отговор не значи „няма“: ' +
+        'проверете и подайте --withdrawals none или --withdrawals present',
     );
   if (values.withdrawals === 'present')
-    return takedown(
-      'отбелязано е оттегляне или корекция на публични данни след целевата версия или данните ѝ',
-    );
+    return takedown('отбелязано е, че нещо е оттегляно, коригирано или спирано');
   if (values['from-version'] === values['to-version'])
     return inputs('--from-version и --to-version са една и съща версия');
   if (values['from-commit'] === values['to-commit'])
@@ -206,19 +155,6 @@ export function refusal(values, history, now) {
   const sameSlot = values['live-slot'] === values['target-slot'];
   if (sameSlot !== (values['live-slot-id'] === values['target-slot-id']))
     return inputs('имената и идентификаторите на слотовете не си съответстват');
-  if (dataGoesBack(values)) {
-    if (values['target-as-of'] === undefined)
-      return takedown(
-        'не е посочено от кога са данните, към които се връща сайтът (--target-as-of): часът на последния запис в ' +
-          'предишния слот или часът на bookmark-а',
-      );
-    if (Date.parse(values['target-as-of']) > now) return inputs('--target-as-of е в бъдещето');
-    if (values['target-checked'] !== 'yes')
-      return takedown(
-        'не е потвърдено, че в самите целеви данни няма вече оттеглено твърдение (--target-checked yes). Списъкът с ' +
-          'оттеглянията стига до слота чак със следващия ход на декларациите, така че и по-старо оттегляне може да липсва в него',
-      );
-  }
   if (!history)
     return takedown(
       '„няма оттегляне“ не може да се провери: в този checkout липсва някой от двата комита или git не отговаря',
@@ -227,7 +163,7 @@ export function refusal(values, history, now) {
     return takedown(
       '„няма оттегляне“ не може да се провери: историята в този checkout е съкратена',
     );
-  if (dataGoesBack(values) && !history.main)
+  if (!history.main)
     return takedown(
       '„няма оттегляне“ не може да се провери: в този checkout липсва origin/main. Пуснете git fetch origin ' +
         'main:refs/remotes/origin/main',
@@ -236,18 +172,10 @@ export function refusal(values, history, now) {
     return takedown(
       '„няма оттегляне“ не може да се провери: --to-commit не е в историята на --from-commit',
     );
-  if (history.takedownsChanged)
+  if (history.takedownsEver)
     return takedown(
-      `отбелязано е --withdrawals none, но между двата комита се променя ${TAKEDOWN_LISTS.join(' или ')}`,
-    );
-  if (dataGoesBack(values) && history.takedownsSince)
-    return takedown(
-      `след ${values['target-as-of']} е променян ${TAKEDOWN_LISTS.join(' или ')}, а целевите данни са отпреди това`,
-    );
-  if (values.bookmark && history.takedownsEver)
-    return takedown(
-      `в историята на ${TAKEDOWN_LISTS.join(' или ')} има ред, а копието от bookmark не може да се прегледа, преди да ` +
-        'обслужва: Time Travel е допустим само ако никога нищо не е оттегляно или коригирано',
+      `отбелязано е --withdrawals none, но в историята на ${TAKEDOWN_LISTS.join(' или ')} има ред. Връщане на web, ` +
+        'слот или база е допустимо само ако никога нищо не е оттегляно, коригирано или спирано',
     );
   if (sameSlot && history.dataVersions.from !== history.dataVersions.to)
     return inputs(
@@ -268,6 +196,7 @@ export function renderRefusal({ reason, takedown }) {
     lines.push(
       'Обичайното връщане може отново да публикува оттеглени данни. Първо минете стъпки 1 и 2',
       `в ${RUNBOOK}, после следвайте „Връщане след оттегляне“ там.`,
+      'При повредени данни пътят е пълно изграждане в празния слот.',
     );
   else lines.push(`Сверете стойностите със записаното преди пускането (${RUNBOOK}).`);
   return lines.join('\n');
@@ -293,8 +222,6 @@ export function renderPlan(values, history) {
       ? [
           command(COMMANDS.restore, { база: values['target-slot'], bookmark: values.bookmark }),
           '   Връща цялата база към точката. Записаното след нея се губи, а обновяването го записва наново.',
-          `   После от checkout на комита на ETL-а изпълнете ${CORRUPTION}, раздел 3, „Time Travel, стъпка`,
-          '   по стъпка“, стъпка 4. Без „OK“ ETL остава паркиран до поправка напред.',
         ]
       : [
           '   Нищо: слотът е същият и не е подаден --bookmark.',
@@ -306,8 +233,6 @@ export function renderPlan(values, history) {
             : []),
         ];
 
-  const goesBack = dataGoesBack(values);
-
   return [
     'ПЛАН ЗА ВРЪЩАНЕ НА PRODUCTION. Нищо не е изпълнено.',
     '',
@@ -316,17 +241,11 @@ export function renderPlan(values, history) {
     `Комит:        ${values['from-commit']} → ${values['to-commit']}`,
     `Слот:         ${values['live-slot']} (${values['live-slot-id']}) → ${sameSlot ? 'същият' : target}`,
     `Вид:          ${kind}`,
-    ...(goesBack ? [`Данни от:     ${values['target-as-of']}`] : []),
     '',
     'Скриптът не може да провери следното. Сверете го със записаното преди пускането:',
     '- че версиите са от тези комити и предишната чете посочения слот;',
-    '- че няма оттегляне или корекция, записани направо в базата. Проверени са само списъците в git.',
-    ...(goesBack
-      ? [
-          '- че в целевите данни няма вече оттеглено твърдение: приема се отговорът в --target-checked;',
-          '- че --target-as-of е верният час.',
-        ]
-      : []),
+    '- че никога нищо не е оттегляно, коригирано или спирано направо в базата: от ходове или на ръка.',
+    '  Проверени са само списъците в git.',
     '',
     'Не започвайте в ±30 минути около 00/06/12/18 UTC и около 03:00 UTC.',
     '',
@@ -341,6 +260,8 @@ export function renderPlan(values, history) {
     `   След паркирането изпълнете ${CORRUPTION}, раздел 2, за всеки ред от таблицата там:`,
     '   потоците, GitHub Deploy и ръчните скриптове. СПРЕТЕ ТУК, ако нещо върви или чака или ако последният ход на',
     '   някой ред няма успешен край: тогава връщане няма.',
+    `   Чак тогава проверете условието в ${CORRUPTION}, раздел 3, „Първо: оттеглените данни“.`,
+    '   СПРЕТЕ ТУК и ако е спряна дори една връзка (общият списък не е „all 0“): важи „Връщане след оттегляне“.',
     `   Преди ВСЕКИ повторен ход: ${CORRUPTION}, раздел 4, стъпка 2, с комитите на`,
     '   поправките на входа. Без „checked“ и „fixes“ с броя на всички корекции не го пускайте.',
     '   Deploy, таг v* и „Re-run jobs“ са забранени до стъпка 11 на същия раздел: връщат графика преди сверката.',
@@ -349,10 +270,17 @@ export function renderPlan(values, history) {
     command(COMMANDS.web, { 'id на версията отпреди пускането': values['to-version'] }),
     '4. Базата:',
     ...database,
-    '5. Изчистете кеша: Cloudflare → Caching → Purge Everything на зоната midt.bg. Засяга всички хостове в нея.',
+    '5. Веднага след това изчистете кеша: Cloudflare → Caching → Purge Everything на зоната midt.bg. Засяга',
+    '   всички хостове в нея. Не го отлагайте за след догонването или хода на декларациите: те траят часове.',
     '6. Проверете. Скриптът се пуска от checkout на предишния комит, защото очакваното идва от кода:',
     `     node scripts/post-deploy-check.mjs https://sigma.midt.bg --commit ${values['to-commit']} --strict`,
     '   Отворете и началната страница, списъците, един договор, една фирма, търсенето и методологията.',
+    ...(values.bookmark
+      ? [
+          `   После от checkout на комита на ETL-а изпълнете ${CORRUPTION}, раздел 3, „Time Travel, стъпка`,
+          '   по стъпка“, стъпка 4. Без „OK“ ETL остава паркиран до поправка напред.',
+        ]
+      : []),
     `7. Изпълнете ${CORRUPTION}, раздел 4, докрай. Слотът, който обслужва, е`,
     `   ${sameSlot ? `${values['live-slot']} (${values['live-slot-id']})` : target}.`,
     ...(sameSlot
@@ -370,7 +298,7 @@ export function renderPlan(values, history) {
 /** Prints the plan or the refusal and answers the exit code. */
 export function main(
   argv,
-  { history = readHistory, now = Date.now(), log = console.log, error = console.error } = {},
+  { history = readHistory, log = console.log, error = console.error } = {},
 ) {
   let values;
   try {
@@ -381,15 +309,11 @@ export function main(
   }
   let known = null;
   try {
-    known = history({
-      from: values['from-commit'],
-      to: values['to-commit'],
-      since: values['target-as-of'],
-    });
+    known = history({ from: values['from-commit'], to: values['to-commit'] });
   } catch {
     // Left null: what cannot be read is refused below.
   }
-  const refused = refusal(values, known, now);
+  const refused = refusal(values, known);
   if (refused) {
     error(renderRefusal(refused));
     return 1;
