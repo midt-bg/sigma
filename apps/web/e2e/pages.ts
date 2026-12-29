@@ -41,6 +41,11 @@ export const PAGES: SitePage[] = [
   { path: '/network' },
   { path: '/map' },
   { path: '/trends' },
+  { path: '/weeks' },
+  // A framework agreement and a flagged value beside five ordinary ones.
+  { path: '/weeks/2020-W20' },
+  // A week without a contract.
+  { path: '/weeks/2021-W10' },
   { path: '/methodology' },
   { path: '/accessibility' },
   { path: '/privacy' },

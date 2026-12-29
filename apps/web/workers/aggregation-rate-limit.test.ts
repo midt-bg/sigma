@@ -74,6 +74,10 @@ describe('rateLimitAggregationRoute', () => {
       '/competition',
       '/conflicts?q=x',
       '/conflicts.data',
+      '/weeks',
+      '/weeks.data',
+      '/weeks/2026-W50',
+      '/weeks/2026-W50.data',
     ]) {
       const { limiter } = rateLimiter(false);
       const response = await rateLimitAggregationRoute(

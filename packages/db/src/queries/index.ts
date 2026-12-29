@@ -31,3 +31,4 @@ export * from './declarations';
 export * from './person-activity';
 export * from './refresh-verdict';
 export * from './plans';
+export * from './weekly';

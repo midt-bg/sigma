@@ -20,6 +20,10 @@ const MISSING = {
   authorities: (held) => held.hasPriced,
   // Only some kinds of authority are ranked on the home page.
   'authority-ranking': (held) => held.hasPriced && !held.hasAuthorityTotals,
+  // The date of the refresh in data_freshness, which has none only when it has no contract.
+  'refresh-date': (held) => held.hasContracts,
+  // Weeks without a contract are rightly empty; what may be wrong is only the whole database.
+  weeks: () => false,
 } satisfies Record<string, (held: CorpusState) => boolean>;
 export type Part = keyof typeof MISSING;
 

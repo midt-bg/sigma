@@ -22,6 +22,7 @@ const AGGREGATION_PATHS = new Set([
   '/competition',
   // The related-persons list reads every published link and filters them in the Worker.
   '/conflicts',
+  '/weeks',
 ]);
 
 export async function rateLimitAggregationRoute(
@@ -43,6 +44,8 @@ export async function rateLimitAggregationRoute(
 function isAggregationRequest(request: Request): boolean {
   if (request.method !== 'GET' && request.method !== 'HEAD') return false;
   const path = normalizedPathname(request);
-  // A contract's page and its .json twin.
-  return AGGREGATION_PATHS.has(path) || path.startsWith('/contracts/');
+  // A contract's page and its .json twin, and the weekly reports: hundreds of addresses, each its own aggregate.
+  return (
+    AGGREGATION_PATHS.has(path) || path.startsWith('/contracts/') || path.startsWith('/weeks/')
+  );
 }

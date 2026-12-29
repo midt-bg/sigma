@@ -72,15 +72,18 @@ export function d1FromSqlite(db: DatabaseSync): D1Database {
     async batch(statements: BoundStatement[]) {
       db.exec('BEGIN');
       try {
-        for (const statement of statements) {
-          db.prepare(statement.__sql).run(...statement.__params);
-        }
+        // Like D1, a read in a batch gives its rows; a write gives none.
+        const results = statements.map((statement) => ({
+          results: db.prepare(statement.__sql).all(...statement.__params),
+          success: true,
+          meta: {},
+        }));
         db.exec('COMMIT');
+        return results;
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
       }
-      return statements.map(() => ({ results: [], success: true, meta: {} }));
     },
   } as unknown as D1Database;
 }

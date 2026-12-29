@@ -1333,3 +1333,43 @@
     padding: var(--s-2) 0 var(--s-3);
   }
 }
+
+/* ── Weekly reports ──────────────────────────────────────────────────────── */
+
+/* What stands behind the value of a contract, under the value itself. */
+.week-remark {
+  display: block;
+  color: var(--warning-strong);
+  font: 400 0.75rem/1.4 var(--font-sans);
+  white-space: normal;
+}
+.week-note {
+  margin-block-start: var(--s-4);
+}
+.week-nav,
+.week-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-5);
+}
+.week-nav {
+  margin: var(--s-6) 0 0;
+}
+.week-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 24px;
+}
+.week-list {
+  gap: var(--s-2);
+  margin: 0 0 var(--s-5);
+  padding: 0;
+  list-style: none;
+}
+.week-list a {
+  display: grid;
+  place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  font: 0.8125rem/1 var(--font-mono);
+}

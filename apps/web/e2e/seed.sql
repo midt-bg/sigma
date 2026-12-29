@@ -132,3 +132,7 @@ INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind) VALUES
   ('eik:999000410', 'ТЕСТ ПРАЗНА ООД', '999000410', '999000410', 1, 'company');
 UPDATE tenders SET authority_id = 'auth:999000401' WHERE id = 't:99999-2024-0005';
 UPDATE contracts SET bidder_id = 'eik:999000410' WHERE id = 'c:e2e-05';
+
+-- When the data was refreshed, by source, as scripts/normalize-raw.sql ends. The weekly reports go by it.
+INSERT INTO data_freshness (source, as_of, rows, refreshed_at)
+SELECT 'eop', MAX(signed_at), COUNT(*), datetime('now') FROM contracts;

@@ -106,9 +106,9 @@
   display: none;
 }
 
-/* Medium desktop widths — tighten the 8-item nav smoothly so the masthead stays one single row
+/* Medium desktop widths — tighten the 9-item nav smoothly so the masthead stays one single row
    all the way down to the drawer collapse breakpoint. */
-@media (max-width: 1280px) {
+@media (max-width: 1380px) {
   .site-header-inner {
     gap: var(--s-3) var(--s-4);
   }
@@ -117,10 +117,10 @@
     letter-spacing: 0.1em;
   }
 }
-@media (max-width: 1120px) {
+@media (max-width: 1140px) {
   .site-nav {
-    gap: 12px;
-    letter-spacing: 0.08em;
+    gap: 10px;
+    letter-spacing: 0.04em;
   }
 }
 

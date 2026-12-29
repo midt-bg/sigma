@@ -85,6 +85,34 @@ it('keeps the shape of a raw read with column names', async () => {
   ]);
 });
 
+// A batch is one read: repeating only the statement that failed would mix the data of two moments.
+it('repeats a batch whole, and ends it at once when D1 is overloaded', async () => {
+  const seen: number[] = [];
+  const batches: string[][] = [];
+  const failures = ['D1_ERROR: network connection lost'];
+  const { db } = recordingD1([{ when: [], all: [{ n: 1 }] }]);
+  const batch = db.batch.bind(db);
+  db.batch = <T>(statements: D1PreparedStatement[]) => {
+    batches.push(statements.map(() => 'read'));
+    const failure = failures.shift();
+    return failure ? Promise.reject(new Error(failure)) : batch<T>(statements);
+  };
+  const reader = getDb({ DB: db }, (_, attempt) => seen.push(attempt));
+  const reads = [reader.prepare('SELECT 1'), reader.prepare('SELECT n FROM t WHERE id=?').bind(1)];
+  const answers = await reader.batch(reads);
+  expect(answers.map((answer) => answer.results)).toEqual([[{ n: 1 }], [{ n: 1 }]]);
+  expect(batches).toEqual([
+    ['read', 'read'],
+    ['read', 'read'],
+  ]);
+  expect(seen).toEqual([1]);
+
+  failures.push('D1_ERROR: D1 DB is overloaded. Requests queued for too long.');
+  const refusal: unknown = await reader.batch(reads).catch((error: unknown) => error);
+  expect((refusal as Response).status).toBe(503);
+  expect(batches).toHaveLength(3);
+});
+
 // Workers can reject with something that is not an Error. The warning must still name it rather than
 // read „undefined", and the retry must go on regardless.
 it('logs a non-Error rejection as it is and keeps retrying', async () => {

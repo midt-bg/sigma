@@ -21,6 +21,8 @@ export default [
   route('contracts.csv', 'routes/contracts.csv.tsx'),
   route('contracts/:id.json', 'routes/contract.json.tsx'),
   route('contracts/:id', 'routes/contract.tsx'),
+  route('weeks', 'routes/weeks.tsx'),
+  route('weeks/:iso', 'routes/week.tsx'),
   route('plans', 'routes/plans.tsx'),
   route('plans.csv', 'routes/plans.csv.tsx'),
   route('plans/tender/:tenderId', 'routes/plan.tender.tsx'),

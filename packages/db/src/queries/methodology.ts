@@ -32,7 +32,8 @@ export type ValueVerdict =
 
 const OWN = `framework IS NOT ${FRAMEWORK_AGREEMENT}`;
 const SUMMED = `${OWN} AND amount_eur IS NOT NULL AND value_flag`;
-const VALUE_VERDICTS: Record<ValueVerdict, string> = {
+/** The SQL condition of each verdict, over the columns of `contracts` alone. */
+export const VALUE_VERDICTS: Record<ValueVerdict, string> = {
   ok: `${SUMMED} = 'ok'`,
   value_low: `${SUMMED} = 'value_low'`,
   value_suspect: `${SUMMED} = 'value_suspect'`,

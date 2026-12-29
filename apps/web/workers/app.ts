@@ -159,11 +159,14 @@ function isHtml(response: Response): boolean {
 //   • /search, /search/* — search now surfaces свързани-лица officials by name (the министър's ask), incl. the
 //                          /search/suggest typeahead which is a JSON resource route with no <head> at all. The
 //                          page already sets <meta robots noindex>; this makes the header cover the JSON twins.
+//   • /weeks, /weeks/*   — no individuals here, but hundreds of look-alike pages whose latest numbers still change:
+//                          reached from the site, not from a search engine.
 function isNoindexNamesPath(request: Request): boolean {
   const p = normalizedPathname(request);
   if (/\.(?:data|json|csv)$/.test(new URL(request.url).pathname)) return true;
   if (p === '/persons' || p.startsWith('/persons/')) return true;
   if (p === '/search' || p.startsWith('/search/')) return true;
+  if (p === '/weeks' || p.startsWith('/weeks/')) return true;
   return (p === '/conflicts' || p.startsWith('/conflicts/')) && p !== '/conflicts/methodology';
 }
 

@@ -28,6 +28,12 @@ vi.mock('@sigma/db', async (importOriginal) => ({
   getCompanyTies: async () => ({ center: null, nodes: [], edges: [] }),
   getCompanyPeople: async () => ({ roles: [] }),
   getPartialStartYear: async () => null,
+  getRecentWeeks: async () => ({ asOf: '2026-01-01', refreshedAt: '2026-01-01', weeks: [] }),
+  getWeeklyReport: async () => ({
+    totals: { contracts: 1 },
+    asOf: '2026-01-01',
+    refreshedAt: '2026-01-01',
+  }),
   getSpendingTrend: async () => ({ points: [] }),
 }));
 
@@ -42,6 +48,8 @@ vi.mock('virtual:react-router/server-build', async () => {
     'routes/company.tsx': await import('../app/routes/company'),
     'routes/contract.json.tsx': await import('../app/routes/contract.json'),
     'routes/contract.tsx': await import('../app/routes/contract'),
+    'routes/week.tsx': await import('../app/routes/week'),
+    'routes/weeks.tsx': await import('../app/routes/weeks'),
   };
   const routes: ServerBuild['routes'] = {
     root: { id: 'root', path: '', module: { default: () => null } },
@@ -228,6 +236,18 @@ describe('indexing on the production host', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toMatch(/^text\/html/);
     expect(response.headers.get('X-Robots-Tag')).toBe(directive);
+  });
+
+  it.each([
+    ['/weeks', 200],
+    ['/weeks.data', 200],
+    ['/weeks/2024-W10', 200],
+    ['/weeks/2024-W10.data', 200],
+    ['/weeks/2025-W53', 404],
+  ])('keeps the weekly report at %s out of the index', async (path, status) => {
+    const response = await get(path);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex');
   });
 
   it.each([

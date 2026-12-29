@@ -8,6 +8,7 @@ const MISSING_TOTALS: Record<string, ReactNode> = {
   authorities: 'Обобщението по институции липсва или се обновява в момента.',
   contracts:
     'Броят на договорите по процедура липсва или се обновява в момента. Списъкът с договори не зависи от него.',
+  weeks: 'Датата, на която данните са обновени, липсва или се обновява в момента.',
 };
 
 /** Says why something is missing from the page. Nothing else on the page gives way to it. */
@@ -17,7 +18,7 @@ export function DataStateNotice({
   withoutSearch,
 }: {
   state: DataState;
-  page: 'home' | 'companies' | 'authorities' | 'contracts';
+  page: 'home' | 'companies' | 'authorities' | 'contracts' | 'weeks';
   /** The same list without its search. */
   withoutSearch?: string;
 }) {

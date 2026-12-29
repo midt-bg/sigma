@@ -1,5 +1,6 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { recordingD1, type FakeD1Call } from '@sigma/test-support';
+import { d1FromSqlite, recordingD1, type FakeD1Call } from '@sigma/test-support';
 import { getDb, readonlyD1 } from './readonly-d1';
 
 // A recording D1 that answers anything and logs every statement: readonlyD1 is a *wrapper*, so what
@@ -69,12 +70,71 @@ describe('readonlyD1 — exec (multi-statement)', () => {
   });
 });
 
-describe('readonlyD1 — disabled write-capable methods', () => {
-  it('throws on batch()', () => {
-    const { db } = fakeDb();
-    expect(() => readonlyD1(db).batch([])).toThrow(/read-only/i);
+describe('readonlyD1 — batch', () => {
+  it('sends the reads it prepared, bound or not, as one batch of the underlying statements', async () => {
+    const { db, calls } = fakeDb();
+    const handle = readonlyD1(db);
+    const results = await handle.batch([
+      handle.prepare('SELECT id FROM contracts'),
+      handle.prepare('SELECT id FROM contracts WHERE id = ?').bind('c:1'),
+    ]);
+    expect(results.map((r) => r.results)).toEqual([[{ id: 'c:1' }], [{ id: 'c:1' }]]);
+    expect(calls.filter((call) => call.via === 'batch').map((call) => call.sql)).toEqual([
+      'SELECT id FROM contracts',
+      'SELECT id FROM contracts WHERE id = ?',
+    ]);
   });
 
+  it('refuses the whole batch when one statement was not prepared by a read-only handle', () => {
+    const { db, calls } = fakeDb();
+    const handle = readonlyD1(db);
+    const read = handle.prepare('SELECT id FROM contracts');
+    const write = db.prepare('DELETE FROM contracts');
+    expect(() => handle.batch([read, write])).toThrow(/read-only/i);
+    expect(calls.filter((call) => call.via === 'batch')).toEqual([]);
+  });
+
+  // D1 runs the SQL of a statement on the database of the batch, whichever one it was prepared from.
+  describe('over two databases', () => {
+    function database(n: number) {
+      const sqlite = new DatabaseSync(':memory:');
+      sqlite.exec(`CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (${n})`);
+      const db = d1FromSqlite(sqlite);
+      const batches: number[] = [];
+      const batch = db.batch.bind(db);
+      db.batch = <T>(statements: D1PreparedStatement[]) => {
+        batches.push(statements.length);
+        return batch<T>(statements);
+      };
+      return { db, batches };
+    }
+    const unbound = (handle: D1Database) => handle.prepare('SELECT n FROM t');
+    const bound = (handle: D1Database) => handle.prepare('SELECT n FROM t WHERE n > ?').bind(0);
+
+    it.each([
+      ['unbound', unbound],
+      ['bound', bound],
+    ])('refuses a statement of the other one, %s, and runs nothing', async (_, read) => {
+      const [a, b] = [database(1), database(2)];
+      const [handleA, handleB] = [readonlyD1(a.db), readonlyD1(b.db)];
+      const foreign = read(handleA);
+      expect((await foreign.all()).results).toEqual([{ n: 1 }]);
+      expect(() => handleB.batch([foreign])).toThrow(/same database/);
+      expect(() => handleB.batch([read(handleB), foreign])).toThrow(/same database/);
+      expect([a.batches, b.batches]).toEqual([[], []]);
+    });
+
+    it('takes its own, bound or not, also from another handle over the same database', async () => {
+      const { db, batches } = database(2);
+      const [handle, other] = [readonlyD1(db), readonlyD1(db)];
+      const answers = await handle.batch([unbound(handle), bound(handle), bound(other)]);
+      expect(answers.map((answer) => answer.results)).toEqual([[{ n: 2 }], [{ n: 2 }], [{ n: 2 }]]);
+      expect(batches).toEqual([3]);
+    });
+  });
+});
+
+describe('readonlyD1 — disabled write-capable methods', () => {
   it('throws on dump()', () => {
     const { db } = fakeDb();
     expect(() => readonlyD1(db).dump()).toThrow(/read-only/i);
@@ -95,7 +155,7 @@ describe("getDb — the web worker's single D1 chokepoint", () => {
 
     expect(handle).not.toBe(db);
     expect(() => handle.prepare('DELETE FROM contracts')).toThrow(/read-only/i);
-    expect(() => handle.batch([])).toThrow(/read-only/i);
+    expect(() => handle.withSession()).toThrow(/read-only/i);
     expect(calls).toEqual([]); // nothing reached the underlying binding
 
     handle.prepare('SELECT 1');

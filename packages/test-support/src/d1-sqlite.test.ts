@@ -53,6 +53,15 @@ describe('d1FromSqlite', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM t').get()).toEqual({ n: 4 });
   });
 
+  it('returns the rows of the reads in a batch, in order and with its earlier writes', async () => {
+    const out = await db.batch([
+      db.prepare('SELECT n FROM t WHERE id = ?').bind('b'),
+      db.prepare(`INSERT INTO t (id, n) VALUES ('c', 3)`),
+      db.prepare('SELECT COUNT(*) AS n FROM t'),
+    ]);
+    expect(out.map((r) => r.results)).toEqual([[{ n: 2 }], [], [{ n: 3 }]]);
+  });
+
   it('rolls the whole batch back when one statement fails, like D1', async () => {
     // The reason batch() opens a transaction at all: a half-applied batch would leave the fixture in
     // a state no production path can produce, and the test that met it would be debugging a ghost.

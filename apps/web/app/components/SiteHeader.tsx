@@ -17,6 +17,7 @@ const NAV: NavItem[] = [
   { to: '/companies', label: 'Компании' },
   { to: '/contracts', label: 'Договори' },
   { to: '/plans', label: 'Планове' },
+  { to: '/weeks', label: 'Седмици' },
   { to: '/conflicts', label: 'Длъжностни лица' },
   { to: '/analytics', label: 'Анализи', activePaths: [...ANALYTICS_NAV_PATHS] },
   { to: '/methodology', label: 'Методология' },

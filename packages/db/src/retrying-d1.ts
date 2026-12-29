@@ -64,15 +64,16 @@ async function withRetry<T>(run: () => Promise<T>, onRetry: RetryLogger): Promis
 }
 
 /** A prepared SELECT whose result methods survive a transient fault. `bind()` keeps the wrapper, so it
- *  makes no difference whether a caller binds before reading. */
+ *  makes no difference whether a caller binds before reading, and the database `stmt` was prepared from. */
 class RetryingStatement implements D1PreparedStatement {
   constructor(
-    private readonly stmt: D1PreparedStatement,
+    readonly db: D1Database,
+    readonly stmt: D1PreparedStatement,
     private readonly onRetry: RetryLogger,
   ) {}
 
   bind(...values: unknown[]): D1PreparedStatement {
-    return new RetryingStatement(this.stmt.bind(...values), this.onRetry);
+    return new RetryingStatement(this.db, this.stmt.bind(...values), this.onRetry);
   }
 
   first<T = unknown>(colName: string): Promise<T | null>;
@@ -108,9 +109,33 @@ class RetryingStatement implements D1PreparedStatement {
   }
 }
 
+/** `query`, which the caller has checked is a SELECT, prepared from `db`. */
 export function retryingStatement(
-  stmt: D1PreparedStatement,
+  db: D1Database,
+  query: string,
   onRetry: RetryLogger = logRetry,
 ): D1PreparedStatement {
-  return new RetryingStatement(stmt, onRetry);
+  return new RetryingStatement(db, db.prepare(query), onRetry);
+}
+
+/**
+ * Several SELECTs in one D1 batch. A batch is one transaction, so they all see the same data, whatever is written
+ * meanwhile; for the same reason a fault repeats the whole batch and never one statement of it. The batch is
+ * refused, before any of it runs, when a statement is not of `retryingStatement` (it did not pass
+ * `assertReadOnly`, and its SQL cannot be read back) or was prepared from another database than `db`, whose
+ * batch would run it on `db` all the same.
+ */
+export function retryingBatch<T>(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  onRetry: RetryLogger = logRetry,
+): Promise<D1Result<T>[]> {
+  const checked = statements.map((statement) => {
+    if (!(statement instanceof RetryingStatement) || statement.db !== db)
+      throw new Error(
+        '@sigma/db: a read-only batch() takes only statements that a read-only handle of the same database prepared',
+      );
+    return statement.stmt;
+  });
+  return withRetry(() => db.batch<T>(checked), onRetry);
 }
