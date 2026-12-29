@@ -30,6 +30,7 @@ const NOW = Date.parse('2026-03-05T00:00:00Z');
 const SAME_SLOT = { 'target-slot': 'sigma-blue', 'target-slot-id': uuid('1') };
 const CLEAN = {
   complete: true,
+  main: true,
   ancestor: true,
   takedownsChanged: false,
   takedownsSince: false,
@@ -209,6 +210,17 @@ test('a bookmark is refused once anything was ever withdrawn; another slot can b
   assert.match(runbook, /никога нищо не е оттегляно или коригирано/);
 });
 
+test('without origin/main nothing older is brought back, for a withdrawal may wait there', () => {
+  for (const values of [{}, { ...SAME_SLOT, bookmark: BOOKMARK }]) {
+    const { code, err } = plan(values, { main: false });
+    assert.equal(code, 1);
+    assert.match(err, /липсва origin\/main/);
+    assert.match(err, /Връщане след оттегляне/);
+  }
+  const web = { ...SAME_SLOT, 'target-as-of': undefined, 'target-checked': undefined };
+  assert.equal(plan(web, { main: false }).code, 0);
+});
+
 test('nothing is left to fill in', () => {
   for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }])
     assert.doesNotMatch(plan(values).out, /<[^>]*>/);
@@ -344,6 +356,7 @@ test('the history is read from git: takedowns, migrations, data versions and the
     const code = commit('README.md', 'b');
     assert.deepEqual(read(start, code), {
       complete: true,
+      main: false,
       ancestor: true,
       takedownsChanged: false,
       takedownsSince: false,
@@ -379,7 +392,10 @@ test('the history is read from git: takedowns, migrations, data versions and the
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
         cwd: dir,
         stdio: 'ignore',
-        env: { ...process.env, GIT_COMMITTER_DATE: `2099-01-0${day}T00:00:00Z` },
+        env: {
+          ...process.env,
+          GIT_COMMITTER_DATE: `2099-01-${String(day).padStart(2, '0')}T00:00:00Z`,
+        },
       });
     const base = git('rev-parse', 'HEAD');
     const main = git('rev-parse', '--abbrev-ref', 'HEAD');
@@ -417,6 +433,36 @@ test('the history is read from git: takedowns, migrations, data versions and the
     writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"merged": true}\n');
     on(9, 'commit', '-q', '-a', '-m', 'test: taken back');
     assert.equal(read(unrelated, git('rev-parse', 'HEAD')).takedownsChanged, true);
+    // The same on a branch, both times by a merge, and all of it brought to the release at once.
+    const before = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'side');
+    for (const text of ['{"on a branch": true}\n', '{"merged": true}\n']) {
+      git('checkout', '-q', '-b', 'topic', before);
+      git('commit', '-q', '--allow-empty', '-m', 'test: topic');
+      git('checkout', '-q', 'side');
+      git('merge', '-q', '--no-ff', '--no-commit', 'topic');
+      writeFileSync(join(dir, TAKEDOWN_LISTS[0]), text);
+      on(9, 'commit', '-q', '-a', '-m', 'test: merge');
+      git('branch', '-q', '-D', 'topic');
+    }
+    git('checkout', '-q', main);
+    on(9, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'side');
+    const after = git('rev-parse', 'HEAD');
+    assert.equal(git('diff', before, after), '');
+    assert.equal(read(before, after).takedownsChanged, true);
+    const next = commit('README.md', 'e');
+    assert.equal(read(after, next).takedownsChanged, false);
+    // Written and taken back on a branch before the copy, brought to the release after it.
+    git('checkout', '-q', '-b', 'early');
+    for (const text of ['{"early": true}\n', '{"merged": true}\n']) {
+      writeFileSync(join(dir, TAKEDOWN_LISTS[0]), text);
+      on(1, 'commit', '-q', '-a', '-m', 'test: early');
+    }
+    git('checkout', '-q', main);
+    on(10, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'early');
+    const last = git('rev-parse', 'HEAD');
+    assert.equal(read(last, last, '2099-01-09T12:00:00Z').takedownsSince, true);
+    assert.equal(read(last, last, '2099-01-11T00:00:00Z').takedownsSince, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -455,6 +501,7 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
     const released = { from: start, to: start, cwd: dir };
     assert.equal(readHistory(released).takedownsEver, true);
+    assert.equal(readHistory(released).main, true);
     assert.equal(readHistory({ ...released, since: '2026-01-01T00:00:00Z' }).takedownsSince, true);
     git('update-ref', '-d', 'refs/remotes/origin/main');
     assert.equal(readHistory(released).takedownsEver, false);
@@ -466,22 +513,20 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
     git('merge', '-q', '--no-ff', '--no-commit', other);
     fill('');
     git('commit', '-q', '-a', '-m', 'test: merge');
-    // The runbook reads the same history by hand: its two commands are run as they are written there.
-    const runbook = readFileSync(
-      new URL('../docs/runbooks/data-corruption.md', import.meta.url),
-      'utf8',
-    );
-    const commands = runbook
+    // The runbooks read the same history by hand: their commands are run as they are written there, up to HEAD.
+    const commands = ['data-corruption.md', 'production-cutover.md']
+      .map((name) => readFileSync(new URL(`../docs/runbooks/${name}`, import.meta.url), 'utf8'))
+      .join('\n')
       .replaceAll(/\\\n\s*/g, '')
       .split('\n')
       .filter((line) => /^\s*git log .*--format= /.test(line))
       .map((line) =>
         line
           .trim()
-          .replace('FETCH_HEAD', 'HEAD')
+          .replace(/(\S+\.\.)?FETCH_HEAD|<\S+>\.\.<\S+>/, 'HEAD')
           .replace(/ > \S+$/, ''),
       );
-    assert.equal(commands.length, 2);
+    assert.equal(commands.length, 4);
     const seen = () => {
       assert.equal(ever(), true);
       for (const command of commands)
@@ -513,6 +558,7 @@ test('the script starts nothing but reading git commands and opens no connection
     'log',
     'ls-tree',
     'merge-base',
+    'rev-list',
     'rev-parse',
     'show',
   ]);

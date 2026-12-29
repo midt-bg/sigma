@@ -160,9 +160,17 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
 2. **Спиранията след изграждането.** Слотът е изграден със списъците за спиране от комита в
    `data_version.source_commit`. Спиране след това го няма в слота, а внедряването с тага не пресъздава
    `interest_links`. Без тази стъпка връзката би се публикувала отново до следващия неделен ход.
-   - `git diff <source_commit> <таг> -- scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl`
-     — всеки нов ред е връзка, която не трябва да е публична. Редът носи само отпечатък (`fp`); ключът
-     на връзката се намира в изградения слот със солта (`SUPPRESSION_SALT`):
+   - Редовете, добавени между двата комита, от пълен checkout:
+
+     ```bash
+     git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+       --format= <source_commit>..<таг> -- \
+       scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
+     ```
+
+     Всеки ред с `+` е връзка, която не трябва да е публична, и когато по-късен комит го е махнал: редът на
+     корекция е еднократен. Изключение е само спиране, махнато нарочно от `link-suppressions.jsonl`. Редът носи
+     само отпечатък (`fp`); ключът на връзката се намира в изградения слот със солта (`SUPPRESSION_SALT`):
 
      ```bash
      wrangler d1 execute <изграден слот> --remote --json --command "SELECT link_key FROM interest_links" |

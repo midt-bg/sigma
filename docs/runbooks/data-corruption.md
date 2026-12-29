@@ -139,23 +139,23 @@ wrangler d1 execute <предишен слот> --remote --command \
   "SELECT (SELECT built_at FROM data_version WHERE id = 1) AS built, (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT COUNT(*) FROM sqlite_master WHERE name = 'rp_generation') AS has_persons"
 wrangler d1 execute <предишен слот> --remote --command \
   "SELECT MAX(published_at) AS persons FROM rp_generation"      # само ако has_persons е 1
+git rev-parse --is-shallow-repository                         # false
 git fetch origin main
 SINCE=<момент на копието, напр. 2026-01-31T05:00:00Z>
-git log -p --full-history --since="$SINCE" FETCH_HEAD -- \
-  scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
-git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD -- \
-  scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
+BASE=$(git rev-list -1 --first-parent --before="$SINCE" FETCH_HEAD); echo "$BASE"   # празно: спрете
+git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+  --format= "$BASE"..FETCH_HEAD -- scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
 ```
 
-Нужни са и двата `git log`: вторият показва оттегляне, записано в клон **преди** копието и слято в `main` след него.
-Първият сам го пропуска, защото гледа датата на записа, а не на сливането.
+Командата показва всичко, влязло в `main` след копието, също и оттегляне, записано в клон **преди** него и слято
+след него. Само по датата на записа (`git log --since`) то се пропуска.
 
 Ако `built` е след превключването, слотът вече е изграден наново и не е предишният: не го връщайте. Ако
 `has_persons` е 0 или `persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
-Датата за `--since` е точно в този вид: при неразбрана дата git не дава грешка, а празен отговор.
+Датата в `SINCE` е точно в този вид: при неразбрана дата git не дава грешка, а празен отговор.
 
 - **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите.
-  Отпечатъците от двата списъка (целите, на последния `main`, и редовете от двата `git log`) се намират в слота с
+  Отпечатъците от двата списъка (целите, на последния `main`, и редовете от `git log`) се намират в слота с
   командата от [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4,
   стъпка 2. Редът на корекция е еднократен и се трие след внедряването, затова добавете и **всички** корекции от
   историята на списъка (`../corrections.jsonl`, командата е в раздел 4, стъпка 10). Групирайте отпечатъците по
@@ -252,8 +252,8 @@ git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD
      local fix lists=(scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl)
      [[ $1 =~ ^[0-9a-f]{40}$ ]] || { echo 'STOP: иска се пълен SHA'; return 1; }
      git fetch origin main || { echo 'STOP: main не е изтеглен'; return 1; }
-     git show "$1:${lists[0]}" > ../etl-list.jsonl || { echo 'STOP: списъкът не се чете'; return 1; }
-     git diff --quiet "$1" FETCH_HEAD -- "${lists[@]}" || { echo 'STOP: списъците не са като в main'; return 1; }
+     git cat-file blob "$1:${lists[0]}" > ../etl-list.jsonl || { echo 'STOP: списъкът не се чете'; return 1; }
+     git diff --quiet --no-ext-diff --no-textconv "$1" FETCH_HEAD -- "${lists[@]}" || { echo 'STOP: списъците не са като в main'; return 1; }
      for fix in "${@:2}"; do
        git merge-base --is-ancestor "$fix" "$1" || { echo "STOP: поправката $fix не е в този комит"; return 1; }
      done
@@ -374,7 +374,7 @@ git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD
     ```bash
     git fetch origin main
     git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
-      --format= HEAD FETCH_HEAD -- scripts/cacbg/link-corrections.jsonl | sed -n 's/^+[[:space:]]*{/{/p' > ../corrections.jsonl
+      --format= HEAD FETCH_HEAD -- scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../corrections.jsonl
     echo "${PIPESTATUS[@]}"                               # 0 0; иначе спрете: историята не е прочетена
     wrangler d1 execute <обслужван слот> --remote --json --command \
       "SELECT link_key FROM interest_links WHERE status = 'published'" > ../published.json

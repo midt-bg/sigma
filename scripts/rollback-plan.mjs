@@ -126,13 +126,22 @@ export function readHistory({ from, to, since, cwd = root }) {
   // When `paths` changed in `revisions`, as commit times. A change written on a branch counts twice: when it was
   // committed there, and when the merge brought it to the release, which may be days later. The merges are read
   // against their first parent only: against the other one, any older branch would seem to change the lists.
-  const changes = (revisions, ...paths) =>
-    [['--full-history', '--no-merges'], ['--first-parent']].flatMap((walk) =>
-      git('log', ...walk, '--format=%ct', ...revisions, '--', ...paths)
-        .split('\n')
+  // A merge anywhere counts as well when it left the file unlike all its parents: then the merge itself wrote it.
+  const changes = (revisions, ...paths) => {
+    const times = (...walk) =>
+      git('log', ...walk, '--format=%x00%ct', ...revisions, '--', ...paths)
+        .split('\0')
         .filter(Boolean)
-        .map((seconds) => Number(seconds) * 1000),
-    );
+        .map((entry) => entry.trim().split('\n'));
+    return [
+      ...times('--full-history', '--no-merges'),
+      ...times('--first-parent'),
+      // Every merge is listed here; only those that name a file changed it.
+      ...times('--full-history', '--merges', '--diff-merges=combined', '--name-only').filter(
+        (lines) => lines.length > 1,
+      ),
+    ].map(([seconds]) => Number(seconds) * 1000);
+  };
   // The commits as well as the two ends: a change that a later commit took back is still a change between them.
   const changed = (...paths) =>
     changes([`${to}..${from}`], ...paths).length > 0 ||
@@ -143,17 +152,25 @@ export function readHistory({ from, to, since, cwd = root }) {
       ? null
       : JSON.parse(git('show', `${sha}:${DATA_VERSION}`)).version;
   for (const sha of [from, to]) git('cat-file', '-e', `${sha}^{commit}`);
-  // A withdrawal may be on main and not yet released. As fresh as the last fetch; absent in a clone without it.
+  // A withdrawal may be on main and not yet released. As fresh as the last fetch.
   const newest = git('for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main');
   const known = newest === '' ? [from] : [from, newest];
+  // What the release already held when the copy was last written. The rest came to it later, whenever it was committed.
+  const before = (tip) =>
+    git('rev-list', '-1', '--first-parent', `--min-age=${Date.parse(since) / 1000}`, tip)
+      .split('\n')
+      .filter(Boolean)
+      .map((sha) => `^${sha}`);
   return {
     // A shallow checkout may end between the two commits and hide the changes beyond its edge.
     complete: git('rev-parse', '--is-shallow-repository') === 'false',
+    main: newest !== '',
     ancestor: git('merge-base', from, to) === to,
     takedownsChanged: changed(...TAKEDOWN_LISTS),
     takedownsSince:
       since !== undefined &&
-      changes(known, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)),
+      (changes(known, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)) ||
+        known.some((tip) => changes([tip, ...before(tip)], ...TAKEDOWN_LISTS).length > 0)),
     // Any line the lists ever held, also one taken back, or written in a merge or on a merged branch. The options
     // are spelled out, so that no git setting of whoever runs it (log.diffMerges, attributes) can hide a line.
     takedownsEver: /^[-+][^-+]/m.test(
@@ -208,6 +225,11 @@ export function refusal(values, history, now) {
   if (!history.complete)
     return takedown(
       '„няма оттегляне“ не може да се провери: историята в този checkout е съкратена',
+    );
+  if (dataGoesBack(values) && !history.main)
+    return takedown(
+      '„няма оттегляне“ не може да се провери: в този checkout липсва origin/main. Пуснете git fetch origin ' +
+        'main:refs/remotes/origin/main',
     );
   if (!history.ancestor)
     return takedown(
