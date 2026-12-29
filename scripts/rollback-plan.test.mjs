@@ -607,7 +607,7 @@ test('the runbook looks for a withdrawn link under the salt of its own version',
     );
     write('../built.json', keys('b|2', 'c|3', 'd|4'));
     write('../live.json', keys('a|1', 'b|2'));
-    const line = (key, salt) => `FOUND ${fingerprint(key, salt)} ${key}\n`;
+    const line = (key, salt, status = '-') => `FOUND ${fingerprint(key, salt)} ${key} ${status}\n`;
     // Nothing of the first version is in the slot. The live one proves its salt and does not stand in for the slot.
     assert.deepEqual(look('old', '1'), {
       status: 0,
@@ -621,6 +621,15 @@ test('the runbook looks for a withdrawn link under the salt of its own version',
     assert.equal(
       look('new', '2').out,
       `all versions 1 2\n${line('b|2', 'new')}${line('c|3', 'new')}../built.json key_version 2 fingerprints 2 found 2\n`,
+    );
+    // It says whether the link is still published there: the other slot may no longer have it at all.
+    write(
+      '../built.json',
+      JSON.stringify([{ results: [{ link_key: 'b|2', status: 'published' }] }]),
+    );
+    assert.match(
+      look('new', '2').out,
+      new RegExp(line('b|2', 'new', 'published').replace('|', '\\|')),
     );
     // Another salt finds nothing even where the link is; a version without rows, no salt and an empty slot are refused.
     assert.match(look('new', '1', '../built.json', '../live.json').out, / found 0$/m);
@@ -651,6 +660,7 @@ test('the runbook finds a link published again under the salt of any version', (
     write('../corrections.jsonl', row('a|1', 'old', '1') + row('c|3', 'new', '2'));
     write('../suppressed.json', keys());
     write('../suppressed-2.json', keys());
+    write('../held.json', '[]');
     write('../published.json', keys('a|1', 'd|4'));
     assert.deepEqual(look('new', '2'), {
       status: 0,
@@ -670,6 +680,10 @@ test('the runbook finds a link published again under the salt of any version', (
     // Withdrawn in the database alone, so no list holds it.
     write('../suppressed-2.json', keys('d|4'));
     assert.match(look('new', '2').out, /^REPUBLISHED d\|4$/m);
+    // Held by the audit of an earlier run and confirmed by the next one; a listed link is not excused by that.
+    write('../held.json', '["d|4","a|1"]');
+    assert.match(look('new', '2').out, /^published 2 back 0 /);
+    assert.match(look('old', '1').out, /^REPUBLISHED a\|1\n/);
     write('../published.json', keys());
     assert.equal(look('new', '2').status, 1);
   } finally {
@@ -798,6 +812,7 @@ test('a link withdrawn by hand leaves no sum in search, no named relative and no
   assert.deepEqual(named(), ['q']);
   // The last link of a person: no longer an official with a stake, still found by name.
   db.exec(stop.replace('<link_key>', 'p|2'));
+  assert.deepEqual(left(), [1, 0, 0]);
   db.exec(clear);
   assert.deepEqual(left(), [0, 0, 0]);
   assert.deepEqual(sums()[0], ['p', 'person', null]);
@@ -833,7 +848,13 @@ test('the takedowns of the deployed ETL: listed, or corrected at the input by a 
   const run = (...args) => {
     const done = spawnSync('bash', ['-c', `${listed}\nlisted "$@"`, 'bash', ...args], {
       cwd: checkout,
-      env: { ...process.env, SUPPRESSION_SALT: 'salt', SUPPRESSION_KEY_VERSION: '1' },
+      env: {
+        ...process.env,
+        SUPPRESSION_SALT: 'salt',
+        SUPPRESSION_KEY_VERSION: '1',
+        // The origin is this same folder, also where git may open no connection at all.
+        GIT_ALLOW_PROTOCOL: 'file',
+      },
     });
     return { status: done.status, out: `${done.stdout}`, err: `${done.stderr}` };
   };
@@ -880,10 +901,38 @@ test('the takedowns of the deployed ETL: listed, or corrected at the input by a 
     write('scripts/cacbg/link-corrections.jsonl', row('c|3', '0'));
     const old = commit('another version');
     assert.match(run(old, fix).out, /^MISSING c\|3$/m);
+    // Stopped by the audit of the run that built the slot, not by hand: only its own event says so.
+    const event = (...links) =>
+      JSON.stringify({ event: 'declarations_links_withheld', pass: 1, links });
+    write('../audit-2.json', event('b|2', 'c|3'));
+    assert.deepEqual(
+      [run(old, fix).status, run(old, fix).out],
+      [0, 'CORRECTED b|2\nAUDIT c|3\nchecked 3\nfixes 1\n'],
+    );
+    assert.equal(readFileSync(join(checkout, '../held.json'), 'utf8'), '["c|3"]');
+    // The run of the other slot does not answer for a link that is stopped in the live one.
+    write('../suppressed.json', keys('a|1', 'c|3'));
+    assert.match(run(old, fix).out, /^MISSING c\|3$/m);
+    write('../audit.json', event('c|3'));
+    assert.match(run(old, fix).out, /^AUDIT c\|3$/m);
+    write('../audit.json', JSON.stringify({ event: 'declarations_links_removed', links: ['c|3'] }));
+    assert.match(run(old, fix).err, /STOP: /);
+    assert.equal(run(old, fix).status, 1);
     // A fix that the deployed commit does not hold.
     git('checkout', '-q', '--detach');
     const elsewhere = commit('elsewhere');
     assert.match(run(old, elsewhere).out, /^STOP: /m);
+    // Corrected after the deployed commit, and the line is gone again: the lists look the same.
+    git('checkout', '-q', 'main');
+    const text = readFileSync(join(checkout, 'scripts/cacbg/link-corrections.jsonl'), 'utf8');
+    write('../audit.json', event('c|3'));
+    assert.equal(run(old, fix).status, 0);
+    write('scripts/cacbg/link-corrections.jsonl', text + row('d|4'));
+    commit('a later correction');
+    write('scripts/cacbg/link-corrections.jsonl', text);
+    commit('delete the later line');
+    assert.equal(git('diff', old, 'HEAD'), '');
+    assert.match(run(old, fix).out, /^STOP: .*корекция$/m);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

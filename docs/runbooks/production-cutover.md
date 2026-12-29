@@ -176,19 +176,19 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      версия:
 
      ```bash
-     wrangler d1 execute <изграден слот> --remote --json --command "SELECT link_key FROM interest_links" > ../built.json
+     wrangler d1 execute <изграден слот> --remote --json --command "SELECT link_key, status FROM interest_links" > ../built.json
      node -e "
        const { readFileSync } = require('node:fs');
        const { SUPPRESSION_SALT: salt, SUPPRESSION_KEY_VERSION: version } = process.env;
        if ([salt, version].some((value) => (value || '') === '')) throw new Error('STOP: липсва SUPPRESSION_SALT или SUPPRESSION_KEY_VERSION');
        const rows = readFileSync('../withdrawn.jsonl', 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line));
        console.log('all versions', [...new Set(rows.map((row) => String(row.key_version)))].join(' '));
-       const keys = JSON.parse(readFileSync(process.argv[1], 'utf8'))[0].results.map((row) => row.link_key);
+       const links = JSON.parse(readFileSync(process.argv[1], 'utf8'))[0].results;
        const fps = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
-       if (fps.size === 0 || keys.length === 0) throw new Error('STOP: няма какво да се свери под key_version ' + version);
+       if (fps.size === 0 || links.length === 0) throw new Error('STOP: няма какво да се свери под key_version ' + version);
        import('./scripts/cacbg/suppressions.mjs').then((m) => {
-         const found = keys.map((key) => [m.fingerprint(key, salt), key]).filter(([fp]) => fps.has(fp));
-         for (const [fp, key] of found) console.log('FOUND', fp, key);
+         const found = links.map((row) => [m.fingerprint(row.link_key, salt), row.link_key, row.status || '-']).filter(([fp]) => fps.has(fp));
+         for (const line of found) console.log('FOUND', ...line);
          console.log(process.argv[1], 'key_version', version, 'fingerprints', fps.size, 'found', found.length);
        });" ../built.json
      ```
@@ -202,12 +202,18 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      `../live.json` накрая вместо `../built.json`. Тя трябва да намери поне един. Ако и там няма, вземете ключ на
      връзка от същата версия от записа по сигнала: `[{"results":[{"link_key":"<ключ>"}]}]` в `../live.json`.
      `../built.json` не се презаписва: всяка версия се сверява с изградения слот. Без такова доказателство версията не
-     е сверена. Накрая изтрийте `../withdrawn.jsonl`, `../built.json` и `../live.json`.
+     е сверена.
    - На двата слота: `SELECT link_key FROM interest_links WHERE status = 'suppressed'`. Всеки ключ, спрян в
-     живия, но не в изградения, е спешно спиране направо в живия слот.
-   - За всяка такава връзка: команда 1 от
-     [спешното спиране](related-persons-suppression.md#urgent-takedown-cannot-wait-for-a-ship), но в **изградения**
-     слот. После проверка, че връзката е `suppressed` или я няма.
+     живия, но не в изградения, е спешно спиране направо в живия слот или връзка, която одитът на последния ход е
+     задържал. И двете не са публични сега и не бива да се появят с превключването; задържаната се проверява наново
+     при следващия ход на декларациите.
+   - Команда 1 от [спешното спиране](related-persons-suppression.md#urgent-takedown-cannot-wait-for-a-ship), но в
+     **изградения** слот, за **всеки** ключ от двата източника: всеки `FOUND` от `../built.json`, който е `published`
+     (без нарочно махнатите спирания), и всеки от предишната точка. Първите не личат от сравнението на слотовете:
+     поправена на входа връзка вече я няма в живия, а в изградения още е публикувана.
+   - Проверка: изтеглете `../built.json` наново и повторете `node -e` за всяка версия — никой `FOUND` освен нарочно
+     махнатите не е `published`. Ключовете от сравнението на слотовете са `suppressed` или ги няма. Накрая изтрийте
+     `../withdrawn.jsonl`, `../built.json` и `../live.json`.
    - Накрая, **винаги**, и когато двата списъка вече съвпадат: команди 2 и 3 оттам в изградения слот. Без тях сумата
      на спряна връзка може да е останала в търсенето, а името на роднината — в профилите; прекъснато спиране не личи
      от списъците. Ако команда 2 даде грешка или команда 3 не даде три нули, не превключвайте.

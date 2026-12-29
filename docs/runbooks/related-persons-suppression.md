@@ -80,8 +80,10 @@ wrangler d1 execute <DB> --remote --command "
 # 3. proof: all three must be 0
 wrangler d1 execute <DB> --remote --command "
   SELECT
-    (SELECT COUNT(*) FROM search_index WHERE kind = 'official' AND amount IS NOT NULL
-      AND ref IN (SELECT person_id FROM interest_links WHERE status = 'suppressed')) AS sums,
+    (SELECT COUNT(*) FROM search_index WHERE kind = 'official'
+      AND ref IN (SELECT person_id FROM interest_links WHERE status = 'suppressed')
+      AND (amount IS NOT NULL OR ref NOT IN (SELECT person_id FROM interest_links
+        WHERE status = 'published' AND interest_class IN ('private_ownership', 'family_ownership')))) AS sums,
     (SELECT COUNT(*) FROM person_relatives WHERE NOT EXISTS (
       SELECT 1 FROM interest_links l WHERE l.person_id = person_relatives.person_id AND l.eik = person_relatives.eik
         AND l.interest_class = 'family_ownership' AND l.status = 'published')) AS relatives,
