@@ -33,6 +33,7 @@ const CLEAN = {
   ancestor: true,
   takedownsChanged: false,
   takedownsSince: false,
+  takedownsEver: false,
   migrationsChanged: false,
   dataVersions: { from: 10, to: 10 },
 };
@@ -192,6 +193,22 @@ test('older data needs its moment and a check of its own; a web-only rollback do
   assert.equal(plan({ ...SAME_SLOT, ...missing }, { takedownsSince: true }).code, 0);
 });
 
+test('a bookmark is refused once anything was ever withdrawn; another slot can be checked instead', () => {
+  const ever = { takedownsEver: true };
+  const { code, out, err } = plan({ ...SAME_SLOT, bookmark: BOOKMARK }, ever);
+  assert.deepEqual([code, out], [1, '']);
+  assert.match(err, /само ако никога нищо не е оттегляно/);
+  assert.match(err, /„Връщане след оттегляне“/);
+  assert.equal(plan({}, ever).code, 0);
+  assert.equal(plan(SAME_SLOT, ever).code, 0);
+  // The two runbooks say the same as the script.
+  assert.match(
+    read('docs/runbooks/data-corruption.md'),
+    /само ако никога нищо не е оттегляно или коригирано/,
+  );
+  assert.match(runbook, /никога нищо не е оттегляно или коригирано/);
+});
+
 test('nothing is left to fill in', () => {
   for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }])
     assert.doesNotMatch(plan(values).out, /<[^>]*>/);
@@ -330,6 +347,7 @@ test('the history is read from git: takedowns, migrations, data versions and the
       ancestor: true,
       takedownsChanged: false,
       takedownsSince: false,
+      takedownsEver: false,
       migrationsChanged: false,
       dataVersions: { from: 1, to: 1 },
     });
@@ -337,6 +355,9 @@ test('the history is read from git: takedowns, migrations, data versions and the
     assert.equal(read(code, start).ancestor, false);
     const schema = commit('packages/db/migrations/0001_x.sql', 'SELECT 1;');
     assert.equal(read(code, schema).migrationsChanged, true);
+    // The lists as they were first added, with nothing in them.
+    for (const list of TAKEDOWN_LISTS) commit(list, '');
+    assert.equal(read(schema, git('rev-parse', 'HEAD')).takedownsEver, false);
     for (const list of TAKEDOWN_LISTS) {
       const before = git('rev-parse', 'HEAD');
       commit(list, '{}\n');
@@ -349,6 +370,8 @@ test('the history is read from git: takedowns, migrations, data versions and the
     assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsChanged, false);
     assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsSince, true);
     assert.equal(read(listed, later, '2999-01-01T00:00:00Z').takedownsSince, false);
+    // The lists are empty again, and nothing changed since: the lines are still in the history.
+    assert.equal(read(listed, later, '2999-01-01T00:00:00Z').takedownsEver, true);
     assert.throws(() => read('c'.repeat(40), code));
 
     // Written on a branch before the copy, merged after it: the copy is without it.
@@ -394,6 +417,50 @@ test('the history is read from git: takedowns, migrations, data versions and the
     writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"merged": true}\n');
     on(9, 'commit', '-q', '-a', '-m', 'test: taken back');
     assert.equal(read(unrelated, git('rev-parse', 'HEAD')).takedownsChanged, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a line that was only ever in a merge counts, whatever the git settings of the operator', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rollback-plan-'));
+  try {
+    const git = (...args) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    const list = join(dir, TAKEDOWN_LISTS[0]);
+    git('init', '-q');
+    mkdirSync(dirname(list), { recursive: true });
+    for (const path of TAKEDOWN_LISTS) writeFileSync(join(dir, path), '');
+    mkdirSync(join(dir, 'packages/db'), { recursive: true });
+    writeFileSync(join(dir, 'packages/db/data-version.json'), '{"version": 1}');
+    git('add', '.');
+    git('commit', '-q', '-m', 'test: start');
+    const start = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-b', 'side');
+    git('commit', '-q', '--allow-empty', '-m', 'test: side');
+    git('checkout', '-q', '-');
+    const ever = () =>
+      readHistory({ from: git('rev-parse', 'HEAD'), to: start, cwd: dir }).takedownsEver;
+    git('merge', '-q', '--no-ff', '--no-commit', 'side');
+    assert.equal(ever(), false);
+    writeFileSync(list, '{}\n');
+    git('commit', '-q', '-a', '-m', 'test: merge');
+    // Taken back in a merge as well, so no ordinary commit ever shows the line.
+    git('checkout', '-q', '--detach', start);
+    git('commit', '-q', '--allow-empty', '-m', 'test: other');
+    const other = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '-');
+    git('merge', '-q', '--no-ff', '--no-commit', other);
+    writeFileSync(list, '');
+    git('commit', '-q', '-a', '-m', 'test: merge');
+    for (const setting of ['off', 'combined', 'first-parent', 'separate']) {
+      git('config', 'log.diffMerges', setting);
+      assert.equal(ever(), true, setting);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

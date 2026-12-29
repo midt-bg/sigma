@@ -131,8 +131,8 @@ Time Travel не може да се избере разумно.
 
 ### Първо: оттеглените данни
 
-Копието връща всичко, оттеглено след **неговия** момент. При слот това е моментът, в който той е спрял да се
-обновява, и може да е много преди последния здрав момент; при Time Travel е избраният момент.
+Копието връща всичко, оттеглено след **неговия** момент. За Time Travel важи само условието му по-долу. При слот
+моментът е този, в който той е спрял да се обновява, и може да е много преди последния здрав момент. Намерете го:
 
 ```bash
 wrangler d1 execute <предишен слот> --remote --command \
@@ -170,7 +170,7 @@ git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD
     ```bash
     git rev-parse --is-shallow-repository                 # false
     git fetch origin main
-    git log -p -m --full-history --no-color --no-ext-diff --format= FETCH_HEAD -- \
+    git log -p --diff-merges=separate --full-history --no-color --no-ext-diff --no-textconv --format= FETCH_HEAD -- \
       scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | grep '^[-+][^-+]'
     echo "${PIPESTATUS[@]}"                               # 0 1 и нито един ред над него
     ```

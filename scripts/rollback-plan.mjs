@@ -17,7 +17,8 @@
 // version or the copy it goes back to, and just as much when nobody said whether it was: a missing answer is
 // not „none“. The git history can only contradict „none“ (the takedown lists changed), never prove it: a
 // correction may have been written straight to the database, and a listed one reaches a slot only with the next
-// declarations run, so a copy may still publish what was listed before it.
+// declarations run, so a copy may still publish what was listed before it. A bookmark cannot be looked into
+// before it serves, so it is refused as soon as the lists have ever held a line (docs/runbooks/data-corruption.md).
 //
 // Exit 0 when it printed a plan, 1 when it refused, 2 when the arguments cannot be read.
 import { execFileSync } from 'node:child_process';
@@ -149,6 +150,14 @@ export function readHistory({ from, to, since, cwd = root }) {
     takedownsChanged: changed(...TAKEDOWN_LISTS),
     takedownsSince:
       since !== undefined && changes(from, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)),
+    // Any line the lists ever held, also one taken back, or written in a merge or on a merged branch. The options
+    // are spelled out: „-m“ alone follows the log.diffMerges of whoever runs it, and that may be off.
+    takedownsEver: /^[-+][^-+]/m.test(
+      git(
+        ...['log', '-p', '--diff-merges=separate', '--full-history', '--no-color', '--no-ext-diff'],
+        ...['--no-textconv', '--format=', from, '--', ...TAKEDOWN_LISTS],
+      ),
+    ),
     migrationsChanged: changed(MIGRATIONS),
     dataVersions: { from: dataVersion(from), to: dataVersion(to) },
   };
@@ -206,6 +215,11 @@ export function refusal(values, history, now) {
   if (dataGoesBack(values) && history.takedownsSince)
     return takedown(
       `след ${values['target-as-of']} е променян ${TAKEDOWN_LISTS.join(' или ')}, а целевите данни са отпреди това`,
+    );
+  if (values.bookmark && history.takedownsEver)
+    return takedown(
+      `в историята на ${TAKEDOWN_LISTS.join(' или ')} има ред, а копието от bookmark не може да се прегледа, преди да ` +
+        'обслужва: Time Travel е допустим само ако никога нищо не е оттегляно или коригирано',
     );
   if (sameSlot && history.dataVersions.from !== history.dataVersions.to)
     return inputs(
