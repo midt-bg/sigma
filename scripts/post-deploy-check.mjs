@@ -333,6 +333,35 @@ export function htmlProblem({ csp, edge, type, body }, { title, heading } = {}) 
   return null;
 }
 
+/** The route of a default `.data` address: its data stands under this name. */
+const DATA_ROUTES = Object.fromEntries(
+  DEFAULT_PATHS.filter((path) => path.endsWith('.data')).map((path) => [
+    path,
+    path === '/_root.data' ? 'routes/home' : `routes${path.slice(0, -'.data'.length)}`,
+  ]),
+);
+
+/**
+ * What is wrong with the data of a page, or null. React Router sends one line of JSON, a list in which the names
+ * and the values stand; a page that is moved to without a reload gets nothing else.
+ */
+export function dataProblem({ type, body }, route) {
+  if (!body.trim()) return 'is empty';
+  if (!/^text\/x-script\b/i.test(type ?? ''))
+    return `answers ${type ?? 'no content type'}, not the data of a page`;
+  const end = body.indexOf('\n');
+  let list = null;
+  try {
+    if (end !== -1) list = JSON.parse(body.slice(0, end));
+  } catch {
+    // Not whole.
+  }
+  if (!Array.isArray(list)) return 'is not the whole data of a page';
+  if (!['root', 'data', ...(route ? [route] : [])].every((name) => list.includes(name)))
+    return `has no data of ${route ?? 'a route'}`;
+  return null;
+}
+
 /** Whether both pages name a generation and the two are not the same. An unknown one proves nothing. */
 const ofOtherGenerations = (a, b) =>
   Math.abs(compareGenerations(a.generation, b.generation) ?? 0) === 1;
@@ -639,7 +668,7 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
       path,
       path,
       path.endsWith('.data')
-        ? { read: readText, problem: (page) => (page.body.trim() ? null : 'is empty') }
+        ? { read: readText, problem: (page) => dataProblem(page, DATA_ROUTES[path]) }
         : {
             read: readText,
             problem: (page) =>

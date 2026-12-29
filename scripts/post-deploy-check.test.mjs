@@ -10,6 +10,7 @@ import {
   compareGenerations,
   cspProblem,
   csvRecords,
+  dataProblem,
   DEFAULT_PATHS,
   ERROR_HEADINGS,
   ERROR_TITLES,
@@ -87,9 +88,15 @@ const CSV_PATH = '/contracts.csv?authority=999000155&bidder=999000113';
 const CSV_HEADER = `\uFEFF${CONTRACTS_CSV_COLUMNS.join(',')}\n`;
 const CSV_ROW = `e2e-01,"Доставка, на ""тестови""\nматериали"${','.repeat(CONTRACTS_CSV_COLUMNS.length - 2)}\n`;
 
+/** The data of a page as React Router sends it. */
+const pageData = (path) => {
+  const route = path === '/_root.data' ? 'home' : path.slice(1, -'.data'.length);
+  return `${JSON.stringify([{ _1: 2 }, 'root', { _3: 4 }, `routes/${route}`, { _5: 6 }, 'data', {}])}\n`;
+};
+
 /** What a working site answers: the body and its content type. */
 function healthy(path) {
-  if (path.endsWith('.data')) return ['data', 'text/x-script'];
+  if (path.endsWith('.data')) return [pageData(path), 'text/x-script'];
   if (path.startsWith('/contracts.csv')) return [CSV_HEADER + CSV_ROW, 'text/csv; charset=utf-8'];
   const page = (body) => [body, 'text/html; charset=utf-8'];
   if (path === '/contracts') return page(LIST);
@@ -475,6 +482,24 @@ test('the empty data of a page fails', async () => {
   assert.deepEqual(await failuresWith('/companies.data', { body: '\n' }), [
     '/companies.data: is empty',
   ]);
+});
+
+test('data that the browser cannot use fails', async () => {
+  const good = pageData('/companies.data');
+  for (const [answer, problem] of [
+    [{ body: '{}\n' }, 'is not the whole data of a page'],
+    [{ body: good.slice(0, -5) }, 'is not the whole data of a page'],
+    [{ body: good.trimEnd() }, 'is not the whole data of a page'],
+    [{ body: '[]\n' }, 'has no data of routes/companies'],
+    [{ body: pageData('/authorities.data') }, 'has no data of routes/companies'],
+    [{ body: good.replace('"data"', '"error"') }, 'has no data of routes/companies'],
+    [{ 'Content-Type': 'text/html' }, 'answers text/html, not the data of a page'],
+  ])
+    assert.deepEqual(await failuresWith('/companies.data', answer), [
+      `/companies.data: ${problem}`,
+    ]);
+  // Another address given with --path: its route is not known here. What follows the first line is not read.
+  assert.equal(dataProblem({ type: 'text/x-script', body: `${good}P1:[1]\n` }), null);
 });
 
 test('a page that does not answer 200 fails', async () => {
