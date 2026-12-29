@@ -1208,10 +1208,13 @@ test('the listed contract is the first with a word to search for', () => {
   // „Дoставка“ with a Latin „o“: the search reads it as Cyrillic, the index holds it as it was typed.
   const typo = `${row('a', 'Д\u006fставка')}${row('c', 'Ремонт')}`;
   assert.equal(listedContract(`<table>${typo}</table>`).path, '/contracts/c');
+  // „й“ written as „и“ and U+0306: the search joins them, the index does not.
+  const apart = `${row('a', 'Устрои\u0306ства')}${row('c', 'Ремонт')}`;
+  assert.equal(listedContract(`<table>${apart}</table>`).path, '/contracts/c');
 });
 
 test('a word that mixes Cyrillic and Latin letters is not searched for', async () => {
-  const subject = 'Д\u006fставка на тестови материали ALSTOM';
+  const subject = 'Д\u006fставка на тестови материали TESTCO';
   const { fetchImpl, requests } = site({
     page: (path) => {
       if (path === '/contracts')
@@ -1232,7 +1235,7 @@ test('a word that mixes Cyrillic and Latin letters is not searched for', async (
   assert.deepEqual(failures, []);
   assert.deepEqual(
     requests.filter((path) => path.startsWith('/search')),
-    [searchPath('тестови материали alstom')],
+    [searchPath('тестови материали testco')],
   );
 });
 

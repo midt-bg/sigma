@@ -387,12 +387,15 @@ const mixesScripts = (word) => /\p{Script=Cyrillic}/u.test(word) && /\p{Script=L
 
 /**
  * Words of a subject to search for, or ''. Short words match most of the index and narrow nothing. A word of mixed
- * scripts is a typo of the source that a sound search does not find.
+ * scripts is a typo of the source that a sound search does not find. Neither does it find a word written with
+ * separate accents („и“ and U+0306 for „й“): the search joins or drops them, the index holds the word as typed.
  */
-const searchFor = (subject) =>
-  searchTokens(subject)
-    .filter((word) => word.length > 3 && !mixesScripts(word))
+function searchFor(subject) {
+  const typed = new Set(subject.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu));
+  return searchTokens(subject)
+    .filter((word) => word.length > 3 && !mixesScripts(word) && typed.has(word))
     .join(' ');
+}
 
 /**
  * The first contract of the list with a word to search for: its address, its subject and the links of its two
