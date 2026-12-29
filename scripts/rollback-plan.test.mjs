@@ -122,8 +122,9 @@ test('nothing goes back while anything writes, and nothing runs again before the
     assert.match(gate, /няма успешен край: тогава връщане няма/);
     assert.match(
       gate,
-      /Преди ВСЕКИ повторен ход: \S+, раздел 4, стъпка 2\. Без резултат „checked“/,
+      /Преди ВСЕКИ повторен ход: \S+, раздел 4, стъпка 2, с комитите на\s+поправките на входа\. Без „checked“ и „fixes“/,
     );
+    assert.match(gate, /Deploy, таг v\* и „Re-run jobs“ са забранени до стъпка 11 на същия раздел/);
     // The commands and the proofs are in one place only.
     assert.doesNotMatch(out, /workflows|_complete|accepted\.json|maxWindowDays/);
     // A new run is never offered ahead of that check.
@@ -150,7 +151,13 @@ test('the sections that the plan and the runbook lean on say what they are cited
   assert.match(restored, /раздел 3, „Time Travel, стъпка\s+по стъпка“, стъпка 4\. Без „OK“/);
   assert.match(section(3), /### Time Travel, стъпка по стъпка[\s\S]*^4\. Сверете схемата с кода/m);
   assert.match(section(4), /^2\. \*\*Спешните оттегляния/m);
+  assert.match(section(4), /^ *Минава само при `checked` и `fixes` с броя на всички корекции/m);
   assert.match(section(4), /SIGMA_ETL_SCHEDULE=off/);
+  assert.match(section(4), /^11\. \*\*Върнете графика/m);
+  assert.match(
+    section(2),
+    /До раздел 4, стъпка 11 не пускайте Deploy, таг `v\*` или „Re-run jobs“/,
+  );
   assert.match(section(4), /^4\. \*\*Догонете/m);
   // Every workflow that writes a slot is in the table of section 2.
   for (const file of ['wrangler.toml', 'wrangler.rebuild-runner.toml'])
@@ -172,7 +179,7 @@ test('the ETL is brought to the slot web reads by section 4, with its schedule p
   for (const values of [{}, SAME_SLOT])
     assert.match(
       last(values),
-      /Без „checked“ за действително внедрения ETL.*графикът остава паркиран/,
+      /Без „checked“ и „fixes“ .*действително внедрения ETL[^.]*графикът остава паркиран/,
     );
 });
 
