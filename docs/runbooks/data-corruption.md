@@ -151,7 +151,11 @@ git log -p --since=<момент на копието, напр. 2026-01-31T05:00
 - **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите.
   Отпечатъците от двата списъка (целите, на последния `main`, и редовете от `git log`) се намират в слота с
   командата от [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4,
-  стъпка 2. Всеки намерен ключ и всеки ключ от `suppressed.json` трябва там да е `suppressed` или да липсва.
+  стъпка 2. Редът на корекция е еднократен и се трие след внедряването, затова добавете и **всички** корекции от
+  историята на списъка (`../corrections.jsonl`, командата е в раздел 4, стъпка 10). Групирайте отпечатъците по
+  `key_version` и сверете всяка група със солта от нейната версия: с друга сол запис не дава грешка, а просто не
+  съвпада. Всеки намерен ключ и всеки ключ от `suppressed.json` трябва там да е `suppressed` или да липсва. Ако
+  някоя сол не е достъпна или група не е сверена, не превключвайте.
 - **Time Travel:** копието не може да се прегледа предварително. Допустим е само ако нищо не е оттегляно или
   коригирано след избрания момент, включително със спешно спиране направо в базата; то няма дата в `interest_links`.
 - **Несверен ключ, друго оттеглено съдържание или съмнение:** спрете и следвайте
@@ -345,12 +349,13 @@ git log -p --since=<момент на копието, напр. 2026-01-31T05:00
     историята на списъка. От пълен checkout на внедрения SHA, със същите `SUPPRESSION_*`:
 
     ```bash
-    git rev-parse --is-shallow-repository                  # false
-    git log -m -p --format= -- scripts/cacbg/link-corrections.jsonl | sed -n 's/^+{/{/p' > ../corrections.jsonl
+    git log -m -p --format= -- scripts/cacbg/link-corrections.jsonl | sed -n 's/^+[[:space:]]*{/{/p' > ../corrections.jsonl
     wrangler d1 execute <обслужван слот> --remote --json --command \
       "SELECT link_key FROM interest_links WHERE status = 'published'" > ../published.json
     node -e "
       const { readFileSync } = require('node:fs');
+      const shallow = require('node:child_process').execSync('git rev-parse --is-shallow-repository', { encoding: 'utf8' });
+      if (shallow.trim() !== 'false') throw new Error('STOP: непълен клон, историята на корекциите липсва');
       const salt = process.env.SUPPRESSION_SALT;
       const keys = (file) => JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key);
       import('./scripts/cacbg/suppressions.mjs').then((m) => {
@@ -367,8 +372,10 @@ git log -p --since=<момент на копието, напр. 2026-01-31T05:00
 
     Минава само при изход 0, `back 0` и брой `published`, близък до обичайния. Нула публикувани също е грешка.
     `listed` е броят на различните отпечатъци: сверете го с оттеглянията и корекциите, които водите. Грешка за
-    `key_version` значи запис под стара сол: сверете го на ръка със солта от неговата версия. Без пълна сверка не
-    връщайте графика.
+    `key_version` значи запис под стара сол: разделете `../corrections.jsonl` по версия и пуснете само `node -e` за
+    всяка група (групата в `../corrections.jsonl`), със `SUPPRESSION_SALT` и `SUPPRESSION_KEY_VERSION` на нейната версия, до `back 0` за всички. Списъкът с
+    оттегляния е само под сегашната версия: при старите групи го заменете с празен файл в отделен checkout. Без
+    пълна сверка не връщайте графика.
     `REPUBLISHED` значи: спрете връзката по [related-persons-suppression.md](related-persons-suppression.md), не връщайте
     графика и повторете от стъпка 2.
 11. **Върнете графика.** Първо прочетете пак версията на `sigma-etl` и пуснете `listed` за нея, със същите
