@@ -182,15 +182,15 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
        const { SUPPRESSION_SALT: salt, SUPPRESSION_KEY_VERSION: version } = process.env;
        if ([salt, version].some((value) => (value || '') === '')) throw new Error('STOP: липсва SUPPRESSION_SALT или SUPPRESSION_KEY_VERSION');
        const rows = readFileSync('../withdrawn.jsonl', 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line));
-       const keys = JSON.parse(readFileSync('../built.json', 'utf8'))[0].results.map((row) => row.link_key);
+       const keys = JSON.parse(readFileSync(process.argv[1], 'utf8'))[0].results.map((row) => row.link_key);
        const fps = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
        if (fps.size === 0 || keys.length === 0) throw new Error('STOP: няма какво да се свери под key_version ' + version);
        import('./scripts/cacbg/suppressions.mjs').then((m) => {
          const found = keys.map((key) => [m.fingerprint(key, salt), key]).filter(([fp]) => fps.has(fp));
          for (const [fp, key] of found) console.log('FOUND', fp, key);
-         console.log('key_version', version, 'fingerprints', fps.size, 'found', found.length);
+         console.log(process.argv[1], 'key_version', version, 'fingerprints', fps.size, 'found', found.length);
          console.log('all versions', [...new Set(rows.map((row) => String(row.key_version)))].join(' '));
-       });"
+       });" ../built.json
      ```
 
      Пуснете `node -e` за **всяка** версия от `all versions`, със солта от нея. Командата сверява само своята версия:
@@ -198,8 +198,11 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
      не е сверена, **не превключвайте**.
 
      Отпечатък, който не е намерен, значи, че връзката там не е изградена — само ако солта е вярната. При `found 0` я
-     докажете: същата команда с ключовете на живия слот в `../built.json` или с ключ от сигнала трябва да намери поне
-     един. Без такова доказателство версията не е сверена. Накрая изтрийте `../withdrawn.jsonl` и `../built.json`.
+     докажете: запишете ключовете на **живия** слот в отделен файл, `../live.json`, и пуснете същата команда с
+     `../live.json` накрая вместо `../built.json`. Тя трябва да намери поне един. Ако и там няма, вземете ключ на
+     връзка от същата версия от записа по сигнала: `[{"results":[{"link_key":"<ключ>"}]}]` в `../live.json`.
+     `../built.json` не се презаписва: всяка версия се сверява с изградения слот. Без такова доказателство версията не
+     е сверена. Накрая изтрийте `../withdrawn.jsonl`, `../built.json` и `../live.json`.
    - На двата слота: `SELECT link_key FROM interest_links WHERE status = 'suppressed'`. Всеки ключ, спрян в
      живия, но не в изградения, е спешно спиране направо в живия слот.
    - За всяка такава връзка: UPDATE-ът от спешното спиране, но в **изградения** слот. После проверка, че

@@ -558,55 +558,104 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
   }
 });
 
-test('the runbook looks for a withdrawn link under the salt of its own version', () => {
+/** A checkout with the fingerprints of the project, next to files the runbooks write, and a script of a runbook in it. */
+function runbookScript(name, about) {
   const dir = mkdtempSync(join(tmpdir(), 'rollback-plan-'));
-  try {
-    const runbook = readFileSync(
-      new URL('../docs/runbooks/production-cutover.md', import.meta.url),
-      'utf8',
-    );
-    const [, script] = /^ *(node -e "\n[^"]*withdrawn\.jsonl[^"]*")$/m.exec(runbook);
-    const checkout = join(dir, 'checkout');
-    mkdirSync(join(checkout, 'scripts/cacbg'), { recursive: true });
-    copyFileSync(
-      new URL('./cacbg/suppressions.mjs', import.meta.url),
-      join(checkout, 'scripts/cacbg/suppressions.mjs'),
-    );
-    const row = (key, salt, key_version) =>
-      JSON.stringify({ fp: fingerprint(key, salt), key_version });
-    const write = (name, text) => writeFileSync(join(dir, name), text);
-    write('withdrawn.jsonl', `${row('a|1', 'old', '1')}\n${row('b|2', 'new', '2')}\n`);
-    const built = (keys) =>
-      write('built.json', JSON.stringify([{ results: keys.map((link_key) => ({ link_key })) }]));
-    built(['a|1', 'b|2', 'c|3']);
-    const look = (SUPPRESSION_SALT, SUPPRESSION_KEY_VERSION) => {
+  const checkout = join(dir, 'checkout');
+  mkdirSync(join(checkout, 'scripts/cacbg'), { recursive: true });
+  copyFileSync(
+    new URL('./cacbg/suppressions.mjs', import.meta.url),
+    join(checkout, 'scripts/cacbg/suppressions.mjs'),
+  );
+  const text = readFileSync(new URL(`../docs/runbooks/${name}`, import.meta.url), 'utf8');
+  const [script] = [...text.matchAll(/^ *(node -e "\n[^"]*"(?: \S+)?)$/gm)]
+    .map(([, found]) => found)
+    .filter((found) => found.includes(about));
+  return {
+    checkout,
+    write: (file, content) => writeFileSync(join(checkout, file), content),
+    keys: (...keys) => JSON.stringify([{ results: keys.map((link_key) => ({ link_key })) }]),
+    row: (key, salt, key_version) =>
+      `${JSON.stringify({ fp: fingerprint(key, salt), key_version })}\n`,
+    look: (SUPPRESSION_SALT, SUPPRESSION_KEY_VERSION, from = '', to = '') => {
       const env = { ...process.env, SUPPRESSION_SALT, SUPPRESSION_KEY_VERSION };
-      const found = spawnSync('bash', ['-c', script], { cwd: checkout, encoding: 'utf8', env });
-      return { status: found.status, out: found.stdout, err: found.stderr };
-    };
-    for (const [key, salt, version] of [
-      ['a|1', 'old', '1'],
-      ['b|2', 'new', '2'],
-    ])
-      assert.deepEqual(look(salt, version), {
-        status: 0,
-        out: `FOUND ${fingerprint(key, salt)} ${key}\nkey_version ${version} fingerprints 1 found 1\nall versions 1 2\n`,
-        err: '',
-      });
-    // Another salt finds nothing and says so; a version without rows, no salt and an empty slot are refused.
-    assert.match(look('new', '1').out, /^key_version 1 fingerprints 1 found 0$/m);
+      const done = spawnSync('bash', ['-c', script.replace(from, to)], { cwd: checkout, env });
+      return { status: done.status, out: `${done.stdout}`, err: `${done.stderr}` };
+    },
+    remove: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test('the runbook looks for a withdrawn link under the salt of its own version', () => {
+  const { write, keys, row, look, remove } = runbookScript('production-cutover.md', 'withdrawn');
+  try {
+    write(
+      '../withdrawn.jsonl',
+      row('a|1', 'old', '1') + row('b|2', 'new', '2') + row('c|3', 'new', '2'),
+    );
+    write('../built.json', keys('b|2', 'c|3', 'd|4'));
+    write('../live.json', keys('a|1', 'b|2'));
+    const line = (key, salt) => `FOUND ${fingerprint(key, salt)} ${key}\n`;
+    // Nothing of the first version is in the slot. The live one proves its salt and does not stand in for the slot.
+    assert.deepEqual(look('old', '1'), {
+      status: 0,
+      out: '../built.json key_version 1 fingerprints 1 found 0\nall versions 1 2\n',
+      err: '',
+    });
+    assert.equal(
+      look('old', '1', '../built.json', '../live.json').out,
+      `${line('a|1', 'old')}../live.json key_version 1 fingerprints 1 found 1\nall versions 1 2\n`,
+    );
+    assert.equal(
+      look('new', '2').out,
+      `${line('b|2', 'new')}${line('c|3', 'new')}../built.json key_version 2 fingerprints 2 found 2\nall versions 1 2\n`,
+    );
+    // Another salt finds nothing even where the link is; a version without rows, no salt and an empty slot are refused.
+    assert.match(look('new', '1', '../built.json', '../live.json').out, / found 0$/m);
     for (const [salt, version] of [
       ['new', '3'],
       ['', '2'],
       ['new', ''],
     ])
       assert.match(look(salt, version).err, /STOP: /);
-    built([]);
-    const empty = look('new', '2');
-    assert.equal(empty.status, 1);
-    assert.match(empty.err, /STOP: /);
+    write('../built.json', keys());
+    assert.equal(look('new', '2').status, 1);
+    assert.match(look('new', '2').err, /STOP: /);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    remove();
+  }
+});
+
+test('the runbook finds a link published again under the salt of any version', () => {
+  const { checkout, write, keys, row, look, remove } = runbookScript(
+    'data-corruption.md',
+    'REPUBLISHED',
+  );
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: checkout });
+    write('scripts/cacbg/link-suppressions.jsonl', row('b|2', 'new', '2'));
+    write('../corrections.jsonl', row('a|1', 'old', '1') + row('c|3', 'new', '2'));
+    write('../suppressed.json', keys());
+    write('../suppressed-2.json', keys());
+    write('../published.json', keys('a|1', 'd|4'));
+    assert.deepEqual(look('new', '2'), {
+      status: 0,
+      out: 'published 2 back 0 key_version 2 listed 2\nall versions 2 1\n',
+      err: '',
+    });
+    assert.deepEqual(look('old', '1'), {
+      status: 1,
+      out: 'REPUBLISHED a|1\npublished 2 back 1 key_version 1 listed 1\nall versions 2 1\n',
+      err: '',
+    });
+    assert.match(look('', '2').err, /STOP: /);
+    // Withdrawn in the database alone, so no list holds it.
+    write('../suppressed-2.json', keys('d|4'));
+    assert.match(look('new', '2').out, /^REPUBLISHED d\|4$/m);
+    write('../published.json', keys());
+    assert.equal(look('new', '2').status, 1);
+  } finally {
+    remove();
   }
 });
 

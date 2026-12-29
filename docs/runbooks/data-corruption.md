@@ -164,7 +164,7 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
   echo "${PIPESTATUS[@]}"                                 # 0 0; иначе спрете: историята не е прочетена
   ```
 
-  Сверете `../withdrawn.jsonl` с предишния слот по
+  Сверете `../withdrawn.jsonl` с ключовете на **предишния** слот (те отиват в `../built.json`) по
   [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4, стъпка 2, от командата
   за `../built.json` нататък: за **всяка** `key_version`, със солта от нейната версия. Всеки намерен ключ и всеки ключ
   от `suppressed.json` трябва там да е `suppressed` или да липсва. Ако някоя сол не е достъпна или версия не е
@@ -413,23 +413,27 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
       const keys = (file) => JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key);
       import('./scripts/cacbg/suppressions.mjs').then((m) => {
         const saved = new Set([...keys('../suppressed.json'), ...keys('../suppressed-2.json')]);
-        const listed = new Set([...m.loadSuppressions('scripts/cacbg/link-suppressions.jsonl', salt),
-          ...m.loadCorrections('../corrections.jsonl', salt)].map((e) => e.fp));
+        const version = m.SUPPRESSION_KEY_VERSION;
+        const rows = ['scripts/cacbg/link-suppressions.jsonl', '../corrections.jsonl'].flatMap((file) =>
+          readFileSync(file, 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)));
+        if (rows.length > 0 && (salt || '') === '') throw new Error('STOP: липсва SUPPRESSION_SALT');
+        const listed = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
         const published = keys('../published.json');
         const back = published.filter((key) => saved.has(key) || (listed.size > 0 && listed.has(m.fingerprint(key, salt))));
         for (const key of back) console.log('REPUBLISHED', key);
         if (back.length || published.length === 0) process.exitCode = 1;
-        console.log('published', published.length, 'back', back.length, 'listed', listed.size);
+        console.log('published', published.length, 'back', back.length, 'key_version', version, 'listed', listed.size);
+        console.log('all versions', [...new Set(rows.map((row) => String(row.key_version)))].join(' '));
       });"
     ```
 
     Минава само при изход 0, `back 0` и брой `published`, близък до обичайния. Нула публикувани също е грешка.
-    `listed` е броят на различните отпечатъци: сверете го с оттеглянията и корекциите, които водите. Грешка за
-    `key_version` значи запис под стара сол: разделете `../corrections.jsonl` по версия и пуснете само `node -e` за
-    всяка група (групата в `../corrections.jsonl`), със `SUPPRESSION_SALT` и `SUPPRESSION_KEY_VERSION` на нейната
-    версия, до `back 0` за всички. Списъкът с оттегляния е само под сегашната версия: при старите групи го заменете
-    с празен файл в отделен checkout. Винаги проверете и сегашната версия с пълния списък на оттеглянията, дори
-    когато за нея `../corrections.jsonl` е празен. Без пълна сверка не връщайте графика.
+    `listed` е броят на различните отпечатъци под `key_version`. Командата сверява само тази версия: повторете само
+    `node -e` за **всяка** друга от `all versions`, със `SUPPRESSION_SALT` и `SUPPRESSION_KEY_VERSION` от нея, до `back 0`
+    за всички. Файловете не се променят. Сборът на `listed` трябва да отговаря на оттеглянията и корекциите, които
+    водите. С грешна сол също излиза `back 0`: солта на всяка версия трябва да е доказана, както е описано в
+    [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4, стъпка 2. Без пълна
+    сверка не връщайте графика.
     `REPUBLISHED` значи: спрете връзката по [related-persons-suppression.md](related-persons-suppression.md), не връщайте
     графика и повторете от стъпка 2.
 11. **Върнете графика.** Първо прочетете пак версията на `sigma-etl` и пуснете `listed` за нея, със същите
@@ -448,7 +452,7 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
     Ако `etl_scheduled` липсва, вижте графика и грешките при стартиране; `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
     Изтрийте `../suppressed.json`, `../suppressed-2.json`, `../published.json`, `../corrections.jsonl`,
-    `../withdrawn.jsonl`, `../built.json` и `../etl-list.jsonl`: в тях има ключове или отпечатъци на лица.
+    `../withdrawn.jsonl`, `../built.json`, `../live.json` и `../etl-list.jsonl`: в тях има ключове или отпечатъци на лица.
 
 ## Закъсняло обновяване
 
