@@ -33,6 +33,9 @@ const OVERLOADED = 'D1_ERROR: D1 DB is overloaded. Requests queued for too long.
 const FOOTER_SQL = 'FROM home_totals';
 const FIXTURE_SQL = 'SELECT label FROM synthetic_fixture';
 
+/** Whether the fixture route says its data is missing, and if so before or after a footer is named. */
+const dataMissing = { said: 'never' as 'never' | 'first' | 'last' };
+
 type Store = Map<string, { body: string; headers: [string, string][]; expires: number }>;
 const store: Store = new Map();
 const edgeCache = {
@@ -77,8 +80,21 @@ async function assemble(): Promise<Partial<ServerBuild>> {
   type Component = Parameters<typeof UNSAFE_withComponentProps>[0];
   const fixture = {
     headers: cache.cached(1800),
-    loader: async ({ context }: { context: { cloudflare: { env: { DB: D1Database } } } }) =>
-      getDb(context.cloudflare.env).prepare(FIXTURE_SQL).first<{ label: string }>(),
+    loader: async ({
+      context,
+    }: {
+      context: {
+        cloudflare: { env: { DB: D1Database } };
+        markDegraded?: (part: 'data' | 'footer') => void;
+      };
+    }) => {
+      if (dataMissing.said === 'first') context.markDegraded?.('data');
+      if (dataMissing.said === 'last') {
+        context.markDegraded?.('footer');
+        context.markDegraded?.('data');
+      }
+      return getDb(context.cloudflare.env).prepare(FIXTURE_SQL).first<{ label: string }>();
+    },
     default: UNSAFE_withComponentProps(
       (({ loaderData }: { loaderData: { label: string } }) =>
         loaderData.label) as unknown as Component,
@@ -263,6 +279,20 @@ describe('a page whose footer read D1 refuses', () => {
     expect(data.headers.get('X-Sigma-Degraded')).toBe('footer');
     expect(storedPolicy('/fixture.data')).toBe('public, s-maxage=30');
   });
+
+  it.each(['first', 'last'] as const)(
+    'names the missing data of the page and not its footer, when the data is said %s',
+    async (said) => {
+      dataMissing.said = said;
+      try {
+        const page = await get('/fixture', database('overloaded').db);
+        expect(page.status).toBe(200);
+        expect(page.headers.get('X-Sigma-Degraded')).toBe('data');
+      } finally {
+        dataMissing.said = 'never';
+      }
+    },
+  );
 
   it('serves a route whose own read succeeds, with its own data intact', async () => {
     const { db } = database('overloaded');

@@ -355,7 +355,8 @@ async function render(
     let generation = null as string | null;
     const rendered = await requestHandler(request, {
       cloudflare: { env: readEnv, ctx },
-      markDegraded: (missing) => void (part = missing),
+      // The loaders run together: whichever ends last, a page without its data does not name a lesser part.
+      markDegraded: (missing) => void (part = part === 'data' ? part : missing),
       markGeneration: (read) => void (generation = read),
     });
     const response = part ? degraded(rendered, part) : rendered;
