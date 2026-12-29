@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { COMMANDS, main, parseArgs, readHistory } from './rollback-plan.mjs';
 import { TAKEDOWN_LISTS } from './release-readiness.mjs';
+import { buildPersonRelatives } from './cacbg/relatives.mjs';
 import { fingerprint } from './cacbg/suppressions.mjs';
 
 const runbook = readFileSync(
@@ -541,10 +542,11 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
         line
           .trim()
           .replace('<source_commit>..<таг>', `${start}..${end}`)
+          .replace('"$1" -- "${lists[1]}"', `${end} -- ${TAKEDOWN_LISTS.join(' ')}`)
           .replace(/ > \S+$/, ''),
       );
-    assert.equal(commands.length, 5);
-    assert.doesNotMatch(commands.join('\n'), /</);
+    assert.equal(commands.length, 6);
+    assert.doesNotMatch(commands.join('\n'), /<|lists/);
     const seen = () => {
       assert.equal(readHistory({ from: end, to: start, cwd: dir }).takedownsEver, true);
       const env = { ...process.env, BASE: start };
@@ -675,7 +677,7 @@ test('the runbook finds a link published again under the salt of any version', (
   }
 });
 
-test('a link withdrawn by hand leaves no sum in search and no tie between companies', () => {
+test('a link withdrawn by hand leaves no sum in search, no named relative and no tie between companies', () => {
   const root = new URL('..', import.meta.url);
   const read = (path) => readFileSync(new URL(path, root), 'utf8');
   const [stop, clear, proof] = [
@@ -707,6 +709,18 @@ test('a link withdrawn by hand leaves no sum in search and no tie between compan
   };
   person('p', [1, 2]);
   person('q', [1, 2, 3]);
+  // Both also declared a stake of the same relative, whom the register lists at the third company.
+  const relative = 'f'.repeat(64);
+  db.exec(`INSERT INTO registry_persons (indent, name) VALUES ('${relative}', 'Проба Примерова Тестова');
+    INSERT INTO registry_roles (eik, sub_uic, field_ident, role, subject_kind, subject_id, subject_name, entry_number, added_on)
+      VALUES ('3', '3', '00190', 'partner', 'person', '${relative}', 'Проба Примерова Тестова', '1', '2020-01-01')`);
+  for (const id of ['p', 'q'])
+    db.exec(`INSERT INTO interest_links (id, link_key, person_id, bidder_id, eik, entity_key, matcher_version, publish_tier,
+        relation, interest_class, first_declared_year, last_declared_year, status)
+      VALUES ('${id}f', '${id}|3|family', '${id}', 'b3', '3', 'Т', 'v', 'A_eik', 'related', 'family_ownership', '2024', '2024', 'published');
+      INSERT INTO interest_link_observations VALUES ('${id}|3|family', 'd${id}', 'shares', 'annual', '2024');
+      INSERT INTO related_persons_internal (id, declaration_id, related_name, related_kind)
+      VALUES ('r${id}', 'd${id}', 'Проба Примерова Тестова', 'stake_holder')`);
   // The index and the ties as the site computes them, before the withdrawal.
   db.exec(
     execFileSync(
@@ -726,45 +740,67 @@ test('a link withdrawn by hand leaves no sum in search and no tie between compan
   );
   const precompute = read('scripts/precompute.sql');
   const ties = precompute.indexOf('WITH surfaced AS (');
-  db.exec(precompute.slice(ties, precompute.indexOf(';', ties)));
+  const buildTies = () => db.exec(precompute.slice(ties, precompute.indexOf(';', ties)));
+  buildTies();
+  buildPersonRelatives(db);
   const sums = () =>
     db
-      .prepare('SELECT ref, amount FROM search_index ORDER BY ref')
+      .prepare('SELECT ref, kind, amount FROM search_index ORDER BY ref')
       .all()
-      .map((r) => [r.ref, r.amount]);
+      .map((r) => [r.ref, r.kind, r.amount]);
   const pairs = () =>
     db
-      .prepare('SELECT a_bidder_id a, b_bidder_id b FROM company_links ORDER BY 1, 2')
+      .prepare(
+        'SELECT a_bidder_id a, b_bidder_id b, occurrences n FROM company_links ORDER BY 1, 2',
+      )
       .all()
-      .map((r) => r.a + r.b);
-  const left = () => db.prepare(proof).get().sums;
+      .map((r) => `${r.a}${r.b} ${r.n}`);
+  const named = () =>
+    db
+      .prepare('SELECT person_id FROM person_relatives ORDER BY 1')
+      .all()
+      .map((r) => r.person_id);
+  const left = () => Object.values(db.prepare(proof).get());
   assert.deepEqual(sums(), [
-    ['p', 2000],
-    ['q', 3000],
+    ['p', 'official', 2000],
+    ['q', 'official', 3000],
   ]);
-  assert.deepEqual(pairs(), ['b1b2', 'b1b3', 'b2b3']);
-  assert.equal(left(), 0);
+  assert.deepEqual(pairs(), ['b1b2 2', 'b1b3 1', 'b2b3 1']);
+  assert.deepEqual(named(), ['p', 'q']);
+  assert.deepEqual(left(), [0, 0, 0]);
 
-  // The link alone: the sum stays, and the proof says so.
-  db.exec(stop.replace('<link_key>', 'p|1'));
-  assert.equal(left(), 1);
+  // The links alone: the sum and the relative stay, and the proof says so.
+  for (const key of ['p|1', 'p|3|family']) db.exec(stop.replace('<link_key>', key));
+  assert.deepEqual(left(), [1, 1, 1]);
   db.exec(clear);
-  assert.equal(left(), 0);
-  // The other person keeps the sum, and the tie that they too stand behind stays.
+  assert.deepEqual(left(), [0, 0, 0]);
+  // The other person keeps the sum, the relative and the tie that they too stand behind.
   assert.deepEqual(sums(), [
-    ['p', null],
-    ['q', 3000],
+    ['p', 'official', null],
+    ['q', 'official', 3000],
   ]);
-  assert.deepEqual(pairs(), ['b1b2', 'b1b3', 'b2b3']);
+  assert.deepEqual(named(), ['q']);
+  assert.deepEqual(pairs(), ['b1b2 1', 'b1b3 1', 'b2b3 1']);
   db.exec(stop.replace('<link_key>', 'q|1'));
+  assert.deepEqual(left(), [1, 0, 2]);
   db.exec(clear);
-  assert.equal(left(), 0);
+  assert.deepEqual(left(), [0, 0, 0]);
   assert.deepEqual(sums(), [
-    ['p', null],
-    ['q', null],
+    ['p', 'official', null],
+    ['q', 'official', null],
   ]);
-  assert.deepEqual(pairs(), ['b2b3']);
-  // Found by name still, now without a sum.
+  assert.deepEqual(pairs(), ['b2b3 1']);
+  // What is left is what the site would compute anew.
+  db.exec('DELETE FROM company_links');
+  buildTies();
+  buildPersonRelatives(db);
+  assert.deepEqual(pairs(), ['b2b3 1']);
+  assert.deepEqual(named(), ['q']);
+  // The last link of a person: no longer an official with a stake, still found by name.
+  db.exec(stop.replace('<link_key>', 'p|2'));
+  db.exec(clear);
+  assert.deepEqual(left(), [0, 0, 0]);
+  assert.deepEqual(sums()[0], ['p', 'person', null]);
   assert.equal(
     db.prepare("SELECT COUNT(*) n FROM search_index WHERE search_index MATCH 'пробно'").get().n,
     2,
@@ -776,6 +812,81 @@ test('a link withdrawn by hand leaves no sum in search and no tie between compan
       read(`docs/runbooks/${name}`),
       /related-persons-suppression\.md#urgent-takedown-cannot-wait-for-a-ship\)/,
     );
+});
+
+test('the takedowns of the deployed ETL: listed, or corrected at the input by a commit it holds', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rollback-plan-'));
+  const checkout = join(dir, 'checkout');
+  const git = (...args) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
+  const write = (file, content) => writeFileSync(join(checkout, file), content);
+  const row = (key, key_version = '1') =>
+    `${JSON.stringify({ fp: fingerprint(key, 'salt'), key_version })}\n`;
+  const [listed] = readFileSync(
+    new URL('../docs/runbooks/data-corruption.md', import.meta.url),
+    'utf8',
+  ).match(/^ {3}listed\(\) \{[\s\S]*?^ {3}\}$/m);
+  const commit = (message) => {
+    git('add', '-A');
+    git('commit', '-q', '--allow-empty', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const run = (...args) => {
+    const done = spawnSync('bash', ['-c', `${listed}\nlisted "$@"`, 'bash', ...args], {
+      cwd: checkout,
+      env: { ...process.env, SUPPRESSION_SALT: 'salt', SUPPRESSION_KEY_VERSION: '1' },
+    });
+    return { status: done.status, out: `${done.stdout}`, err: `${done.stderr}` };
+  };
+  try {
+    mkdirSync(join(checkout, 'scripts/cacbg'), { recursive: true });
+    copyFileSync(
+      new URL('./cacbg/suppressions.mjs', import.meta.url),
+      join(checkout, 'scripts/cacbg/suppressions.mjs'),
+    );
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'commit.gpgsign', 'false');
+    git('remote', 'add', 'origin', '.');
+    write('scripts/cacbg/link-suppressions.jsonl', row('a|1'));
+    write('scripts/cacbg/link-corrections.jsonl', '');
+    const before = commit('before');
+    // Both were stopped by hand; the second one because its input was wrong.
+    const keys = (...found) =>
+      JSON.stringify([{ results: found.map((link_key) => ({ link_key })) }]);
+    write('../suppressed.json', keys('a|1', 'b|2'));
+    write('../suppressed-2.json', keys('b|2'));
+    assert.deepEqual(
+      [run(before).status, run(before).out],
+      [1, 'MISSING b|2\n'],
+      'no line and no fix',
+    );
+    write('scripts/cacbg/link-corrections.jsonl', row('b|2'));
+    const fix = commit('fix the input');
+    // The line is deleted by the next change, as its runbook asks.
+    write('scripts/cacbg/link-corrections.jsonl', '');
+    const after = commit('delete the line');
+    const unnamed = run(after);
+    assert.equal(unnamed.status, 1);
+    assert.match(unnamed.err, /STOP: /);
+    assert.deepEqual(
+      [run(after, fix).status, run(after, fix).out],
+      [0, 'CORRECTED b|2\nchecked 3\nfixes 1\n'],
+    );
+    // A correction does not answer for another link, nor under another salt.
+    write('../suppressed-2.json', keys('c|3'));
+    assert.match(run(after, fix).out, /^MISSING c\|3$/m);
+    assert.equal(run(after, fix).status, 1);
+    write('scripts/cacbg/link-corrections.jsonl', row('c|3', '0'));
+    const old = commit('another version');
+    assert.match(run(old, fix).out, /^MISSING c\|3$/m);
+    // A fix that the deployed commit does not hold.
+    git('checkout', '-q', '--detach');
+    const elsewhere = commit('elsewhere');
+    assert.match(run(old, elsewhere).out, /^STOP: /m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the script starts nothing but reading git commands and opens no connection', () => {

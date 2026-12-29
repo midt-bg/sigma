@@ -171,10 +171,13 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
   от `suppressed.json` трябва там да е `suppressed` или да липсва. Изключение е само спиране, махнато нарочно
   от `link-suppressions.jsonl`. Ако някоя сол не е достъпна или версия не е сверена, не превключвайте.
 
-  Спряната връзка не стига: сумата ѝ в търсенето се пази отделно, а спирането на ръка не я променя. Затова **винаги**,
-  и когато всички ключове вече са `suppressed`, пуснете в предишния слот команди 2 и 3 от
-  [спешното спиране](related-persons-suppression.md#urgent-takedown-cannot-wait-for-a-ship). Ако команда 2 даде грешка или
-  команда 3 не даде 0, не превключвайте. Само слот изобщо без таблица `interest_links` няма какво да чисти.
+  Спряната връзка не стига: сумата ѝ в търсенето и името на роднината в профилите се пазят отделно, а спирането на
+  ръка не ги променя. Затова **винаги**, и когато всички ключове вече са `suppressed`, пуснете в предишния слот
+  команди 2 и 3 от [спешното спиране](related-persons-suppression.md#urgent-takedown-cannot-wait-for-a-ship). Ако
+  команда 2 даде грешка или команда 3 не даде три нули, не превключвайте. Само слот изобщо без таблица `interest_links`
+  няма какво да чисти. В по-стар слот може да липсва само `person_relatives` или `company_links`
+  (`SELECT name FROM sqlite_master WHERE name IN ('person_relatives', 'company_links')`): тогава махнете от двете
+  команди единствено частите за липсващата таблица, останалите са задължителни.
 - **Time Travel:** копието не може да се прегледа предварително, а кога едно оттегляне е стигнало точно до тази база,
   не е записано никъде накуп. Затова Time Travel е допустим **само ако никога нищо не е оттегляно или коригирано**:
   - `suppressed.json` от раздел 1 е с 0 реда и не е имало спешно спиране направо в базата, дори вече отменено;
@@ -270,18 +273,26 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
      for fix in "${@:2}"; do
        git merge-base --is-ancestor "$fix" "$1" || { echo "STOP: поправката $fix не е в този комит"; return 1; }
      done
+     git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+       --format= "$1" -- "${lists[1]}" | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../etl-corrections.jsonl
      node -e "
        const { readFileSync } = require('node:fs');
        const salt = process.env.SUPPRESSION_SALT;
        import('./scripts/cacbg/suppressions.mjs').then((m) => {
          const known = new Set(m.loadSuppressions('../etl-list.jsonl', salt).map((e) => e.fp));
+         const fixed = new Set(readFileSync('../etl-corrections.jsonl', 'utf8').split('\n').filter((line) => line.trim())
+           .map((line) => JSON.parse(line)).filter((row) => String(row.key_version) === m.SUPPRESSION_KEY_VERSION).map((row) => row.fp));
          const keys = ['../suppressed.json', '../suppressed-2.json'].flatMap((file) =>
            JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key));
-         const missing = keys.filter((key) => known.has(m.fingerprint(key, salt)) === false);
+         const unlisted = [...new Set(keys)].filter((key) => known.has(m.fingerprint(key, salt)) === false);
+         const corrected = unlisted.filter((key) => fixed.has(m.fingerprint(key, salt)));
+         const missing = unlisted.filter((key) => corrected.includes(key) === false);
+         for (const key of corrected) console.log('CORRECTED', key);
          for (const key of missing) console.log('MISSING', key);
+         if (corrected.length && process.argv[1] === '0') throw new Error('STOP: подайте комита на поправката на входа');
          if (missing.length) process.exitCode = 1;
          else console.log('checked', keys.length);
-       });" && echo "fixes $(($# - 1))"
+       });" "$(($# - 1))" && echo "fixes $(($# - 1))"
    }
    listed <пълен SHA от SIGMA_SOURCE_COMMIT> <комит на поправката> …
    ```
@@ -291,7 +302,11 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    - **Оттегляне:** всяко записано при вас има ред в `link-suppressions.jsonl`. `checked` доказва това само за
      връзките, спрени в базата.
    - **Корекция:** редът в `link-corrections.jsonl` само я обяснява на одита и **не спира** грешната връзка. Спира я
-     поправката на входа (кодът или данните, които я носят). Подайте комита ѝ в `main` за всяка корекция.
+     поправката на входа (кодът или данните, които я носят). Подайте комита ѝ в `main` за всяка корекция. Връзка,
+     спряна на ръка и после поправена, излиза като `CORRECTED`: тя **не** се добавя в `link-suppressions.jsonl`, защото
+     вече не се строи и редът би спрял зареждането. За всяка `CORRECTED` уверете се, че точно подаденият комит поправя
+     нейния вход и че негов тест доказва, че връзката не се строи. Ред под друга `key_version` не се признава: запишете
+     корекцията наново под сегашната.
 
    При липса, `MISSING` или `STOP`: ред в списъка или поправка на входа по
    [related-persons-suppression.md](related-persons-suppression.md), сливане в `main` и внедряване по стъпка 3.
@@ -389,7 +404,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    липсващо `activeTenders` списъкът с активните поръчки може да е наполовина записан, а `/health` не го показва:
    пуснете хода отново и **не връщайте графика, докато не стане `true`**. Ако повредата се върне, причината е в
    източника или в кода: спрете отново и минете на пълно изграждане. После обновете лицата:
-   `wrangler workflows trigger sigma-declarations`, до `Completed` (часове).
+   `wrangler workflows trigger sigma-declarations`, до `Completed` (часове). Веднага след него пуснете сверката на
+   връзките от стъпка 10: тя показва дали поправена връзка все пак е построена и публикувана.
 6. `/health`: `status` и `verdict` са `ok`, `verifiedAt` е от този ход, `unsettledWindows` е 0.
    Това **не** доказва, че няма пропуснати дни. И стъпка 4 не доказва пълнота докрай: втори файл от същия вид за
    деня се пропуска и при ненулев брояч, затова сверете с източника и броя на файловете за всеки ден.
@@ -460,7 +476,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
     Ако `etl_scheduled` липсва, вижте графика и грешките при стартиране; `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
     Изтрийте `../suppressed.json`, `../suppressed-2.json`, `../published.json`, `../corrections.jsonl`,
-    `../withdrawn.jsonl`, `../built.json`, `../live.json` и `../etl-list.jsonl`: в тях има ключове или отпечатъци на лица.
+    `../withdrawn.jsonl`, `../built.json`, `../live.json`, `../etl-list.jsonl` и `../etl-corrections.jsonl`: в тях има
+    ключове или отпечатъци на лица.
 
 ## Закъсняло обновяване
 
