@@ -141,7 +141,7 @@ wrangler d1 execute <предишен слот> --remote --command \
   "SELECT MAX(published_at) AS persons FROM rp_generation"      # само ако has_persons е 1
 git rev-parse --is-shallow-repository                         # false
 git fetch origin main
-SINCE=<момент на копието, напр. 2026-01-31T05:00:00Z>
+SINCE=<секунда преди момента на копието, напр. 2026-01-31T04:59:59Z>
 BASE=$(git rev-list -1 --first-parent --before="$SINCE" FETCH_HEAD); echo "$BASE"   # празно: спрете
 git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
   --format= "$BASE"..FETCH_HEAD -- scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl

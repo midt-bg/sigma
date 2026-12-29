@@ -155,9 +155,10 @@ export function readHistory({ from, to, since, cwd = root }) {
   // A withdrawal may be on main and not yet released. As fresh as the last fetch.
   const newest = git('for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main');
   const known = newest === '' ? [from] : [from, newest];
-  // What the release already held when the copy was last written. The rest came to it later, whenever it was committed.
+  // What the release held a second before the copy was last written: a commit of that very second may be newer.
+  // The rest came to it later, whenever it was committed.
   const before = (tip) =>
-    git('rev-list', '-1', '--first-parent', `--min-age=${Date.parse(since) / 1000}`, tip)
+    git('rev-list', '-1', '--first-parent', `--min-age=${Date.parse(since) / 1000 - 1}`, tip)
       .split('\n')
       .filter(Boolean)
       .map((sha) => `^${sha}`);

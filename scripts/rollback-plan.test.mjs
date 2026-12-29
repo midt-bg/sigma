@@ -463,6 +463,8 @@ test('the history is read from git: takedowns, migrations, data versions and the
     on(10, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'early');
     const last = git('rev-parse', 'HEAD');
     assert.equal(read(last, last, '2099-01-09T12:00:00Z').takedownsSince, true);
+    // Merged in the very second of the copy: nothing says which came first.
+    assert.equal(read(last, last, '2099-01-10T00:00:00Z').takedownsSince, true);
     assert.equal(read(last, last, '2099-01-11T00:00:00Z').takedownsSince, false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
