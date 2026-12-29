@@ -122,10 +122,20 @@ export function readHistory({ from, to, since, cwd = root }) {
       // A partial clone would otherwise fetch what it lacks.
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
     }).trim();
+  // When `paths` changed in `range`, as commit times. A change written on a branch counts twice: when it was
+  // committed there, and when the merge brought it to the release, which may be days later. The merges are read
+  // against their first parent only: against the other one, any older branch would seem to change the lists.
+  const changes = (range, ...paths) =>
+    [['--full-history', '--no-merges'], ['--first-parent']].flatMap((walk) =>
+      git('log', ...walk, '--format=%ct', range, '--', ...paths)
+        .split('\n')
+        .filter(Boolean)
+        .map((seconds) => Number(seconds) * 1000),
+    );
   // The commits as well as the two ends: a change that a later commit took back is still a change between them.
   const changed = (...paths) =>
-    git('log', '--full-history', '--no-merges', '--format=%H', `${to}..${from}`, '--', ...paths) !==
-      '' || git('diff', '--name-only', to, from, '--', ...paths) !== '';
+    changes(`${to}..${from}`, ...paths).length > 0 ||
+    git('diff', '--name-only', to, from, '--', ...paths) !== '';
   // Null for a commit older than the file.
   const dataVersion = (sha) =>
     git('ls-tree', '--name-only', sha, '--', DATA_VERSION) === ''
@@ -138,10 +148,7 @@ export function readHistory({ from, to, since, cwd = root }) {
     ancestor: git('merge-base', from, to) === to,
     takedownsChanged: changed(...TAKEDOWN_LISTS),
     takedownsSince:
-      since !== undefined &&
-      git('log', '--full-history', '--no-merges', '--format=%ct', from, '--', ...TAKEDOWN_LISTS)
-        .split('\n')
-        .some((seconds) => Number(seconds) * 1000 >= Date.parse(since)),
+      since !== undefined && changes(from, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)),
     migrationsChanged: changed(MIGRATIONS),
     dataVersions: { from: dataVersion(from), to: dataVersion(to) },
   };

@@ -350,6 +350,50 @@ test('the history is read from git: takedowns, migrations, data versions and the
     assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsSince, true);
     assert.equal(read(listed, later, '2999-01-01T00:00:00Z').takedownsSince, false);
     assert.throws(() => read('c'.repeat(40), code));
+
+    // Written on a branch before the copy, merged after it: the copy is without it.
+    const on = (day, ...args) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: dir,
+        stdio: 'ignore',
+        env: { ...process.env, GIT_COMMITTER_DATE: `2099-01-0${day}T00:00:00Z` },
+      });
+    const base = git('rev-parse', 'HEAD');
+    const main = git('rev-parse', '--abbrev-ref', 'HEAD');
+    git('branch', 'older');
+    git('checkout', '-q', '-b', 'fix');
+    writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"merged": true}\n');
+    on(2, 'commit', '-q', '-a', '-m', 'test: correction');
+    git('checkout', '-q', main);
+    on(5, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'fix');
+    const merged = git('rev-parse', 'HEAD');
+    assert.equal(read(base, merged).takedownsChanged, true);
+    const released = commit('README.md', 'd');
+    assert.equal(read(merged, released, '2099-01-04T00:00:00Z').takedownsChanged, false);
+    assert.equal(read(merged, released, '2099-01-04T00:00:00Z').takedownsSince, true);
+    assert.equal(read(merged, released, '2099-01-06T00:00:00Z').takedownsSince, false);
+    // A branch from before the correction brings nothing about it when it is merged later.
+    git('checkout', '-q', 'older');
+    writeFileSync(join(dir, 'other.md'), 'x');
+    git('add', '.');
+    on(7, 'commit', '-q', '-m', 'test: other');
+    git('checkout', '-q', main);
+    on(8, 'merge', '-q', '--no-ff', '-m', 'test: merge', 'older');
+    const unrelated = git('rev-parse', 'HEAD');
+    assert.equal(read(released, unrelated, '2099-01-06T00:00:00Z').takedownsChanged, false);
+    assert.equal(read(released, unrelated, '2099-01-06T00:00:00Z').takedownsSince, false);
+    // A list changed by the merge itself and taken back later was still in force in between.
+    git('checkout', '-q', '-b', 'third', released);
+    writeFileSync(join(dir, 'third.md'), 'x');
+    git('add', '.');
+    on(8, 'commit', '-q', '-m', 'test: third');
+    git('checkout', '-q', main);
+    git('merge', '-q', '--no-ff', '--no-commit', 'third');
+    writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"in the merge": true}\n');
+    on(9, 'commit', '-q', '-a', '-m', 'test: merge');
+    writeFileSync(join(dir, TAKEDOWN_LISTS[0]), '{"merged": true}\n');
+    on(9, 'commit', '-q', '-a', '-m', 'test: taken back');
+    assert.equal(read(unrelated, git('rev-parse', 'HEAD')).takedownsChanged, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
