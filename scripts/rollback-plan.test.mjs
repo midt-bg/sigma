@@ -4,14 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import {
-  CATCH_UP_DAYS,
-  COMMANDS,
-  main,
-  parseArgs,
-  readHistory,
-  WORKFLOWS,
-} from './rollback-plan.mjs';
+import { COMMANDS, main, parseArgs, readHistory } from './rollback-plan.mjs';
 import { TAKEDOWN_LISTS } from './release-readiness.mjs';
 
 const runbook = readFileSync(
@@ -67,7 +60,6 @@ function plan(changes = {}, history = {}, now = NOW) {
 test('every command is the one the runbook gives', () => {
   for (const [name, command] of Object.entries(COMMANDS))
     assert.ok(runbook.includes(command), `${name}: ${command}`);
-  for (const name of WORKFLOWS) assert.ok(runbook.includes(`\`${name}\``), name);
   assert.ok(runbook.includes('\n## Връщане след оттегляне\n'));
 });
 
@@ -86,16 +78,17 @@ test('a switched slot: web goes back and no database is touched', () => {
 test('the steps come in the order of the runbook', () => {
   const { out } = plan({ ...SAME_SLOT, bookmark: BOOKMARK });
   const at = [
-    'instances list sigma-refresh',
-    'instances describe sigma-rebuild-cutover <id>',
+    'раздел 1.',
     "env | grep '^SIGMA_'",
     'wrangler-render.mjs',
     'triggers deploy',
+    'раздел 2,',
     'СПРЕТЕ ТУК',
     'wrangler rollback',
     'time-travel restore',
     'Purge Everything',
     'post-deploy-check.mjs',
+    'раздел 4, докрай',
   ].map((text) => out.indexOf(text));
   assert.ok(!at.includes(-1), String(at));
   assert.deepEqual(
@@ -118,65 +111,69 @@ test('the same slot is restored only with a bookmark', () => {
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('nothing goes back before every writer is proven to have ended well, and none is terminated', () => {
+test('nothing goes back while anything writes, and nothing runs again before the takedown lists are checked', () => {
   for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }]) {
     const { out } = plan(values);
-    const gate = out.slice(out.indexOf('СПРЕТЕ ТУК'), out.indexOf('3. Върнете web'));
-    assert.match(gate, /УСПЕШЕН край на последния ход на всеки поток/);
+    const gate = out.slice(out.indexOf('След паркирането'), out.indexOf('3. Върнете web'));
+    assert.ok(out.indexOf('triggers deploy') < out.indexOf('След паркирането'));
+    assert.match(gate, /раздел 2, за всеки ред/);
+    assert.match(gate, /потоците, GitHub Deploy и ръчните скриптове/);
+    assert.match(gate, /нещо върви или чака или ако последният ход/);
+    assert.match(gate, /няма успешен край: тогава връщане няма/);
     assert.match(
       gate,
-      /accepted\.json носи runId на последния ход, и когато той е тръгнал от графика/,
+      /Преди ВСЕКИ повторен ход: \S+, раздел 4, стъпка 2\. Без резултат „checked“/,
     );
-    assert.match(gate, /declarations_run_failed и липсващ лог не доказват край/);
-    assert.match(gate, /прекъснат или неуспешен: връщане няма/);
-    assert.ok(out.indexOf('СПРЕТЕ ТУК') < out.indexOf('wrangler rollback'));
-    assert.doesNotMatch(out, /instances terminate/);
+    // The commands and the proofs are in one place only.
+    assert.doesNotMatch(out, /workflows|_complete|accepted\.json|maxWindowDays/);
+    // A new run is never offered ahead of that check.
+    const again = out.search(/[Пп]уснете нов ход/);
+    assert.ok(again === -1 || again > out.indexOf('раздел 4, стъпка 2'));
   }
-  assert.doesNotMatch(runbook, /instances terminate/);
-  // What the plan tells the operator to look for is what the code writes.
-  const etl = read('apps/etl/src/index.ts');
-  for (const event of ['etl_refresh_complete', 'registry_refresh_complete'])
-    assert.ok(etl.includes(`event: '${event}'`), event);
-  assert.ok(read('apps/etl/src/declarations.ts').includes("event: 'declarations_run_failed'"));
-  assert.ok(read('scripts/related-persons-job.mjs').includes("'accepted.json'"));
-});
-
-test('every workflow that writes a slot is in the plan', () => {
-  const declared = ['wrangler.toml', 'wrangler.rebuild-runner.toml'].flatMap((file) =>
-    [
-      ...read(`apps/etl/${file}`).matchAll(/\[\[workflows\]\]\nbinding = "\w+"\nname = "([^"]+)"/g),
-    ].map(([, name]) => name),
+  assert.doesNotMatch(
+    runbook,
+    /workflows instances|workflows trigger|_refresh_complete|maxWindowDays/,
   );
-  assert.deepEqual([...WORKFLOWS].sort(), declared.sort());
+  assert.ok(runbook.includes('Преди **всеки** повторен ход'));
 });
 
-test('the sections the plan points to exist', () => {
+test('the sections that the plan and the runbook lean on say what they are cited for', () => {
   const corruption = read('docs/runbooks/data-corruption.md');
+  const section = (n) =>
+    corruption.match(new RegExp(`^## ${n}\\. [\\s\\S]*?(?=^## )`, 'm'))?.[0] ?? '';
   const cited = [...plan().out.matchAll(/data-corruption\.md, раздел (\d)/g)].map(([, n]) => n);
-  assert.deepEqual(cited, ['1', '2', '4']);
-  for (const n of cited) assert.match(corruption, new RegExp(`^## ${n}\\. `, 'm'));
+  assert.deepEqual(cited, ['1', '2', '4', '4']);
+  assert.match(section(1), /interest_links WHERE status = 'suppressed'/);
+  assert.match(section(2), /GitHub Deploy/);
+  // Only a restored database leaves the new ETL on an older schema.
+  const restored = plan({ ...SAME_SLOT, bookmark: BOOKMARK }).out;
+  assert.match(restored, /раздел 3, „Time Travel, стъпка\s+по стъпка“, стъпка 4\. Без „OK“/);
+  assert.match(section(3), /### Time Travel, стъпка по стъпка[\s\S]*^4\. Сверете схемата с кода/m);
+  assert.match(section(4), /^2\. \*\*Спешните оттегляния/m);
+  assert.match(section(4), /SIGMA_ETL_SCHEDULE=off/);
+  assert.match(section(4), /^4\. \*\*Догонете/m);
+  // Every workflow that writes a slot is in the table of section 2.
+  for (const file of ['wrangler.toml', 'wrangler.rebuild-runner.toml'])
+    for (const [, name] of read(`apps/etl/${file}`).matchAll(
+      /\[\[workflows\]\]\nbinding = "\w+"\nname = "([^"]+)"/g,
+    ))
+      assert.match(section(2), new RegExp(`^ *\\| \`${name}\``, 'm'), name);
 });
 
-test('the refresh starts again only once the ETL is confirmed on the slot web reads', () => {
-  const large = plan().out;
-  assert.ok(large.includes(`вързан е за sigma-green (${uuid('2')}).`));
-  assert.match(large, /ETL-ът остава вързан за sigma-blue/);
-  assert.doesNotMatch(plan(SAME_SLOT).out, /остава вързан/);
-  assert.doesNotMatch(large, /данните са отпреди/);
-  const late = plan({}, {}, Date.parse('2026-03-23T00:00:00Z')).out;
-  assert.match(late, /данните са отпреди 22 дни/);
-  for (const { out } of [plan(), plan(SAME_SLOT)]) {
-    const last = out.slice(out.indexOf('7. Не връщайте графика'));
-    assert.match(last, /Оттеглянията и корекциите, и спешните/);
+test('the ETL is brought to the slot web reads by section 4, with its schedule parked', () => {
+  const last = (values) => {
+    const { out } = plan(values);
+    return out.slice(out.indexOf('7. Изпълнете'));
+  };
+  assert.ok(last({}).includes(`обслужва, е\n   sigma-green (${uuid('2')}).`));
+  assert.match(last({}), /ETL-ът остава вързан за sigma-blue/);
+  assert.ok(last(SAME_SLOT).includes(`обслужва, е\n   sigma-blue (${uuid('1')}).`));
+  assert.doesNotMatch(last(SAME_SLOT), /остава вързан/);
+  for (const values of [{}, SAME_SLOT])
     assert.match(
-      last,
-      /в комита, който ще се внедрява, и после в\n +комита на действително внедрения ETL/,
+      last(values),
+      /Без „checked“ за действително внедрения ETL.*графикът остава паркиран/,
     );
-    assert.match(last, /etl_refresh_complete за целия период, не с integrity "ok"/);
-  }
-  assert.ok(
-    read('apps/etl/src/eop.ts').includes(`const MAX_WORKER_WINDOW_DAYS = ${CATCH_UP_DAYS};`),
-  );
 });
 
 test('older data needs its moment and a check of its own; a web-only rollback does not', () => {
@@ -188,9 +185,9 @@ test('older data needs its moment and a check of its own; a web-only rollback do
   assert.equal(plan({ ...SAME_SLOT, ...missing }, { takedownsSince: true }).code, 0);
 });
 
-test('nothing is left to fill in but the id of a run', () => {
+test('nothing is left to fill in', () => {
   for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }])
-    assert.deepEqual([...new Set(plan(values).out.match(/<[^>]*>/g))], ['<id>']);
+    assert.doesNotMatch(plan(values).out, /<[^>]*>/);
 });
 
 test('a withdrawal, or no word about one, is refused and sent to its own procedure', () => {

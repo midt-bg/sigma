@@ -31,26 +31,15 @@ const RUNBOOK = 'docs/runbooks/release-rollback.md';
 const CORRUPTION = 'docs/runbooks/data-corruption.md';
 const DATA_VERSION = 'packages/db/data-version.json';
 const MIGRATIONS = 'packages/db/migrations';
-/** Everything that writes a slot. The last one is of the temporary Worker that builds the empty slot. */
-export const WORKFLOWS = [
-  'sigma-refresh',
-  'sigma-registry',
-  'sigma-declarations',
-  'sigma-rebuild',
-  'sigma-rebuild-cutover',
-];
 
 /** The commands as the runbook writes them; the test holds each one to its text. */
 export const COMMANDS = {
-  list: 'wrangler workflows instances list <поток>',
-  describe: 'wrangler workflows instances describe <поток> <id>',
   clean: "env | grep '^SIGMA_'",
   render:
     'SIGMA_D1_ID=<id на живия слот> SIGMA_ETL_SCHEDULE=off node scripts/wrangler-render.mjs apps/etl/wrangler.toml',
   rendered: "grep -E '^name|^crons' apps/etl/wrangler.deploy.toml",
   triggers: 'pnpm --filter @sigma/etl exec wrangler triggers deploy --config wrangler.deploy.toml',
   web: 'wrangler rollback <id на версията отпреди пускането> --name sigma',
-  withdrawn: `wrangler d1 execute <база> --remote --command "SELECT status FROM interest_links WHERE link_key = '<link_key>'"`,
   restore: 'wrangler d1 time-travel restore <база> --bookmark=<bookmark>',
 };
 
@@ -80,8 +69,6 @@ const BOOKMARK = [/^([0-9a-f]{8}-){3}[0-9a-f]{32}$/, 'bookmark от стъпка
 const WITHDRAWALS = [/^(none|present)$/, 'none или present'];
 const AS_OF = [/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?Z$/, 'час по UTC като 2026-01-31T05:00:00Z'];
 const CHECKED = [/^(yes|no)$/, 'yes или no'];
-/** The most days one refresh catches up by itself (apps/etl/src/eop.ts, MAX_WORKER_WINDOW_DAYS). */
-export const CATCH_UP_DAYS = 21;
 
 const USAGE = `node scripts/rollback-plan.mjs ${Object.keys(OPTIONS)
   .map((name) => `--${name} …`)
@@ -238,7 +225,7 @@ export function renderRefusal({ reason, takedown }) {
 }
 
 /** The plan as it is printed. Call it only when `refusal` has nothing to say. */
-export function renderPlan(values, history, now) {
+export function renderPlan(values, history) {
   const sameSlot = values['live-slot'] === values['target-slot'];
   const kind = !sameSlot
     ? 'голяма промяна (изграждане и превключване)'
@@ -257,6 +244,8 @@ export function renderPlan(values, history, now) {
       ? [
           command(COMMANDS.restore, { база: values['target-slot'], bookmark: values.bookmark }),
           '   Връща цялата база към точката. Записаното след нея се губи, а обновяването го записва наново.',
+          `   После от checkout на комита на ETL-а изпълнете ${CORRUPTION}, раздел 3, „Time Travel, стъпка`,
+          '   по стъпка“, стъпка 4. Без „OK“ ETL остава паркиран до поправка напред.',
         ]
       : [
           '   Нищо: слотът е същият и не е подаден --bookmark.',
@@ -269,13 +258,6 @@ export function renderPlan(values, history, now) {
         ];
 
   const goesBack = dataGoesBack(values);
-  const days = Math.ceil((now - Date.parse(values['target-as-of'])) / 86_400_000);
-  const catchUp = [
-    goesBack && days > CATCH_UP_DAYS
-      ? `   - Догонване: данните са отпреди ${days} дни, а едно обновяване само стига ${CATCH_UP_DAYS}. Нужен е по-широк прозорец`
-      : `   - Догонване: ако от последния запис в слота са минали над ${CATCH_UP_DAYS} дни, е нужен по-широк прозорец`,
-    '     (maxWindowDays). Доказва се с etl_refresh_complete за целия период, не с integrity "ok".',
-  ];
 
   return [
     'ПЛАН ЗА ВРЪЩАНЕ НА PRODUCTION. Нищо не е изпълнено.',
@@ -299,13 +281,7 @@ export function renderPlan(values, history, now) {
     '',
     'Не започвайте в ±30 минути около 00/06/12/18 UTC и около 03:00 UTC.',
     '',
-    '1. Намерете последния ход на всеки поток. Не прекратявайте ход, който върви: след прекъснат ход няма връщане.',
-    ...WORKFLOWS.flatMap((поток) => [
-      command(COMMANDS.list, { поток }),
-      command(COMMANDS.describe, { поток }),
-    ]),
-    '   Запишете и ключовете на оттеглените връзки в живия слот:',
-    `   ${CORRUPTION}, раздел 1.`,
+    `1. Запишете състоянието: изпълнете ${CORRUPTION}, раздел 1. Без записаните оттеглени връзки спрете.`,
     '2. Махнете графика на ETL, без да качвате код. Първата команда не трябва да показва нищо, а третата',
     '   трябва да покаже първо име "sigma-etl" и crons = []:',
     command(COMMANDS.clean),
@@ -313,14 +289,10 @@ export function renderPlan(values, history, now) {
     command(COMMANDS.rendered),
     command(COMMANDS.triggers),
     '',
-    '   СПРЕТЕ ТУК, докато не е доказан УСПЕШЕН край на последния ход на всеки поток, който пише:',
-    '   - обновяване и регистър: Complete и съответно etl_refresh_complete или registry_refresh_complete в',
-    '     логовете на sigma-etl; изграждане: Complete;',
-    '   - декларации: разписката accepted.json носи runId на последния ход, и когато той е тръгнал от графика.',
-    '     Такъв ход не е в списъка от стъпка 1.',
-    '   Спрян контейнер, declarations_run_failed и липсващ лог не доказват край.',
-    '   Последният ход е прекъснат или неуспешен: връщане няма. Пуснете нов ход до успешен край или постройте',
-    `   данните в празен слот. Как се доказва краят: ${CORRUPTION}, раздел 2.`,
+    `   След паркирането изпълнете ${CORRUPTION}, раздел 2, за всеки ред от таблицата там:`,
+    '   потоците, GitHub Deploy и ръчните скриптове. СПРЕТЕ ТУК, ако нещо върви или чака или ако последният ход на',
+    '   някой ред няма успешен край: тогава връщане няма.',
+    `   Преди ВСЕКИ повторен ход: ${CORRUPTION}, раздел 4, стъпка 2. Без резултат „checked“ не го пускайте.`,
     '',
     '3. Върнете web:',
     command(COMMANDS.web, { 'id на версията отпреди пускането': values['to-version'] }),
@@ -330,19 +302,14 @@ export function renderPlan(values, history, now) {
     '6. Проверете. Скриптът се пуска от checkout на предишния комит, защото очакваното идва от кода:',
     `     node scripts/post-deploy-check.mjs https://sigma.midt.bg --commit ${values['to-commit']} --strict`,
     '   Отворете и началната страница, списъците, един договор, една фирма, търсенето и методологията.',
-    '7. Не връщайте графика и не пускайте ход на ръка, докато не потвърдите за sigma-etl всичко изброено:',
-    `   - Базата: вързан е за ${sameSlot ? values['live-slot'] : target}.`,
+    `7. Изпълнете ${CORRUPTION}, раздел 4, докрай. Слотът, който обслужва, е`,
+    `   ${sameSlot ? `${values['live-slot']} (${values['live-slot-id']})` : target}.`,
     ...(sameSlot
       ? []
       : [
-          `     Стъпка 3 сменя базата само на web. ETL-ът остава вързан за ${values['live-slot']}, докато не се внедри наново.`,
+          `   Стъпка 3 смени базата само на web: ETL-ът остава вързан за ${values['live-slot']}, докато не се внедри наново.`,
         ]),
-    '   - Кодът: работи със схемата и версията на данните в този слот.',
-    '   - Оттеглянията и корекциите, и спешните: в списъците са и в комита, който ще се внедрява, и после в',
-    '     комита на действително внедрения ETL. Дотогава графикът стои паркиран, иначе следващият ход на',
-    '     декларациите може да върне оттеглена връзка.',
-    ...catchUp,
-    `   Как се проверяват списъците и догонването: ${CORRUPTION}, раздел 4.`,
+    '   Без „checked“ за действително внедрения ETL, същата база и доказано догонване графикът остава паркиран.',
     '',
     `Подробностите и какво не се прави, докато трае връщането: ${RUNBOOK}`,
   ].join('\n');
@@ -375,7 +342,7 @@ export function main(
     error(renderRefusal(refused));
     return 1;
   }
-  log(renderPlan(values, known, now));
+  log(renderPlan(values, known));
   return 0;
 }
 
