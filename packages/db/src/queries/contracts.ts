@@ -5,6 +5,7 @@
 import type { ContractListItem, EntityKind, FacetCount, Page } from '@sigma/api-contract';
 import { CPV_SECTORS, PROCEDURE_GROUPS, procedureGroup } from '@sigma/config';
 import { cents, cleanName, entityName, todayIso } from '@sigma/shared';
+import { CONTRACTS_CSV_COLUMNS } from './contracts-csv-columns';
 import { csvResponse } from './csv';
 import { assertCovers } from './filter-guard';
 import { FRAMEWORK_AGREEMENT } from './framework';
@@ -757,32 +758,6 @@ export async function getContractFacets(db: D1Database): Promise<ContractFacets>
 
 // ── CSV export — streamed (never buffered): keyset-walks the filtered set in 1k-row chunks ─────────
 
-// The unfiltered file is stored: a change of the columns or of how a cell is written needs a new number in
-// FORMATS (apps/web/app/lib/csv-export.ts), or the old file is served until the next refresh.
-const CSV_COLUMNS = [
-  'id',
-  'unp',
-  'subject',
-  'authority',
-  'authority_eik',
-  'contractor',
-  'contractor_eik',
-  'kind',
-  'sector_code',
-  'procedure',
-  'signed_at',
-  'value_eur',
-  'eu_funded',
-  'bids_received',
-  // The record of a framework agreement has an empty value_eur on purpose: this is its ceiling instead.
-  'framework_ceiling_eur',
-  // The same quality verdict as the JSON's value.flag: `ok`, or why the value is not to be trusted.
-  'value_flag',
-  // New columns go last, so a reader that counts positions keeps working.
-  'cpv_code',
-  'cpv_description',
-] as const;
-
 interface CsvRow extends ContractRow {
   rowid: number;
   authority_eik: string;
@@ -800,7 +775,7 @@ export function streamContractsCsv(db: D1Database, p: ContractListParams): Respo
          t.cpv_description
         ${FROM}${where} ORDER BY c.rowid LIMIT ?`;
   return csvResponse(
-    CSV_COLUMNS,
+    CONTRACTS_CSV_COLUMNS,
     CHUNK,
     async () => {
       const { results } = await db

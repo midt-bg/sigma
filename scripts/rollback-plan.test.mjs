@@ -1,0 +1,373 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { COMMANDS, main, parseArgs, readHistory } from './rollback-plan.mjs';
+import { TAKEDOWN_LISTS } from './release-readiness.mjs';
+
+const runbook = readFileSync(
+  new URL('../docs/runbooks/release-rollback.md', import.meta.url),
+  'utf8',
+);
+const uuid = (digit) => `${digit.repeat(8)}-${digit.repeat(4)}-4000-8000-${digit.repeat(12)}`;
+const BOOKMARK = '00000085-0000024c-00004c6d-8e61117bf38d7adb71b934ebbf891683';
+const LARGE = {
+  'from-version': uuid('a'),
+  'from-commit': 'a'.repeat(40),
+  'live-slot': 'sigma-blue',
+  'live-slot-id': uuid('1'),
+  'to-version': uuid('b'),
+  'to-commit': 'b'.repeat(40),
+  'target-slot': 'sigma-green',
+  'target-slot-id': uuid('2'),
+  withdrawals: 'none',
+  'target-as-of': '2026-03-01T05:00:00Z',
+  'target-checked': 'yes',
+};
+const NOW = Date.parse('2026-03-05T00:00:00Z');
+const SAME_SLOT = { 'target-slot': 'sigma-blue', 'target-slot-id': uuid('1') };
+const CLEAN = {
+  complete: true,
+  ancestor: true,
+  takedownsChanged: false,
+  takedownsSince: false,
+  migrationsChanged: false,
+  dataVersions: { from: 10, to: 10 },
+};
+const argv = (values) =>
+  Object.entries(values).flatMap(([name, value]) =>
+    value === undefined ? [] : [`--${name}`, value],
+  );
+
+/** One run over a history that is given, not read. */
+function plan(changes = {}, history = {}, now = NOW) {
+  const out = [];
+  const err = [];
+  const code = main(argv({ ...LARGE, ...changes }), {
+    history: () => {
+      if (history instanceof Error) throw history;
+      return { ...CLEAN, ...history };
+    },
+    now,
+    log: (text) => out.push(text),
+    error: (text) => err.push(text),
+  });
+  return { code, out: out.join('\n'), err: err.join('\n') };
+}
+
+test('every command is the one the runbook gives', () => {
+  for (const [name, command] of Object.entries(COMMANDS))
+    assert.ok(runbook.includes(command), `${name}: ${command}`);
+  assert.ok(runbook.includes('\n## Връщане след оттегляне\n'));
+});
+
+test('a switched slot: web goes back and no database is touched', () => {
+  const { code, out, err } = plan();
+  assert.deepEqual([code, err], [0, '']);
+  assert.match(out, /Нищо не е изпълнено/);
+  assert.match(out, /голяма промяна/);
+  assert.ok(out.includes(`${uuid('a')} → ${uuid('b')}`));
+  assert.ok(out.includes(`sigma-blue (${uuid('1')}) → sigma-green (${uuid('2')})`));
+  assert.ok(out.includes(`wrangler rollback ${uuid('b')} --name sigma`));
+  assert.ok(out.includes(`SIGMA_D1_ID=${uuid('1')} SIGMA_ETL_SCHEDULE=off`));
+  assert.doesNotMatch(out, /time-travel/);
+});
+
+test('the steps come in the order of the runbook', () => {
+  const { out } = plan({ ...SAME_SLOT, bookmark: BOOKMARK });
+  const at = [
+    'раздел 1.',
+    "env | grep '^SIGMA_'",
+    'wrangler-render.mjs',
+    'triggers deploy',
+    'раздел 2,',
+    'СПРЕТЕ ТУК',
+    'wrangler rollback',
+    'time-travel restore',
+    'Purge Everything',
+    'post-deploy-check.mjs',
+    'раздел 4, докрай',
+  ].map((text) => out.indexOf(text));
+  assert.ok(!at.includes(-1), String(at));
+  assert.deepEqual(
+    at,
+    [...at].sort((a, b) => a - b),
+  );
+});
+
+test('the same slot is restored only with a bookmark', () => {
+  const restored = plan({ ...SAME_SLOT, bookmark: BOOKMARK });
+  assert.equal(restored.code, 0);
+  assert.ok(
+    restored.out.includes(`wrangler d1 time-travel restore sigma-blue --bookmark=${BOOKMARK}\n`),
+  );
+  const web = plan(SAME_SLOT);
+  assert.equal(web.code, 0);
+  assert.doesNotMatch(web.out, /time-travel|промяна в миграциите/);
+  assert.match(plan(SAME_SLOT, { migrationsChanged: true }).out, /промяна в миграциите/);
+});
+
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+
+test('nothing goes back while anything writes, and nothing runs again before the takedown lists are checked', () => {
+  for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }]) {
+    const { out } = plan(values);
+    const gate = out.slice(out.indexOf('След паркирането'), out.indexOf('3. Върнете web'));
+    assert.ok(out.indexOf('triggers deploy') < out.indexOf('След паркирането'));
+    assert.match(gate, /раздел 2, за всеки ред/);
+    assert.match(gate, /потоците, GitHub Deploy и ръчните скриптове/);
+    assert.match(gate, /нещо върви или чака или ако последният ход/);
+    assert.match(gate, /няма успешен край: тогава връщане няма/);
+    assert.match(
+      gate,
+      /Преди ВСЕКИ повторен ход: \S+, раздел 4, стъпка 2, с комитите на\s+поправките на входа\. Без „checked“ и „fixes“/,
+    );
+    assert.match(gate, /Deploy, таг v\* и „Re-run jobs“ са забранени до стъпка 11 на същия раздел/);
+    // The commands and the proofs are in one place only.
+    assert.doesNotMatch(out, /workflows|_complete|accepted\.json|maxWindowDays/);
+    // A new run is never offered ahead of that check.
+    const again = out.search(/[Пп]уснете нов ход/);
+    assert.ok(again === -1 || again > out.indexOf('раздел 4, стъпка 2'));
+  }
+  assert.doesNotMatch(
+    runbook,
+    /workflows instances|workflows trigger|_refresh_complete|maxWindowDays/,
+  );
+  assert.ok(runbook.includes('Преди **всеки** повторен ход'));
+});
+
+test('the sections that the plan and the runbook lean on say what they are cited for', () => {
+  const corruption = read('docs/runbooks/data-corruption.md');
+  const section = (n) =>
+    corruption.match(new RegExp(`^## ${n}\\. [\\s\\S]*?(?=^## )`, 'm'))?.[0] ?? '';
+  const cited = [...plan().out.matchAll(/data-corruption\.md, раздел (\d)/g)].map(([, n]) => n);
+  assert.deepEqual(cited, ['1', '2', '4', '4']);
+  assert.match(section(1), /interest_links WHERE status = 'suppressed'/);
+  assert.match(section(2), /GitHub Deploy/);
+  // Only a restored database leaves the new ETL on an older schema.
+  const restored = plan({ ...SAME_SLOT, bookmark: BOOKMARK }).out;
+  assert.match(restored, /раздел 3, „Time Travel, стъпка\s+по стъпка“, стъпка 4\. Без „OK“/);
+  assert.match(section(3), /### Time Travel, стъпка по стъпка[\s\S]*^4\. Сверете схемата с кода/m);
+  assert.match(section(4), /^2\. \*\*Спешните оттегляния/m);
+  assert.match(section(4), /^ *Минава само при `checked` и `fixes` с броя на всички корекции/m);
+  assert.match(section(4), /SIGMA_ETL_SCHEDULE=off/);
+  assert.match(section(4), /^11\. \*\*Върнете графика/m);
+  assert.match(
+    section(2),
+    /До раздел 4, стъпка 11 не пускайте Deploy, таг `v\*` или „Re-run jobs“/,
+  );
+  assert.match(section(4), /^4\. \*\*Догонете/m);
+  // Every workflow that writes a slot is in the table of section 2.
+  for (const file of ['wrangler.toml', 'wrangler.rebuild-runner.toml'])
+    for (const [, name] of read(`apps/etl/${file}`).matchAll(
+      /\[\[workflows\]\]\nbinding = "\w+"\nname = "([^"]+)"/g,
+    ))
+      assert.match(section(2), new RegExp(`^ *\\| \`${name}\``, 'm'), name);
+});
+
+test('the ETL is brought to the slot web reads by section 4, with its schedule parked', () => {
+  const last = (values) => {
+    const { out } = plan(values);
+    return out.slice(out.indexOf('7. Изпълнете'));
+  };
+  assert.ok(last({}).includes(`обслужва, е\n   sigma-green (${uuid('2')}).`));
+  assert.match(last({}), /ETL-ът остава вързан за sigma-blue/);
+  assert.ok(last(SAME_SLOT).includes(`обслужва, е\n   sigma-blue (${uuid('1')}).`));
+  assert.doesNotMatch(last(SAME_SLOT), /остава вързан/);
+  for (const values of [{}, SAME_SLOT])
+    assert.match(
+      last(values),
+      /Без „checked“ и „fixes“ .*действително внедрения ETL[^.]*графикът остава паркиран/,
+    );
+});
+
+test('older data needs its moment and a check of its own; a web-only rollback does not', () => {
+  const missing = { 'target-as-of': undefined, 'target-checked': undefined };
+  assert.equal(plan({ ...SAME_SLOT, ...missing }).code, 0);
+  assert.match(plan({ ...SAME_SLOT, ...missing, bookmark: BOOKMARK }).err, /--target-as-of/);
+  assert.match(plan({ 'target-as-of': '2027-01-01T00:00:00Z' }).err, /в бъдещето/);
+  // A change of the lists after the copy only matters where the copy is what is served.
+  assert.equal(plan({ ...SAME_SLOT, ...missing }, { takedownsSince: true }).code, 0);
+});
+
+test('nothing is left to fill in', () => {
+  for (const values of [{}, SAME_SLOT, { ...SAME_SLOT, bookmark: BOOKMARK }])
+    assert.doesNotMatch(plan(values).out, /<[^>]*>/);
+});
+
+test('a withdrawal, or no word about one, is refused and sent to its own procedure', () => {
+  const cases = [
+    [{ withdrawals: undefined }, {}, /не е посочено/],
+    [{ withdrawals: 'present' }, {}, /отбелязано е оттегляне/],
+    [{ 'target-as-of': undefined }, {}, /не е посочено от кога са данните/],
+    [{ 'target-checked': undefined }, {}, /не е потвърдено/],
+    [{ 'target-checked': 'no' }, {}, /не е потвърдено/],
+    [{}, { takedownsSince: true }, /целевите данни са отпреди това/],
+    [{}, { takedownsChanged: true }, /отбелязано е --withdrawals none, но/],
+    [{}, { ancestor: false }, /не може да се провери/],
+    [{}, { complete: false }, /не може да се провери/],
+    [{}, new Error('git: bad object'), /не може да се провери/],
+  ];
+  for (const [values, history, reason] of cases) {
+    const { code, out, err } = plan(values, history);
+    assert.deepEqual([code, out], [1, ''], String(reason));
+    assert.match(err, reason);
+    assert.match(err, /„Връщане след оттегляне“/);
+    assert.doesNotMatch(err, /wrangler/);
+  }
+});
+
+test('values that contradict each other are refused', () => {
+  const cases = [
+    [{ 'to-version': uuid('a') }, {}, /една и съща версия/],
+    [{ 'to-commit': 'a'.repeat(40) }, {}, /един и същ комит/],
+    [{ 'target-slot': 'sigma-blue' }, {}, /не си съответстват/],
+    [{ 'target-slot-id': uuid('1') }, {}, /не си съответстват/],
+    [{ bookmark: BOOKMARK }, {}, /слотовете са различни/],
+    [SAME_SLOT, { dataVersions: { from: 10, to: 9 } }, /по различни правила/],
+    [SAME_SLOT, { dataVersions: { from: 10, to: null } }, /версия на данните няма и 10/],
+  ];
+  for (const [values, history, reason] of cases) {
+    const { code, out, err } = plan(values, history);
+    assert.deepEqual([code, out], [1, ''], String(reason));
+    assert.match(err, reason);
+  }
+});
+
+test('an argument that is missing or not of its shape never reaches a command', () => {
+  for (const name of Object.keys(LARGE).filter(
+    (key) => !['withdrawals', 'target-as-of', 'target-checked'].includes(key),
+  )) {
+    assert.throws(() => parseArgs(argv({ ...LARGE, [name]: undefined })), new RegExp(`--${name}`));
+    assert.throws(() => parseArgs(argv({ ...LARGE, [name]: 'x; echo' })), new RegExp(`--${name}`));
+  }
+  for (const values of [
+    { withdrawals: 'не' },
+    { 'target-as-of': '2026-03-01' },
+    { 'target-as-of': '2026-13-01T00:00:00Z' },
+    { 'target-as-of': '2026-02-31T05:00:00Z' },
+    { 'target-as-of': '2026-02-29T05:00Z' },
+    { 'target-as-of': '2026-02-28T24:00:00Z' },
+    { 'target-checked': 'да' },
+    { bookmark: '$(id)' },
+    { ...SAME_SLOT, bookmark: 'a-b' },
+    { ...SAME_SLOT, bookmark: BOOKMARK.slice(0, -1) },
+    { ...SAME_SLOT, bookmark: `${BOOKMARK}-00000001` },
+    { 'live-slot': 'sigma-stage-blue' },
+    { 'to-commit': 'b'.repeat(12) },
+    { 'to-version': `${uuid('b')}\n` },
+    { other: 'x' },
+  ]) {
+    const { code, out } = plan(values);
+    assert.deepEqual([code, out], [2, ''], JSON.stringify(values));
+  }
+});
+
+test('an argument given twice is refused, whichever answer comes last', () => {
+  const asked = { ...LARGE, ...SAME_SLOT, bookmark: BOOKMARK };
+  const run = (extra) => {
+    const out = [];
+    const err = [];
+    const code = main([...argv(asked), ...extra], {
+      history: () => CLEAN,
+      now: NOW,
+      log: (text) => out.push(text),
+      error: (text) => err.push(text),
+    });
+    return { code, out, err: err.join('\n') };
+  };
+  assert.equal(run([]).code, 0);
+  for (const [name, value] of Object.entries(asked))
+    for (const extra of [[`--${name}`, value], [`--${name}=${value}`]]) {
+      const { code, out, err } = run(extra);
+      assert.deepEqual([code, out], [2, []], name);
+      assert.match(err, new RegExp(`--${name} е подаден повече от веднъж`));
+    }
+  for (const answers of [{ withdrawals: 'present' }, { 'target-checked': 'no' }]) {
+    const { code, out } = plan(answers);
+    assert.deepEqual([code, out], [1, '']);
+    const twice = main([...argv(answers), ...argv(asked)], {
+      history: () => CLEAN,
+      now: NOW,
+      log: () => assert.fail('printed a plan'),
+      error: () => {},
+    });
+    assert.equal(twice, 2);
+  }
+});
+
+test('a time on the calendar is taken with and without its seconds', () => {
+  for (const at of ['2028-02-29T05:00:00Z', '2026-02-28T23:59Z'])
+    assert.equal(parseArgs(argv({ ...LARGE, 'target-as-of': at }))['target-as-of'], at);
+});
+
+test('the history is read from git: takedowns, migrations, data versions and the order of the commits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rollback-plan-'));
+  try {
+    const git = (...args) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: dir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    const commit = (path, text) => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+      git('add', '.');
+      git('commit', '-q', '-m', 'test: step');
+      return git('rev-parse', 'HEAD');
+    };
+    git('init', '-q');
+    const read = (to, from, since) => readHistory({ from, to, since, cwd: dir });
+
+    const bare = commit('README.md', 'a');
+    const start = commit('packages/db/data-version.json', '{"version": 1}');
+    const code = commit('README.md', 'b');
+    assert.deepEqual(read(start, code), {
+      complete: true,
+      ancestor: true,
+      takedownsChanged: false,
+      takedownsSince: false,
+      migrationsChanged: false,
+      dataVersions: { from: 1, to: 1 },
+    });
+    assert.equal(read(bare, code).dataVersions.to, null);
+    assert.equal(read(code, start).ancestor, false);
+    const schema = commit('packages/db/migrations/0001_x.sql', 'SELECT 1;');
+    assert.equal(read(code, schema).migrationsChanged, true);
+    for (const list of TAKEDOWN_LISTS) {
+      const before = git('rev-parse', 'HEAD');
+      commit(list, '{}\n');
+      // Taken back later, it was still in force between the two versions.
+      assert.equal(read(before, commit(list, '')).takedownsChanged, true);
+    }
+    // Listed before both versions, but after the copy of the data was last written.
+    const listed = git('rev-parse', 'HEAD');
+    const later = commit('README.md', 'c');
+    assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsChanged, false);
+    assert.equal(read(listed, later, '2000-01-01T00:00:00Z').takedownsSince, true);
+    assert.equal(read(listed, later, '2999-01-01T00:00:00Z').takedownsSince, false);
+    assert.throws(() => read('c'.repeat(40), code));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the script starts nothing but reading git commands and opens no connection', () => {
+  const source = readFileSync(new URL('./rollback-plan.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(source.match(/\b(execFileSync|execSync|exec|spawn|spawnSync|fetch)\(/g), [
+    'execFileSync(',
+  ]);
+  const verbs = [...source.matchAll(/\bgit\(\s*'([a-z-]+)'/g)].map(([, verb]) => verb);
+  assert.deepEqual([...new Set(verbs)].sort(), [
+    'cat-file',
+    'diff',
+    'log',
+    'ls-tree',
+    'merge-base',
+    'rev-parse',
+    'show',
+  ]);
+});
