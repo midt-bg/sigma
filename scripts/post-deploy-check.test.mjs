@@ -88,10 +88,17 @@ const CSV_PATH = '/contracts.csv?authority=999000155&bidder=999000113';
 const CSV_HEADER = `\uFEFF${CONTRACTS_CSV_COLUMNS.join(',')}\n`;
 const CSV_ROW = `e2e-01,"Доставка, на ""тестови""\nматериали"${','.repeat(CONTRACTS_CSV_COLUMNS.length - 2)}\n`;
 
+/** What React Router sends for a page: the data of the root, and `result` for the route. */
+const routeData = (route, result, rootResult = { _5: 6 }) =>
+  `${JSON.stringify([
+    ...[{ _1: 2, _3: 4 }, 'root', rootResult, route, result, 'data', { _7: 8 }, 'footer', true],
+    ...[{ _10: 11 }, 'items', [], 'error', ['ErrorResponse', 14, 15, 14], 'missing', 200],
+  ])}\n`;
+
 /** The data of a page as React Router sends it. */
 const pageData = (path) => {
   const route = path === '/_root.data' ? 'home' : path.slice(1, -'.data'.length);
-  return `${JSON.stringify([{ _1: 2 }, 'root', { _3: 4 }, `routes/${route}`, { _5: 6 }, 'data', {}])}\n`;
+  return routeData(`routes/${route}`, { _5: 9 });
 };
 
 /** What a working site answers: the body and its content type. */
@@ -492,14 +499,31 @@ test('data that the browser cannot use fails', async () => {
     [{ body: good.trimEnd() }, 'is not the whole data of a page'],
     [{ body: '[]\n' }, 'has no data of routes/companies'],
     [{ body: pageData('/authorities.data') }, 'has no data of routes/companies'],
-    [{ body: good.replace('"data"', '"error"') }, 'has no data of routes/companies'],
+    [{ body: good.replace('"data"', '"error"') }, 'has an error in place of the data of root'],
+    // The root keeps its data in all of these, and the status is 200.
+    ...[
+      [{ _12: 13 }, 'has an error in place of the data of routes/companies'],
+      [{ _5: -5 }, 'has no data of routes/companies'], // null
+      [{ _5: -7 }, 'has no data of routes/companies'], // undefined
+      [{ _5: 11 }, 'has no data of routes/companies'], // a list
+      [{ _5: 16 }, 'has no data of routes/companies'], // nothing at that place
+      [{}, 'has no data of routes/companies'],
+    ].map(([result, problem]) => [{ body: routeData('routes/companies', result) }, problem]),
+    [{ body: routeData('routes/companies', { _5: 9 }, { _5: -5 }) }, 'has no data of root'],
+    [
+      { body: routeData('routes/companies', { _5: 9 }, { _12: 13 }) },
+      'has an error in place of the data of root',
+    ],
     [{ 'Content-Type': 'text/html' }, 'answers text/html, not the data of a page'],
   ])
     assert.deepEqual(await failuresWith('/companies.data', answer), [
       `/companies.data: ${problem}`,
     ]);
   // Another address given with --path: its route is not known here. What follows the first line is not read.
-  assert.equal(dataProblem({ type: 'text/x-script', body: `${good}P1:[1]\n` }), null);
+  const data = (body) => dataProblem({ type: 'text/x-script', body });
+  assert.equal(data(`${good}P1:[1]\n`), null);
+  assert.equal(data(routeData('routes/other', { _5: -5 })), null);
+  assert.match(data(routeData('routes/other', { _12: 13 })), /^has an error in place/);
 });
 
 test('a page that does not answer 200 fails', async () => {

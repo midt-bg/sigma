@@ -342,8 +342,19 @@ const DATA_ROUTES = Object.fromEntries(
 );
 
 /**
+ * The entries of an object in the list React Router sends, by name: where each value stands in that list. The key
+ * „_5“ says that the name stands at place 5; a place below zero is null, undefined or a number JSON cannot write.
+ */
+function entriesAt(list, place) {
+  const value = list[place];
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  return new Map(Object.entries(value).map(([key, at]) => [list[Number(key.slice(1))], at]));
+}
+
+/**
  * What is wrong with the data of a page, or null. React Router sends one line of JSON, a list in which the names
- * and the values stand; a page that is moved to without a reload gets nothing else.
+ * and the values stand; a page that is moved to without a reload gets nothing else. Every route in it has either
+ * `data` or `error`, and an error of one route comes with status 200 too.
  */
 export function dataProblem({ type, body }, route) {
   if (!body.trim()) return 'is empty';
@@ -357,8 +368,13 @@ export function dataProblem({ type, body }, route) {
     // Not whole.
   }
   if (!Array.isArray(list)) return 'is not the whole data of a page';
-  if (!['root', 'data', ...(route ? [route] : [])].every((name) => list.includes(name)))
-    return `has no data of ${route ?? 'a route'}`;
+  const routes = entriesAt(list, 0) ?? new Map();
+  for (const [name, at] of routes)
+    if (entriesAt(list, at)?.has('error')) return `has an error in place of the data of ${name}`;
+  // An empty object is no data either: the root and the routes of the default pages always name something.
+  for (const name of [...(route ? [route] : []), 'root'])
+    if (!entriesAt(list, entriesAt(list, routes.get(name))?.get('data'))?.size)
+      return `has no data of ${name}`;
   return null;
 }
 
