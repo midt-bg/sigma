@@ -156,7 +156,7 @@ test('the sections that the plan and the runbook lean on say what they are cited
   assert.match(section(4), /^11\. \*\*Върнете графика/m);
   assert.match(
     section(2),
-    /До раздел 4, стъпка 11 не пускайте Deploy, таг `v\*` или „Re-run jobs“/,
+    /До раздел 4, стъпка 11 не пускайте Deploy с `component: site`, таг `v\*` или „Re-run jobs“/,
   );
   assert.match(section(4), /^4\. \*\*Догонете/m);
   // Every workflow that writes a slot is in the table of section 2.
