@@ -278,18 +278,9 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
      git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
        --format= "$1" -- "${lists[1]}" | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../etl-corrections.jsonl
      node -e "
-       const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+       const { readFileSync } = require('node:fs');
        const salt = process.env.SUPPRESSION_SALT;
        const stopped = (file) => JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key);
-       const audited = (file) => {
-         if (existsSync(file) === false) return new Set();
-         const line = JSON.parse(readFileSync(file, 'utf8'));
-         if (line.event !== 'declarations_links_withheld') throw new Error('STOP: ' + file + ' не е събитието на одита');
-         return new Set(line.links);
-       };
-       const live = new Set(stopped('../suppressed.json'));
-       const [first, second] = ['../audit.json', '../audit-2.json'].map(audited);
-       const held = (key) => (live.has(key) ? first : second).has(key);
        import('./scripts/cacbg/suppressions.mjs').then((m) => {
          const known = new Set(m.loadSuppressions('../etl-list.jsonl', salt).map((e) => e.fp));
          const fixed = new Set(readFileSync('../etl-corrections.jsonl', 'utf8').split('\n').filter((line) => line.trim())
@@ -297,11 +288,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
          const keys = ['../suppressed.json', '../suppressed-2.json'].flatMap(stopped);
          const unlisted = [...new Set(keys)].filter((key) => known.has(m.fingerprint(key, salt)) === false);
          const corrected = unlisted.filter((key) => fixed.has(m.fingerprint(key, salt)));
-         const rest = unlisted.filter((key) => corrected.includes(key) === false);
-         const missing = rest.filter((key) => held(key) === false);
+         const missing = unlisted.filter((key) => corrected.includes(key) === false);
          for (const key of corrected) console.log('CORRECTED', key);
-         for (const key of rest.filter(held)) console.log('AUDIT', key);
-         writeFileSync('../held.json', JSON.stringify(rest.filter(held)));
          for (const key of missing) console.log('MISSING', key);
          if (corrected.length && process.argv[1] === '0') throw new Error('STOP: подайте комита на поправката на входа');
          if (missing.length) process.exitCode = 1;
@@ -321,18 +309,12 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
      вече не се строи и редът би спрял зареждането. За всяка `CORRECTED` уверете се, че точно подаденият комит поправя
      нейния вход и че негов тест доказва, че връзката не се строи. Ред под друга `key_version` не се признава: запишете
      корекцията наново под сегашната.
-   - **Задържана от одита:** ходът на декларациите сам записва `suppressed` за връзка, която одитът му не потвърждава, а
-     следващият ход я проверява наново. Тя не е оттегляне и **не** се добавя в списъка: редът би я спрял завинаги.
-     Доказва се със събитието `declarations_links_withheld` в логовете на хода, построил данните в слота
-     (`result.runId` в `accepted.json`; за слот, който оттогава не е обновяван — изграждането му). Запишете **последното**
-     такова събитие на този ход, целия JSON ред, в `../audit.json` за живия слот от раздел 1 и в `../audit-2.json`, ако
-     `../suppressed-2.json` е от друг слот или от по-късен ход. Връзката излиза като `AUDIT`. За всяка се уверете във
-     вашите записи, че никой не я е спирал на ръка. Няма ли събитие или има съмнение, не правете файла: връзката остава
-     `MISSING` и се приема за ръчно спиране.
-   - **Нарочно отменено спиране:** ред, махнат от `link-suppressions.jsonl`, докато базата още пази `suppressed`, също
-     излиза като `MISSING`. Само ако историята на списъка и вашите записи показват, че отмяната е нарочна, запишете
-     ключа отделно, махнете го от `../suppressed.json` и `../suppressed-2.json` и повторете `listed`. Така и стъпка 10
-     няма да го отчете като `REPUBLISHED`. При съмнение върнете реда в списъка.
+   - **Друг произход:** и одитът на хода записва `suppressed` за връзка, която не потвърждава, а нарочно отменено
+     спиране остава `suppressed` до следващия ход. От базата това не личи, затова правилото е едно: всяка `MISSING`
+     получава ред в `link-suppressions.jsonl`, все едно е спряна на ръка. Връзката остава скрита, а не загубена: редът
+     се преглежда в стъпка 12. Ако зареждането откаже реда, защото връзката вече не се строи, не го заобикаляйте: ETL
+     остава паркиран, а пътят е пълно изграждане.
+   - `STOP` заради ред, добавен или изтрит в `main` след внедряването, е нарочен: внедрете ETL от сегашния `main`.
 
    При липса, `MISSING` или `STOP`: ред в списъка или поправка на входа по
    [related-persons-suppression.md](related-persons-suppression.md), сливане в `main` и внедряване по стъпка 3.
@@ -443,7 +425,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    (`/plans.csv` и с `?tab=plans`) и проверете примерите. Ако повредата е била в първите три, минете и
    [проверката на CSV](release-rollback.md#проверка-на-csv-след-превключване).
 10. Проверете на сайта примерите, началната страница, един договор, една фирма, една институция и търсенето.
-    Накрая докажете, че никоя оттеглена или коригирана връзка не е публикувана отново. Празен резултат от заявката в
+    Накрая докажете, че никоя оттеглена или коригирана връзка не е публикувана отново и не е останала с друг статус,
+    при който още личи в профила: трябва да е `suppressed` или да я няма. Празен резултат от заявката в
     стъпка 2 не го доказва. Редът на корекция е еднократен и се трие след внедряването, затова корекциите се вземат от
     историята на списъка. От пълен checkout на внедрения SHA, със същите `SUPPRESSION_*`. Не съкращавайте
     флаговете: без тях личните настройки на git могат да скрият ред, записан или махнат при сливане:
@@ -454,7 +437,7 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
       --format= HEAD FETCH_HEAD -- scripts/cacbg/link-corrections.jsonl | LC_ALL=C sed -n 's/^+[^{]*{/{/p' > ../corrections.jsonl
     echo "${PIPESTATUS[@]}"                               # 0 0; иначе спрете: историята не е прочетена
     wrangler d1 execute <обслужван слот> --remote --json --command \
-      "SELECT link_key FROM interest_links WHERE status = 'published'" > ../published.json
+      "SELECT link_key, status FROM interest_links WHERE status <> 'suppressed'" > ../published.json
     node -e "
       const { readFileSync } = require('node:fs');
       const shallow = require('node:child_process').execSync('git rev-parse --is-shallow-repository', { encoding: 'utf8' });
@@ -462,15 +445,15 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
       const salt = process.env.SUPPRESSION_SALT;
       const keys = (file) => JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key);
       import('./scripts/cacbg/suppressions.mjs').then((m) => {
-        const held = JSON.parse(readFileSync('../held.json', 'utf8'));
-        const saved = new Set([...keys('../suppressed.json'), ...keys('../suppressed-2.json')].filter((key) => held.includes(key) === false));
+        const saved = new Set([...keys('../suppressed.json'), ...keys('../suppressed-2.json')]);
         const version = m.SUPPRESSION_KEY_VERSION;
         const rows = ['scripts/cacbg/link-suppressions.jsonl', '../corrections.jsonl'].flatMap((file) =>
           readFileSync(file, 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)));
         if (rows.length > 0 && [salt, version].some((value) => (value || '') === '')) throw new Error('STOP: липсва SUPPRESSION_SALT или SUPPRESSION_KEY_VERSION');
         const listed = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
-        const published = keys('../published.json');
-        const back = published.filter((key) => saved.has(key) || (listed.size > 0 && listed.has(m.fingerprint(key, salt))));
+        const shown = JSON.parse(readFileSync('../published.json', 'utf8'))[0].results;
+        const published = shown.filter((row) => row.status === 'published');
+        const back = shown.map((row) => row.link_key).filter((key) => saved.has(key) || (listed.size > 0 && listed.has(m.fingerprint(key, salt))));
         for (const key of back) console.log('REPUBLISHED', key);
         if (back.length || published.length === 0) process.exitCode = 1;
         console.log('published', published.length, 'back', back.length, 'key_version', version, 'listed', listed.size);
@@ -479,10 +462,8 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
     ```
 
     Минава само при изход 0, `back 0` и брой `published`, близък до обичайния. Нула публикувани също е грешка.
-    Връзка, която `listed` е показал като `AUDIT` (пази ги в `../held.json`), може да е публикувана отново: новият одит
-    я е потвърдил. Числото `listed` е броят на различните отпечатъци под `key_version`. Командата сверява само тази
-    версия: повторете само
-    `node -e` за **всяка** друга от `all versions`, със `SUPPRESSION_SALT` и `SUPPRESSION_KEY_VERSION` от нея, до `back 0`
+    Числото `listed` е броят на различните отпечатъци под `key_version`. Командата сверява само тази версия:
+    повторете само `node -e` за **всяка** друга от `all versions`, със `SUPPRESSION_SALT` и `SUPPRESSION_KEY_VERSION` от нея, до `back 0`
     за всички. Файловете не се променят. Сборът на `listed` трябва да отговаря на оттеглянията и корекциите, които
     водите. С грешна сол също излиза `back 0`: солта на всяка версия трябва да е доказана, както е описано в
     [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4, стъпка 2. Без пълна
@@ -505,9 +486,10 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
     Ако `etl_scheduled` липсва, вижте графика и грешките при стартиране; `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
     Изтрийте `../suppressed.json`, `../suppressed-2.json`, `../published.json`, `../corrections.jsonl`,
-    `../withdrawn.jsonl`, `../built.json`, `../live.json`, `../etl-list.jsonl`, `../etl-corrections.jsonl`,
-    `../audit.json`, `../audit-2.json` и `../held.json`: в тях има ключове или отпечатъци на лица. Изтрийте и
-    `../health.json`.
+    `../withdrawn.jsonl`, `../built.json`, `../live.json`, `../etl-list.jsonl` и `../etl-corrections.jsonl`: в тях има
+    ключове или отпечатъци на лица. Изтрийте и `../health.json`.
+    Прегледайте редовете, добавени в стъпка 2 само заради `MISSING`. Ред се маха с отделна промяна, ако записите ви
+    показват, че никой не е искал спирането: следващият ход на декларациите проверява връзката наново.
 
 ## Закъсняло обновяване
 

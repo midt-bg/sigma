@@ -654,14 +654,15 @@ test('the runbook finds a link published again under the salt of any version', (
     'data-corruption.md',
     'REPUBLISHED',
   );
+  const shown = (...found) =>
+    JSON.stringify([{ results: found.map((link_key) => ({ link_key, status: 'published' })) }]);
   try {
     execFileSync('git', ['init', '-q'], { cwd: checkout });
     write('scripts/cacbg/link-suppressions.jsonl', row('b|2', 'new', '2'));
     write('../corrections.jsonl', row('a|1', 'old', '1') + row('c|3', 'new', '2'));
     write('../suppressed.json', keys());
     write('../suppressed-2.json', keys());
-    write('../held.json', '[]');
-    write('../published.json', keys('a|1', 'd|4'));
+    write('../published.json', shown('a|1', 'd|4'));
     assert.deepEqual(look('new', '2'), {
       status: 0,
       out: 'published 2 back 0 key_version 2 listed 2\nall versions 2 1\n',
@@ -680,11 +681,20 @@ test('the runbook finds a link published again under the salt of any version', (
     // Withdrawn in the database alone, so no list holds it.
     write('../suppressed-2.json', keys('d|4'));
     assert.match(look('new', '2').out, /^REPUBLISHED d\|4$/m);
-    // Held by the audit of an earlier run and confirmed by the next one; a listed link is not excused by that.
-    write('../held.json', '["d|4","a|1"]');
-    assert.match(look('new', '2').out, /^published 2 back 0 /);
-    assert.match(look('old', '1').out, /^REPUBLISHED a\|1\n/);
-    write('../published.json', keys());
+    // Not counted as published, and still told in the profile: a corrected link has to be gone or suppressed.
+    write(
+      '../published.json',
+      JSON.stringify([
+        {
+          results: [
+            { link_key: 'c|3', status: 'held' },
+            { link_key: 'e|5', status: 'published' },
+          ],
+        },
+      ]),
+    );
+    assert.match(look('new', '2').out, /^REPUBLISHED c\|3\npublished 1 back 1 /);
+    write('../published.json', shown());
     assert.equal(look('new', '2').status, 1);
   } finally {
     remove();
@@ -901,23 +911,6 @@ test('the takedowns of the deployed ETL: listed, or corrected at the input by a 
     write('scripts/cacbg/link-corrections.jsonl', row('c|3', '0'));
     const old = commit('another version');
     assert.match(run(old, fix).out, /^MISSING c\|3$/m);
-    // Stopped by the audit of the run that built the slot, not by hand: only its own event says so.
-    const event = (...links) =>
-      JSON.stringify({ event: 'declarations_links_withheld', pass: 1, links });
-    write('../audit-2.json', event('b|2', 'c|3'));
-    assert.deepEqual(
-      [run(old, fix).status, run(old, fix).out],
-      [0, 'CORRECTED b|2\nAUDIT c|3\nchecked 3\nfixes 1\n'],
-    );
-    assert.equal(readFileSync(join(checkout, '../held.json'), 'utf8'), '["c|3"]');
-    // The run of the other slot does not answer for a link that is stopped in the live one.
-    write('../suppressed.json', keys('a|1', 'c|3'));
-    assert.match(run(old, fix).out, /^MISSING c\|3$/m);
-    write('../audit.json', event('c|3'));
-    assert.match(run(old, fix).out, /^AUDIT c\|3$/m);
-    write('../audit.json', JSON.stringify({ event: 'declarations_links_removed', links: ['c|3'] }));
-    assert.match(run(old, fix).err, /STOP: /);
-    assert.equal(run(old, fix).status, 1);
     // A fix that the deployed commit does not hold.
     git('checkout', '-q', '--detach');
     const elsewhere = commit('elsewhere');
@@ -925,7 +918,7 @@ test('the takedowns of the deployed ETL: listed, or corrected at the input by a 
     // Corrected after the deployed commit, and the line is gone again: the lists look the same.
     git('checkout', '-q', 'main');
     const text = readFileSync(join(checkout, 'scripts/cacbg/link-corrections.jsonl'), 'utf8');
-    write('../audit.json', event('c|3'));
+    write('../suppressed-2.json', keys('b|2'));
     assert.equal(run(old, fix).status, 0);
     write('scripts/cacbg/link-corrections.jsonl', text + row('d|4'));
     commit('a later correction');
