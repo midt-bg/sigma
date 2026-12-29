@@ -800,13 +800,13 @@ test('an empty, cut, foreign or error page with status 200 fails', async () => {
       html(ERROR_TITLES[2], '<h1>Възникна грешка</h1>'),
       'is the error page „Грешка — СИГМА“ with status 200',
     ],
-    [html('Just a moment', '<h1>…</h1>'), 'is titled „Just a moment“, not „Компании — СИГМА“'],
+    [html('Just a moment', '<h1>…</h1>'), 'has another title than „Компании — СИГМА“'],
     // The error boundary, or another page, under the title of the right one.
     ...ERROR_HEADINGS.map((heading) => [
       html(PAGE_TITLES['/companies'], `<h1>${heading}</h1>`),
       `is the error page „${heading}“ with status 200`,
     ]),
-    [html(PAGE_TITLES['/companies'], '<h1>Договори</h1>'), 'is headed „Договори“, not „Компании“'],
+    [html(PAGE_TITLES['/companies'], '<h1>Договори</h1>'), 'has another heading than „Компании“'],
   ];
   for (const [body, problem] of cases)
     assert.deepEqual(await failuresWith('/companies', { body }), [`/companies: ${problem}`]);
@@ -867,8 +867,9 @@ test('another subject and another party on a page of another generation is not c
     if (path === '/contracts') return OLD_COPY;
     return path === CONTRACT_PATH ? { body: contractPage('Друг договор', '999000166') } : {};
   });
-  assert.deepEqual(failures, []);
-  assert.match(warnings[1], /^contract page: shows another subject .* not confirmed/);
+  assert.match(failures[0], /^contract page: shows another subject .* not confirmed/);
+  assert.equal(failures.length, 1);
+  assert.equal(warnings.length, 1);
 });
 
 test('a search that finds nothing fails only against a page of its own generation', async () => {
@@ -877,15 +878,72 @@ test('a search that finds nothing fails only against a page of its own generatio
   // Links to contracts that are not results do not count.
   const links = searchPage(QUERY, '<a href="/contracts/e2e-01">Договор</a>');
   assert.deepEqual(await failuresWith(SEARCH_PATH, { body: links }), [NOT_FOUND]);
-  // The page of the contract is the old copy: its subject may no longer be in the index.
-  const { failures, warnings, requests } = await runDefault((path) => {
-    if (path === CONTRACT_PATH) return OLD_COPY;
-    return path === SEARCH_PATH ? nothing : {};
+});
+
+/** A search that finds nothing, with other headers on the pages that lead to it. */
+const missing = (headers, extra) =>
+  runDefault(
+    (path) => ({
+      ...headers[path],
+      ...(path.startsWith('/search') ? { body: searchPage(QUERY, NOTHING) } : {}),
+    }),
+    extra,
+  );
+const searches = ({ requests }) => requests.filter((path) => path === SEARCH_PATH).length;
+
+test('a miss against pages of provably other generations was not checked: a failure only in strict mode', async () => {
+  // Both pages with the subject are old copies: it may no longer be in the index.
+  const old = { '/contracts': OLD_COPY, [CONTRACT_PATH]: OLD_COPY };
+  const strict = await missing(old);
+  assert.deepEqual(strict.failures, [NOT_CONFIRMED]);
+  // Asking again does not make the pages of one generation.
+  assert.equal(searches(strict), 1);
+  const loose = await missing(old, { strict: false });
+  assert.deepEqual([loose.failures, loose.warnings.at(-1)], [[], NOT_CONFIRMED]);
+});
+
+test('a page that names no generation proves no difference: a miss is asked for again and fails', async () => {
+  const noFooter = { 'X-Sigma-Generation': null, 'X-Sigma-Degraded': 'footer' };
+  for (const headers of [
+    { [SEARCH_PATH]: noFooter },
+    { '/contracts': OLD_COPY, [CONTRACT_PATH]: OLD_COPY, [SEARCH_PATH]: noFooter },
+    { '/contracts': OLD_COPY, [CONTRACT_PATH]: noFooter },
+  ])
+    for (const strict of [true, false]) {
+      const result = await missing(headers, { strict });
+      assert.deepEqual(result.failures, [NOT_FOUND], JSON.stringify(headers));
+      assert.equal(searches(result), 4);
+    }
+  // The same for the page of the contract itself.
+  const other = { ...noFooter, body: contractPage('Друг договор') };
+  assert.deepEqual(await failuresWith(CONTRACT_PATH, other), [
+    'contract page: is not headed by the subject /contracts shows for it',
+  ]);
+});
+
+test('an old copy of the contract does not excuse the search when the current list shows the same subject', async () => {
+  const result = await missing({ [CONTRACT_PATH]: OLD_COPY });
+  assert.deepEqual(result.failures, [NOT_FOUND]);
+  assert.equal(searches(result), 4);
+});
+
+test('the words come from the newer of the list and the page of the contract', async () => {
+  const { failures, requests } = await runDefault((path) => {
+    if (path === CONTRACT_PATH) return { ...OLD_COPY, body: contractPage('Ремонт на училище') };
+    return {};
   });
   assert.deepEqual(failures, []);
-  assert.equal(warnings.at(-1), NOT_CONFIRMED);
-  // Asking again does not make the two pages of one generation.
-  assert.equal(requests.filter((path) => path === SEARCH_PATH).length, 1);
+  assert.ok(requests.includes(SEARCH_PATH));
+});
+
+test('a result is told by its class among others, not by a class that only starts so', async () => {
+  const link = (name) => ({
+    body: searchPage(QUERY, `<a class="${name}" href="/contracts/e2e-07">Договор</a>`),
+  });
+  for (const name of ['result selected', 'card result', 'a result b'])
+    assert.deepEqual(await failuresWith(SEARCH_PATH, link(name)), [], name);
+  for (const name of ['result-group', 'no-result', 'results'])
+    assert.deepEqual(await failuresWith(SEARCH_PATH, link(name)), [NOT_FOUND], name);
 });
 
 test('another page in the place of the search fails', async () => {
@@ -943,6 +1001,18 @@ test('a broken CSV fails', async () => {
   ];
   for (const [answer, problem] of cases)
     assert.deepEqual(await failuresWith(CSV_PATH, answer), [`contracts CSV: ${problem}`]);
+});
+
+test('a CSV with a byte order mark, CRLF, quotes and a line break in a cell is sound', async () => {
+  const cells = CONTRACTS_CSV_COLUMNS.map((name) => `"${name}"`);
+  const row = `e2e-01,"Доставка, на ""тестови""\r\nматериали"${','.repeat(CONTRACTS_CSV_COLUMNS.length - 2)}`;
+  for (const header of [CONTRACTS_CSV_COLUMNS.join(','), cells.join(',')])
+    assert.deepEqual(await failuresWith(CSV_PATH, { body: `\uFEFF${header}\r\n${row}\r\n` }), []);
+  // Only the end of a line is dropped, not what a cell holds.
+  assert.deepEqual(csvRecords('a,"b\r\nc"\r\nd\re,f\r\n', 5), [
+    ['a', 'b\r\nc'],
+    ['d\re', 'f'],
+  ]);
 });
 
 test('only the start of the CSV is read', async () => {
@@ -1015,6 +1085,12 @@ test('nothing printed names the contract, its subject or its parties', async () 
     () => ({}),
     (path) =>
       path === CONTRACT_PATH || path === SEARCH_PATH || path === CSV_PATH ? { body: 'x' } : {},
+    // The page of a contract in the place of every other page, under its own title and under theirs.
+    (path) => (path in PAGE_TITLES ? { body: contractPage(SUBJECT.replace('&', '&amp;')) } : {}),
+    (path) =>
+      path in PAGE_TITLES || path === SEARCH_PATH
+        ? { body: html(PAGE_TITLES[path] ?? 'x', `<h1>${SUBJECT.replace('&', '&amp;')}</h1>`) }
+        : {},
   ]) {
     const { fetchImpl } = site({ page });
     const { failures, warnings } = await run(options({ paths: [...DEFAULT_PATHS] }), {

@@ -31,9 +31,9 @@
 //    first contract listed, a search for words of the subject that page shows, and the CSV of the contracts
 //    between its two parties, of which only the header and the first row are read. The full CSV is not asked
 //    for: the first request after a refresh makes the Worker build and store the whole file.
-//    A list with no contract is a failure with --strict and a warning otherwise. A search that finds nothing
-//    is a failure only when its words come from a page of the same generation; else it is not confirmed, a
-//    warning: a refresh may have corrected the subject in between.
+//    A list with no contract is a failure with --strict and a warning otherwise. So is what two pages of
+//    provably different generations leave open, since a refresh may have corrected the subject in between:
+//    it is reported as not confirmed. Anything else that is missing is asked for again and then fails.
 //    `--path` replaces the default pages; without /contracts among them this step does not run.
 //
 // 429 is the rate limiter, not a broken site: the check waits as long as Retry-After says, a few times in a
@@ -310,7 +310,10 @@ export function cspProblem(value, edge) {
   return null;
 }
 
-/** What is wrong with a page that answered 200, or null. `title` and `heading` are what the right page has. */
+/**
+ * What is wrong with a page that answered 200, or null. `title` and `heading` are what the right page has. What a
+ * wrong page has instead is not repeated: it may name a contract or a person, and the log is public.
+ */
 export function htmlProblem({ csp, edge, type, body }, { title, heading } = {}) {
   if (!/^text\/html\b/i.test(type ?? '')) return `answers ${type ?? 'no content type'}, not a page`;
   if (!body.trim()) return 'is empty';
@@ -319,13 +322,17 @@ export function htmlProblem({ csp, edge, type, body }, { title, heading } = {}) 
   if (!/<\/html>\s*$/i.test(body)) return 'breaks off before its end';
   const served = elementText(body, 'title');
   if (ERROR_TITLES.includes(served)) return `is the error page „${served}“ with status 200`;
-  if (title && served !== title) return `is titled „${served}“, not „${title}“`;
+  if (title && served !== title) return `has another title than „${title}“`;
   const headed = elementText(body, 'h1');
   if (!headed) return 'is empty: it has no heading';
   if (ERROR_HEADINGS.includes(headed)) return `is the error page „${headed}“ with status 200`;
-  if (heading && headed !== heading) return `is headed „${headed}“, not „${heading}“`;
+  if (heading && headed !== heading) return `has another heading than „${heading}“`;
   return null;
 }
+
+/** Whether both pages name a generation and the two are not the same. An unknown one proves nothing. */
+const ofOtherGenerations = (a, b) =>
+  Math.abs(compareGenerations(a.generation, b.generation) ?? 0) === 1;
 
 /** Words of a subject to search for, or ''. Short words match most of the index and narrow nothing. */
 const searchFor = (subject) =>
@@ -356,8 +363,8 @@ export function listedContract(html) {
 }
 
 /**
- * What is wrong with the page of a listed contract, or null; `{ unconfirmed }` when it may be the right page of
- * another generation. A refresh may correct the subject between the two, hardly the parties as well.
+ * What is wrong with the page of a listed contract, or null; `{ unconfirmed }` when it may be the right page and
+ * is provably of another generation. A refresh may correct the subject between the two, hardly the parties as well.
  */
 function contractProblem(page, contract, list) {
   const problem = htmlProblem(page);
@@ -365,7 +372,7 @@ function contractProblem(page, contract, list) {
   // Only the route of a contract writes this section.
   if (!/<h2\b[^>]*\bid="facts"/i.test(page.body)) return 'does not show the facts of a contract';
   if (elementText(page.body, 'h1') === contract.subject) return null;
-  if (page.generation === list.generation)
+  if (!ofOtherGenerations(page, list))
     return `is not headed by the subject ${LIST_PATH} shows for it`;
   if (contract.parties.every((href) => page.body.includes(`href="${href}"`))) return null;
   return {
@@ -374,10 +381,10 @@ function contractProblem(page, contract, list) {
 }
 
 /**
- * What is wrong with the results for `query`, words of the subject that the page `source` shows, or null. No
- * message repeats the words. Only the search page links its results with the class `result`.
+ * What is wrong with the results for `query`, or null. `sources` are the pages that show a subject with these words.
+ * No message repeats the words. Only the search page links its results with the class `result`.
  */
-function searchProblem(page, query, source) {
+function searchProblem(page, query, sources) {
   const problem = htmlProblem(page);
   if (problem) return problem;
   if (
@@ -386,10 +393,12 @@ function searchProblem(page, query, source) {
   )
     return 'is not the page with the results for the words that were searched';
   const results = (page.body.match(/<a\b[^>]*>/gi) ?? []).filter(
-    (tag) => /\bclass="result"/i.test(tag) && /\bhref="\/contracts\/[^"]+"/i.test(tag),
+    (tag) =>
+      /\sclass="(?:[^"]*\s)?result(?:\s[^"]*)?"/i.test(tag) &&
+      /\shref="\/contracts\/[^"]+"/i.test(tag),
   );
   if (results.length > 0) return null;
-  if (page.generation && page.generation === source.generation)
+  if (!sources.every((source) => ofOtherGenerations(page, source)))
     return 'finds no contract for words from the subject of one that the site shows';
   return {
     unconfirmed:
@@ -397,7 +406,8 @@ function searchProblem(page, query, source) {
   };
 }
 
-/** The complete records at the start of a CSV, at most `limit`. A quoted cell may hold commas and line breaks. */
+/** The complete records at the start of a CSV, at most `limit`. A line may end in CRLF; a quoted cell may hold
+ *  commas and line breaks. */
 export function csvRecords(text, limit) {
   const records = [];
   let cells = [];
@@ -414,7 +424,7 @@ export function csvRecords(text, limit) {
       cells.push(cell);
       cell = '';
       if (ch === '\n') records.push(cells.splice(0));
-    } else cell += ch;
+    } else if (ch !== '\r' || text[i + 1] !== '\n') cell += ch;
   }
   return records;
 }
@@ -555,7 +565,8 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
 
   /**
    * Checks one address and answers what it served, or null when it did not pass. `problem` answers null, what is
-   * wrong, or `{ unconfirmed }`: what asking again does not settle, always a warning.
+   * wrong, or `{ unconfirmed }`: what asking again does not settle. That was not checked, as after a refusal of the
+   * rate limiter: a failure with --strict, a warning otherwise.
    */
   async function check(name, path, { read, problem, dated = true }) {
     let verdict = null;
@@ -581,7 +592,8 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
     if (verdict.failure) failures.push(`${name}: ${verdict.failure}`);
     else if (verdict.limited) (strict ? failures : warnings).push(`${name}: ${verdict.limited}`);
     else if (verdict.unproven) warnings.push(`${name}: ${verdict.unproven}`);
-    else if (verdict.unconfirmed) warnings.push(`${name}: ${verdict.unconfirmed}`);
+    else if (verdict.unconfirmed)
+      (strict ? failures : warnings).push(`${name}: ${verdict.unconfirmed}`);
     else if (verdict.stale) warnings.push(`${name}: ${verdict.stale}`);
     else {
       if (verdict.proved) proved++;
@@ -621,12 +633,18 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
         read: readText,
         problem: (page) => contractProblem(page, contract, list),
       });
-      // The page of the contract may be newer than the list, and the subject corrected in between.
-      const shown = page ? searchFor(elementText(page.body, 'h1')) : '';
-      const query = shown || searchFor(contract.subject);
+      // Either page may be an old copy with a subject corrected since: the newer one gives the words.
+      const shown = [
+        ...(page ? [{ page, query: searchFor(elementText(page.body, 'h1')) }] : []),
+        { page: list, query: searchFor(contract.subject) },
+      ].filter(({ query }) => query);
+      const { query } = shown.reduce((newest, next) =>
+        compareGenerations(next.page.generation, newest.page.generation) === 1 ? next : newest,
+      );
+      const sources = shown.filter((source) => source.query === query).map((source) => source.page);
       await check('search', `/search?q=${encodeURIComponent(query)}`, {
         read: readText,
-        problem: (found) => searchProblem(found, query, shown ? page : list),
+        problem: (found) => searchProblem(found, query, sources),
       });
       // The export does not read the footer's row, so it names its build and no generation.
       await check('contracts CSV', contract.csv, {
