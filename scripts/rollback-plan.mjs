@@ -123,19 +123,19 @@ export function readHistory({ from, to, since, cwd = root }) {
       // A partial clone would otherwise fetch what it lacks.
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
     }).trim();
-  // When `paths` changed in `range`, as commit times. A change written on a branch counts twice: when it was
+  // When `paths` changed in `revisions`, as commit times. A change written on a branch counts twice: when it was
   // committed there, and when the merge brought it to the release, which may be days later. The merges are read
   // against their first parent only: against the other one, any older branch would seem to change the lists.
-  const changes = (range, ...paths) =>
+  const changes = (revisions, ...paths) =>
     [['--full-history', '--no-merges'], ['--first-parent']].flatMap((walk) =>
-      git('log', ...walk, '--format=%ct', range, '--', ...paths)
+      git('log', ...walk, '--format=%ct', ...revisions, '--', ...paths)
         .split('\n')
         .filter(Boolean)
         .map((seconds) => Number(seconds) * 1000),
     );
   // The commits as well as the two ends: a change that a later commit took back is still a change between them.
   const changed = (...paths) =>
-    changes(`${to}..${from}`, ...paths).length > 0 ||
+    changes([`${to}..${from}`], ...paths).length > 0 ||
     git('diff', '--name-only', to, from, '--', ...paths) !== '';
   // Null for a commit older than the file.
   const dataVersion = (sha) =>
@@ -143,19 +143,24 @@ export function readHistory({ from, to, since, cwd = root }) {
       ? null
       : JSON.parse(git('show', `${sha}:${DATA_VERSION}`)).version;
   for (const sha of [from, to]) git('cat-file', '-e', `${sha}^{commit}`);
+  // A withdrawal may be on main and not yet released. As fresh as the last fetch; absent in a clone without it.
+  const newest = git('for-each-ref', '--format=%(refname)', 'refs/remotes/origin/main');
+  const known = newest === '' ? [from] : [from, newest];
   return {
     // A shallow checkout may end between the two commits and hide the changes beyond its edge.
     complete: git('rev-parse', '--is-shallow-repository') === 'false',
     ancestor: git('merge-base', from, to) === to,
     takedownsChanged: changed(...TAKEDOWN_LISTS),
     takedownsSince:
-      since !== undefined && changes(from, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)),
+      since !== undefined &&
+      changes(known, ...TAKEDOWN_LISTS).some((at) => at >= Date.parse(since)),
     // Any line the lists ever held, also one taken back, or written in a merge or on a merged branch. The options
-    // are spelled out: „-m“ alone follows the log.diffMerges of whoever runs it, and that may be off.
+    // are spelled out, so that no git setting of whoever runs it (log.diffMerges, attributes) can hide a line.
     takedownsEver: /^[-+][^-+]/m.test(
       git(
-        ...['log', '-p', '--diff-merges=separate', '--full-history', '--no-color', '--no-ext-diff'],
-        ...['--no-textconv', '--format=', from, '--', ...TAKEDOWN_LISTS],
+        ...['log', '-p', '--diff-merges=separate', '--full-history', '--no-follow', '--text'],
+        ...['--no-color', '--no-ext-diff', '--no-textconv', '--format='],
+        ...[...known, '--', ...TAKEDOWN_LISTS],
       ),
     ),
     migrationsChanged: changed(MIGRATIONS),

@@ -431,10 +431,12 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       }).trim();
-    const list = join(dir, TAKEDOWN_LISTS[0]);
+    const fill = (text) => {
+      for (const path of TAKEDOWN_LISTS) writeFileSync(join(dir, path), text);
+    };
     git('init', '-q');
-    mkdirSync(dirname(list), { recursive: true });
-    for (const path of TAKEDOWN_LISTS) writeFileSync(join(dir, path), '');
+    for (const path of TAKEDOWN_LISTS) mkdirSync(dirname(join(dir, path)), { recursive: true });
+    fill('');
     mkdirSync(join(dir, 'packages/db'), { recursive: true });
     writeFileSync(join(dir, 'packages/db/data-version.json'), '{"version": 1}');
     git('add', '.');
@@ -447,20 +449,52 @@ test('a line that was only ever in a merge counts, whatever the git settings of 
       readHistory({ from: git('rev-parse', 'HEAD'), to: start, cwd: dir }).takedownsEver;
     git('merge', '-q', '--no-ff', '--no-commit', 'side');
     assert.equal(ever(), false);
-    writeFileSync(list, '{}\n');
+    // Withdrawn on main after the released commit.
+    fill('{}\n');
     git('commit', '-q', '-a', '-m', 'test: merge');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const released = { from: start, to: start, cwd: dir };
+    assert.equal(readHistory(released).takedownsEver, true);
+    assert.equal(readHistory({ ...released, since: '2026-01-01T00:00:00Z' }).takedownsSince, true);
+    git('update-ref', '-d', 'refs/remotes/origin/main');
+    assert.equal(readHistory(released).takedownsEver, false);
     // Taken back in a merge as well, so no ordinary commit ever shows the line.
     git('checkout', '-q', '--detach', start);
     git('commit', '-q', '--allow-empty', '-m', 'test: other');
     const other = git('rev-parse', 'HEAD');
     git('checkout', '-q', '-');
     git('merge', '-q', '--no-ff', '--no-commit', other);
-    writeFileSync(list, '');
+    fill('');
     git('commit', '-q', '-a', '-m', 'test: merge');
-    for (const setting of ['off', 'combined', 'first-parent', 'separate']) {
+    // The runbook reads the same history by hand: its two commands are run as they are written there.
+    const runbook = readFileSync(
+      new URL('../docs/runbooks/data-corruption.md', import.meta.url),
+      'utf8',
+    );
+    const commands = runbook
+      .replaceAll(/\\\n\s*/g, '')
+      .split('\n')
+      .filter((line) => /^\s*git log .*--format= /.test(line))
+      .map((line) =>
+        line
+          .trim()
+          .replace('FETCH_HEAD', 'HEAD')
+          .replace(/ > \S+$/, ''),
+      );
+    assert.equal(commands.length, 2);
+    const seen = () => {
+      assert.equal(ever(), true);
+      for (const command of commands)
+        assert.match(execFileSync('bash', ['-c', command], { cwd: dir, encoding: 'utf8' }), /\{\}/);
+    };
+    for (const setting of ['off', 'combined', 'dense-combined', 'first-parent', 'separate']) {
       git('config', 'log.diffMerges', setting);
-      assert.equal(ever(), true, setting);
+      seen();
     }
+    git('config', 'color.ui', 'always');
+    git('config', 'log.follow', 'true');
+    writeFileSync(join(dir, '.git/info/attributes'), '*.jsonl -diff\n');
+    seen();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -475,6 +509,7 @@ test('the script starts nothing but reading git commands and opens no connection
   assert.deepEqual([...new Set(verbs)].sort(), [
     'cat-file',
     'diff',
+    'for-each-ref',
     'log',
     'ls-tree',
     'merge-base',

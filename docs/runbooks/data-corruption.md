@@ -141,7 +141,7 @@ wrangler d1 execute <предишен слот> --remote --command \
   "SELECT MAX(published_at) AS persons FROM rp_generation"      # само ако has_persons е 1
 git fetch origin main
 SINCE=<момент на копието, напр. 2026-01-31T05:00:00Z>
-git log -p --since="$SINCE" FETCH_HEAD -- \
+git log -p --full-history --since="$SINCE" FETCH_HEAD -- \
   scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
 git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD -- \
   scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
@@ -170,7 +170,8 @@ git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD
     ```bash
     git rev-parse --is-shallow-repository                 # false
     git fetch origin main
-    git log -p --diff-merges=separate --full-history --no-color --no-ext-diff --no-textconv --format= FETCH_HEAD -- \
+    git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+      --format= FETCH_HEAD -- \
       scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl | grep '^[-+][^-+]'
     echo "${PIPESTATUS[@]}"                               # 0 1 и нито един ред над него
     ```
@@ -367,10 +368,14 @@ git log -p --first-parent --diff-merges=first-parent --since="$SINCE" FETCH_HEAD
 10. Проверете на сайта примерите, началната страница, един договор, една фирма, една институция и търсенето.
     Накрая докажете, че никоя оттеглена или коригирана връзка не е публикувана отново. Празен резултат от заявката в
     стъпка 2 не го доказва. Редът на корекция е еднократен и се трие след внедряването, затова корекциите се вземат от
-    историята на списъка. От пълен checkout на внедрения SHA, със същите `SUPPRESSION_*`:
+    историята на списъка. От пълен checkout на внедрения SHA, със същите `SUPPRESSION_*`. Не съкращавайте
+    флаговете: без тях личните настройки на git могат да скрият ред, записан или махнат при сливане:
 
     ```bash
-    git log -m -p --format= -- scripts/cacbg/link-corrections.jsonl | sed -n 's/^+[[:space:]]*{/{/p' > ../corrections.jsonl
+    git fetch origin main
+    git log -p --diff-merges=separate --full-history --no-follow --text --no-color --no-ext-diff --no-textconv \
+      --format= HEAD FETCH_HEAD -- scripts/cacbg/link-corrections.jsonl | sed -n 's/^+[[:space:]]*{/{/p' > ../corrections.jsonl
+    echo "${PIPESTATUS[@]}"                               # 0 0; иначе спрете: историята не е прочетена
     wrangler d1 execute <обслужван слот> --remote --json --command \
       "SELECT link_key FROM interest_links WHERE status = 'published'" > ../published.json
     node -e "
