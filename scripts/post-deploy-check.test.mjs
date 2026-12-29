@@ -537,14 +537,10 @@ test('page data given with --path is told by its path, and must be the data of t
     ['/companies/999000113.data?year=2026', 'routes/company'],
     ['/authorities/999000155.data', 'routes/authority'],
     ['/contracts/e2e-01.data', 'routes/contract'],
-    ['/companies.data?_routes=routes/companies', 'routes/companies'],
   ]) {
     assert.deepEqual((await read(path, routeData(route, { _5: 9 }))).failures, [], path);
     assert.equal((await read(path, other.body)).failures[0], `${path}: has no data of ${route}`);
   }
-  // Only what was asked for: the answer holds no other route.
-  const partial = '/contracts.data?_routes=root';
-  assert.deepEqual((await read(partial, other.body)).failures, []);
   // A page stays a page when only its query ends so.
   assert.deepEqual((await runDefault(() => ({}), { paths: ['/map?q=.data'] })).failures, []);
 });
@@ -768,6 +764,10 @@ test('parseArgs refuses what it cannot check', () => {
   assert.throws(() => parseArgs([BASE, '--commit', SHA, '--timeout', 'soon']), /seconds/);
   assert.throws(() => parseArgs([BASE, '--commit', SHA, '--built-at']), /--built-at needs a value/);
   assert.throws(() => parseArgs([BASE, '--commit', SHA, '--bogus']), /unknown option --bogus/);
+  assert.throws(
+    () => parseArgs([BASE, '--commit', SHA, '--path', '/companies.data?_routes=routes/companies']),
+    /whole data of a page/,
+  );
   const once = {
     '--commit': [SHA],
     '--built-at': ['2000-05-01T00:00:00Z'],

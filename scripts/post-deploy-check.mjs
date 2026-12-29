@@ -155,6 +155,9 @@ export function parseArgs(argv) {
     throw new Error('--data-version must be an integer');
   if (!(options.timeoutMs >= 0)) throw new Error('--timeout must be a number of seconds');
   options.base = options.base.replace(/\/+$/, '');
+  // Without the root such an answer names no generation, so a sound site would fail.
+  if (options.paths.some((path) => new URL(path, options.base).searchParams.has('_routes')))
+    throw new Error('--path must ask for the whole data of a page, not for some _routes of it');
   if (options.paths.length === 0) options.paths = [...DEFAULT_PATHS];
   return options;
 }
@@ -349,18 +352,9 @@ const ITEM_ROUTES = {
   persons: 'routes/person',
 };
 
-/** The routes whose data the address asks for: those it names itself, or the root and the one of the page. */
-function dataRoutes({ pathname, searchParams }) {
-  const named = searchParams
-    .getAll('_routes')
-    .flatMap((names) => names.split(','))
-    .filter(Boolean);
-  if (named.length) return named;
-  const route =
-    DATA_ROUTES[pathname] ?? ITEM_ROUTES[/^\/([a-z]+)\/[^/]+\.data$/.exec(pathname)?.[1]];
-  // The route of any other address is not known here.
-  return route ? [route, 'root'] : ['root'];
-}
+/** The route whose data the address asks for, or undefined when it is not known here. */
+const dataRoute = (pathname) =>
+  DATA_ROUTES[pathname] ?? ITEM_ROUTES[/^\/([a-z]+)\/[^/]+\.data$/.exec(pathname)?.[1]];
 
 /**
  * The entries of an object in the list React Router sends, by name: where each value stands in that list. The key
@@ -377,7 +371,7 @@ function entriesAt(list, place) {
  * and the values stand; a page that is moved to without a reload gets nothing else. Every route in it has either
  * `data` or `error`, and an error of one route comes with status 200 too.
  */
-export function dataProblem({ type, body }, names = ['root']) {
+export function dataProblem({ type, body }, route) {
   if (!body.trim()) return 'is empty';
   if (!/^text\/x-script\b/i.test(type ?? ''))
     return `answers ${type ?? 'no content type'}, not the data of a page`;
@@ -393,7 +387,7 @@ export function dataProblem({ type, body }, names = ['root']) {
   for (const [name, at] of routes)
     if (entriesAt(list, at)?.has('error')) return `has an error in place of the data of ${name}`;
   // An empty object is no data either: the root and the routes of the default pages always name something.
-  for (const name of names)
+  for (const name of [...(route ? [route] : []), 'root'])
     if (!entriesAt(list, entriesAt(list, routes.get(name))?.get('data'))?.size)
       return `has no data of ${name}`;
   return null;
@@ -704,12 +698,12 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
 
   let list = null;
   for (const path of paths) {
-    const address = new URL(path, base);
+    const { pathname } = new URL(path, base);
     const page = await check(
       path,
       path,
-      address.pathname.endsWith('.data')
-        ? { read: readText, problem: (page) => dataProblem(page, dataRoutes(address)) }
+      pathname.endsWith('.data')
+        ? { read: readText, problem: (page) => dataProblem(page, dataRoute(pathname)) }
         : {
             read: readText,
             problem: (page) =>
