@@ -1,9 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { COMMANDS, main, parseArgs, readHistory } from './rollback-plan.mjs';
 import { TAKEDOWN_LISTS } from './release-readiness.mjs';
 import { fingerprint } from './cacbg/suppressions.mjs';
@@ -650,7 +660,11 @@ test('the runbook finds a link published again under the salt of any version', (
       out: 'REPUBLISHED a|1\npublished 2 back 1 key_version 1 listed 1\nall versions 2 1\n',
       err: '',
     });
-    assert.match(look('', '2').err, /STOP: /);
+    for (const [salt, version] of [
+      ['', '2'],
+      ['new', ''],
+    ])
+      assert.match(look(salt, version).err, /STOP: /);
     // Withdrawn in the database alone, so no list holds it.
     write('../suppressed-2.json', keys('d|4'));
     assert.match(look('new', '2').out, /^REPUBLISHED d\|4$/m);
@@ -659,6 +673,109 @@ test('the runbook finds a link published again under the salt of any version', (
   } finally {
     remove();
   }
+});
+
+test('a link withdrawn by hand leaves no sum in search and no tie between companies', () => {
+  const root = new URL('..', import.meta.url);
+  const read = (path) => readFileSync(new URL(path, root), 'utf8');
+  const [stop, clear, proof] = [
+    ...read('docs/runbooks/related-persons-suppression.md').matchAll(
+      /^wrangler d1 execute <DB> --remote (?:\\\n +)?--command "([^"]*)"$/gm,
+    ),
+  ].map(([, sql]) => sql);
+  const db = new DatabaseSync(':memory:');
+  for (const file of readdirSync(new URL('packages/db/migrations/', root)).sort())
+    if (file.endsWith('.sql')) db.exec(read(`packages/db/migrations/${file}`));
+  // Two people with a stake in the same two companies; the third company is only the second person's.
+  db.exec(`INSERT INTO authorities (id, name) VALUES ('a', 'Община Тест');
+    INSERT INTO tenders (id, source_id, title, authority_id, procedure_type) VALUES ('t', 't', 'Т', 'a', 'открита процедура')`);
+  for (const n of [1, 2, 3])
+    db.exec(`INSERT INTO bidders (id, name, bulstat, eik_normalized, eik_valid, kind)
+        VALUES ('b${n}', 'ТЕСТ ${n} ЕООД', '${n}', '${n}', 1, 'company');
+      INSERT INTO contracts (id, tender_id, bidder_id, amount, currency, signed_at, contract_number, amount_eur)
+        VALUES ('c${n}', 't', 'b${n}', 1000, 'EUR', '2024-05-01', '${n}', 1000)`);
+  const person = (id, companies) => {
+    db.exec(`INSERT INTO persons (id, name) VALUES ('${id}', 'Пробно ${id}');
+      INSERT INTO declarations (id, person_id, xml_file, folder_year, declared_year, template, institution, position, source_url)
+        VALUES ('d${id}', '${id}', '${id}.xml', '2024', '2024', 'assets', 'Тест', 'Пример', 'https://example.invalid/')`);
+    for (const n of companies)
+      db.exec(`INSERT INTO interest_links (id, link_key, person_id, bidder_id, eik, entity_key, matcher_version, publish_tier,
+          relation, interest_class, first_declared_year, last_declared_year, status)
+        VALUES ('${id}${n}', '${id}|${n}', '${id}', 'b${n}', '${n}', 'Т', 'v', 'A_eik', 'owns', 'private_ownership', '2024', '2024', 'published');
+        INSERT INTO interest_link_evidence (link_key, evidence_kind, lookup_date, rules_version, live_status)
+        VALUES ('${id}|${n}', 'confirmed', '2024-06-01', 'r', 'live')`);
+  };
+  person('p', [1, 2]);
+  person('q', [1, 2, 3]);
+  // The index and the ties as the site computes them, before the withdrawal.
+  db.exec(
+    execFileSync(
+      process.execPath,
+      [
+        '--import',
+        './scripts/cacbg/register-ts.mjs',
+        'scripts/emit-refresh-group.mjs',
+        'official-search-index',
+      ],
+      {
+        cwd: fileURLToPath(root),
+        encoding: 'utf8',
+        env: { ...process.env, SIGMA_OFFICIAL_PERSON_IDS_JSON: '["p","q"]' },
+      },
+    ),
+  );
+  const precompute = read('scripts/precompute.sql');
+  const ties = precompute.indexOf('WITH surfaced AS (');
+  db.exec(precompute.slice(ties, precompute.indexOf(';', ties)));
+  const sums = () =>
+    db
+      .prepare('SELECT ref, amount FROM search_index ORDER BY ref')
+      .all()
+      .map((r) => [r.ref, r.amount]);
+  const pairs = () =>
+    db
+      .prepare('SELECT a_bidder_id a, b_bidder_id b FROM company_links ORDER BY 1, 2')
+      .all()
+      .map((r) => r.a + r.b);
+  const left = () => db.prepare(proof).get().sums;
+  assert.deepEqual(sums(), [
+    ['p', 2000],
+    ['q', 3000],
+  ]);
+  assert.deepEqual(pairs(), ['b1b2', 'b1b3', 'b2b3']);
+  assert.equal(left(), 0);
+
+  // The link alone: the sum stays, and the proof says so.
+  db.exec(stop.replace('<link_key>', 'p|1'));
+  assert.equal(left(), 1);
+  db.exec(clear);
+  assert.equal(left(), 0);
+  // The other person keeps the sum, and the tie that they too stand behind stays.
+  assert.deepEqual(sums(), [
+    ['p', null],
+    ['q', 3000],
+  ]);
+  assert.deepEqual(pairs(), ['b1b2', 'b1b3', 'b2b3']);
+  db.exec(stop.replace('<link_key>', 'q|1'));
+  db.exec(clear);
+  assert.equal(left(), 0);
+  assert.deepEqual(sums(), [
+    ['p', null],
+    ['q', null],
+  ]);
+  assert.deepEqual(pairs(), ['b2b3']);
+  // Found by name still, now without a sum.
+  assert.equal(
+    db.prepare("SELECT COUNT(*) n FROM search_index WHERE search_index MATCH 'пробно'").get().n,
+    2,
+  );
+
+  // Both ways to put a slot in service ask for all of it.
+  for (const name of ['data-corruption.md', 'production-cutover.md'])
+    assert.match(
+      read(`docs/runbooks/${name}`),
+      /related-persons-suppression\.md#urgent-takedown-cannot-wait-for-a-ship\)/,
+    );
 });
 
 test('the script starts nothing but reading git commands and opens no connection', () => {

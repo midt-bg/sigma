@@ -170,6 +170,11 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
   за `../built.json` нататък: за **всяка** `key_version`, със солта от нейната версия. Всеки намерен ключ и всеки ключ
   от `suppressed.json` трябва там да е `suppressed` или да липсва. Изключение е само спиране, махнато нарочно
   от `link-suppressions.jsonl`. Ако някоя сол не е достъпна или версия не е сверена, не превключвайте.
+
+  Спряната връзка не стига: сумата ѝ в търсенето се пази отделно, а спирането на ръка не я променя. Затова **винаги**,
+  и когато всички ключове вече са `suppressed`, пуснете в предишния слот команди 2 и 3 от
+  [спешното спиране](related-persons-suppression.md#urgent-takedown-cannot-wait-for-a-ship). Ако команда 2 даде грешка или
+  команда 3 не даде 0, не превключвайте. Само слот изобщо без таблица `interest_links` няма какво да чисти.
 - **Time Travel:** копието не може да се прегледа предварително, а кога едно оттегляне е стигнало точно до тази база,
   не е записано никъде накуп. Затова Time Travel е допустим **само ако никога нищо не е оттегляно или коригирано**:
   - `suppressed.json` от раздел 1 е с 0 реда и не е имало спешно спиране направо в базата, дори вече отменено;
@@ -419,7 +424,7 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
         const version = m.SUPPRESSION_KEY_VERSION;
         const rows = ['scripts/cacbg/link-suppressions.jsonl', '../corrections.jsonl'].flatMap((file) =>
           readFileSync(file, 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line)));
-        if (rows.length > 0 && (salt || '') === '') throw new Error('STOP: липсва SUPPRESSION_SALT');
+        if (rows.length > 0 && [salt, version].some((value) => (value || '') === '')) throw new Error('STOP: липсва SUPPRESSION_SALT или SUPPRESSION_KEY_VERSION');
         const listed = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
         const published = keys('../published.json');
         const back = published.filter((key) => saved.has(key) || (listed.size > 0 && listed.has(m.fingerprint(key, salt))));

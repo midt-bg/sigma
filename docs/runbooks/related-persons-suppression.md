@@ -56,7 +56,28 @@ survives the next rebuild:
 # 1. immediate stopgap on the served D1 (prod or the affected env)
 wrangler d1 execute <DB> --remote \
   --command "UPDATE interest_links SET status='suppressed' WHERE link_key='<link_key>';"
+
+# 2. what was computed from the link and is stored apart: the sum in search and the tie between two companies
+wrangler d1 execute <DB> --remote --command "
+  UPDATE search_index SET amount = NULL WHERE kind = 'official' AND amount IS NOT NULL
+    AND ref IN (SELECT person_id FROM interest_links WHERE status = 'suppressed');
+  DELETE FROM company_links WHERE kind = 'declared_stake' AND NOT EXISTS (
+    SELECT 1 FROM interest_links x JOIN interest_link_evidence ex ON ex.link_key = x.link_key
+    JOIN interest_links y ON y.person_id = x.person_id JOIN interest_link_evidence ey ON ey.link_key = y.link_key
+    WHERE x.bidder_id = a_bidder_id AND y.bidder_id = b_bidder_id AND x.status = 'published' AND y.status = 'published'
+      AND x.interest_class IN ('private_ownership', 'family_ownership') AND ex.evidence_kind IN ('document', 'confirmed')
+      AND y.interest_class IN ('private_ownership', 'family_ownership') AND ey.evidence_kind IN ('document', 'confirmed'));"
+
+# 3. proof: must be 0
+wrangler d1 execute <DB> --remote --command "
+  SELECT COUNT(*) AS sums FROM search_index WHERE kind = 'official' AND amount IS NOT NULL
+    AND ref IN (SELECT person_id FROM interest_links WHERE status = 'suppressed')"
 ```
+
+All three are needed: the first alone leaves the sum of the withdrawn link in search. Commands 2 and 3 take no
+key, cover every suppressed link in that database and can be repeated. A person with other published links also
+shows no sum in search until the next declarations run computes it again; their profile is right at once. If 2 or 3
+fails or 3 is not 0, the takedown is not complete.
 
 Then do the Standard takedown steps above **in the same shift**. The direct UPDATE is undone by the next ship
 (which rebuilds the table); only the git list makes it permanent.
