@@ -337,10 +337,16 @@ export function htmlProblem({ csp, edge, type, body }, { title, heading } = {}) 
 const ofOtherGenerations = (a, b) =>
   Math.abs(compareGenerations(a.generation, b.generation) ?? 0) === 1;
 
-/** Words of a subject to search for, or ''. Short words match most of the index and narrow nothing. */
+/** Cyrillic and Latin letters in one word: the search reads its Latin ones as Cyrillic, the index does not. */
+const mixesScripts = (word) => /\p{Script=Cyrillic}/u.test(word) && /\p{Script=Latin}/u.test(word);
+
+/**
+ * Words of a subject to search for, or ''. Short words match most of the index and narrow nothing. A word of mixed
+ * scripts is a typo of the source that a sound search does not find.
+ */
 const searchFor = (subject) =>
   searchTokens(subject)
-    .filter((word) => word.length > 3)
+    .filter((word) => word.length > 3 && !mixesScripts(word))
     .join(' ');
 
 /**

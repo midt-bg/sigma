@@ -1156,6 +1156,35 @@ test('the listed contract is the first with a word to search for', () => {
   assert.equal(found.subject, 'Ремонт');
   assert.deepEqual(found.parties, ['/authorities/999000155', '/companies/999000113']);
   assert.equal(listedContract('<table></table>'), null);
+  // „Дoставка“ with a Latin „o“: the search reads it as Cyrillic, the index holds it as it was typed.
+  const typo = `${row('a', 'Д\u006fставка')}${row('c', 'Ремонт')}`;
+  assert.equal(listedContract(`<table>${typo}</table>`).path, '/contracts/c');
+});
+
+test('a word that mixes Cyrillic and Latin letters is not searched for', async () => {
+  const subject = 'Д\u006fставка на тестови материали ALSTOM';
+  const { fetchImpl, requests } = site({
+    page: (path) => {
+      if (path === '/contracts')
+        return {
+          body: html(
+            PAGE_TITLES[path],
+            `<h1>Договори</h1><table>${row('e2e-01', subject)}</table>`,
+          ),
+        };
+      return path === CONTRACT_PATH ? { body: contractPage(subject) } : {};
+    },
+  });
+  const { failures } = await run(options({ paths: ['/contracts'] }), {
+    fetchImpl,
+    ...clock(),
+    ...quiet,
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(
+    requests.filter((path) => path.startsWith('/search')),
+    [searchPath('тестови материали alstom')],
+  );
 });
 
 test('csvRecords reads quoted cells and leaves out a record that is not complete', () => {
