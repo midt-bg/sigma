@@ -43,50 +43,62 @@ Time Travel не може да се избере разумно.
 
 ## 2. Спрете записите
 
-1. Задръжте графика и проверете, че паузата се чете:
+1. **Задръжте графика**, после го **паркирайте** ([release-rollback.md](release-rollback.md#стъпки-в-този-ред),
+   стъпка 2):
 
    ```bash
    node scripts/scheduled-pause.mjs set <кофа на средата> --hours 24 --reason "повредени данни"
    node scripts/scheduled-pause.mjs show <кофа на средата>      # трябва да каже „HELD until …“
    ```
 
-   Паузата не е гаранция: ако при тика кофата не отговори или обектът не се чете, ETL пуска хода и пише
-   `etl_scheduled_pause_ignored`. Ако спирането ще мине през следващ тик (00, 03, 06, 12, 18 UTC),
-   **паркирайте графика** ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 2).
-2. Паузата не спира вече тръгнал ход. За `sigma-refresh`, `sigma-registry`, `sigma-declarations` и
-   `sigma-rebuild` (в staging — със `-stage`):
+   Паузата действа веднага, но не е гаранция: ако при тика R2 не отговори, ETL пуска хода. **Без паркиран график
+   няма връщане.**
+2. **Спрете внедряванията и ръчните скриптове.** Откажете чакащите внедрявания на средата и предупредете
+   всеки с токен за нея.
+3. **Оставете вървящите ходове да свършат. Не ги прекратявайте:** прекъснат ход оставя данните наполовина
+   записани и забранява връщането, докато нов не завърши успешно.
+4. **Докажете края на всеки процес, който пише в D1.** Гледа се последният му ход. Процес, който никога не е
+   пускан, не пречи.
+
+   | процес | тръгва | пише в | върви или чака, ако | успешен край |
+   |---|---|---|---|---|
+   | `sigma-refresh` | 00, 06, 12, 18 UTC; ръчно | живия слот | има инстанция в друго състояние (виж по-долу) | `Completed` и `etl_refresh_complete` в логовете |
+   | `sigma-registry` | същият тик, чака 5 минути; ръчно | живия слот | същото | `Completed` и `registry_refresh_complete` в логовете |
+   | декларации от графика | 03 UTC | живия слот | **не личи в списъка с потоци** | `accepted.json` носи `result.runId` от последния `etl_scheduled` с `job: "declarations"`, или по-късна `sigma-declarations` е `Completed` |
+   | `sigma-declarations` | ръчно; ако вече върви ход от графика, следи него | живия слот | има инстанция в друго състояние | `Completed` |
+   | `sigma-rebuild` | ръчно | слота, подаден при пускането | същото | `Completed` |
+   | `sigma-rebuild-cutover` на временния Worker `sigma-rebuild-runner` | ръчно | слота, подаден при пускането. Помни живия слот отпреди превключването и **може да изтрие сегашния** | същото. След превключване Worker-ът и потокът са махнати ([Фаза 4](production-cutover.md#фаза-4--превключването-в-тих-прозорец), стъпка 1) и списъкът дава грешка | `Completed`; при махнат поток — записаният тогава `Completed` |
+   | GitHub Deploy | таг `v*` или ръчно; на staging и при сливане в `main` | слота от настройките на средата: схема и списъци | в Actions има изпълнение `In progress`, `Queued` или `Waiting` (чака одобрение) | `Success`; отказ с „nothing was written“ също не е писал |
+   | човек с токен: `import`, `load-eop`, `load-fx`, `ship-domain`, `ship-related-persons`, `related-persons-job`, `rebuild-slot`, `release-schema apply`, `sync-eop-catalog`, `d1-file.sh`, `wrangler d1 …` | ръчно | посочената база | системата не го показва; питайте всеки с токен | изпълнителят потвърждава изход 0 |
+
+   Web Worker-ът не пише в D1. В staging имената на потоците са със `-stage`.
 
    ```bash
-   wrangler workflows instances list <поток>
-   wrangler workflows instances terminate <поток> <id>      # само за ход, който върви
+   for flow in sigma-refresh sigma-registry sigma-declarations sigma-rebuild sigma-rebuild-cutover; do
+     echo "== $flow"
+     wrangler workflows instances list "$flow"
+     for status in queued running paused; do wrangler workflows instances list "$flow" --status "$status"; done
+   done
+   wrangler r2 object get <кофа на средата>/declarations/corpus-v2/accepted.json --remote --pipe
    ```
 
-3. **Потвърдете, че контейнерът за декларации е свършил.** Ход, тръгнал от графика, не е в списъка от стъпка 2,
-   `terminate` не го спира и в хранилището няма команда за това.
-   - Намерете в логовете на `sigma-etl` последния `etl_scheduled` с `job: "declarations"`, дори да е отпреди
-     дни. `result.runId` е номерът на хода.
-   - Успешен край: разписката носи същия `runId`. Тя се пише след последния запис в базата.
+   Свършили са само `Completed`, `Errored` и `Terminated`; всяко друго състояние върви или чака. `Completed` със
+   `skipped: "lease-held"` (`etl_refresh_lease_held`, `registry_lease_held`) не е успешен край: ходът само е
+   отстъпил на друг.
 
-     ```bash
-     wrangler r2 object get <кофа на средата>/declarations/corpus-v2/accepted.json --remote --pipe
-     ```
+**Връщане на слот или база е позволено само когато нищо не върви и не чака и последният ход на всеки ред има
+успешен край.** `Errored`, `Terminated`, `declarations_run_failed`, спрян контейнер, липсващ лог и „не знам“ не са
+успешен край. Тогава връщане няма:
 
-   - Неуспешен край: `declarations_run_failed` със същия `runId`, **и след него** спрян контейнер. Само събитието не
-     стига: записва се преди спирането. Същото важи след `terminate` на `sigma-declarations` или `sigma-rebuild`.
-
-     ```bash
-     wrangler containers list                        # id на приложението на `sigma-etl`
-     wrangler containers instances <id>              # всеки ред: `inactive` или `stopped`
-     ```
-
-     Повторете след 5 минути. `running`, `stopping`, `provisioning`, `unhealthy`, `failed`, `unknown` или грешка
-     значат „не е спрял“.
-   - **Не** доказват край: само спрян контейнер (между два опита няма контейнер) и нов `relatedPersonsPublishedAt`
-     (след него още се пише индексът за търсене).
-
-   **Не връщайте нито слот, нито база, докато няма един от двата края.** Липсващ лог значи, че ходът върви.
-   Командата за контейнерите не е пробвана срещу нашия акаунт: ако отговорът ѝ е неясен, връщането остава забранено.
-4. Спрете и внедряванията: те прилагат миграции и списъци върху живия слот.
+- Пуснете същия процес на ръка до успешен край: `wrangler workflows trigger <поток>`. Паузата и паркирането не го
+  спират. След прекъсване нов ход може да отстъпи или да падне веднага; повторете след 30 минути.
+- **Декларациите — само след раздел 4, стъпка 2,** направена за живия слот. Ходът публикува връзките наново и би върнал спешно
+  оттеглена връзка, която липсва в списъка на внедрения ETL.
+- Неуспешен Deploy: „Re-run jobs“ до `Success`, после **паркирайте отново**, защото той връща графика.
+- Неуспешно изграждане: слотът, в който е писало, не става за връщане. Ново — по Фаза 2 на
+  [production-cutover.md](production-cutover.md), до `Completed`.
+- Ако успешен край не се постига: пълно изграждане в празния слот или поправка напред. Не пускайте изграждане,
+  докато върви другият от двата потока за изграждане: нищо не им пречи да пишат в един и същ слот.
 
 Докато записите са спрени, сайтът продължава да показва сегашните данни. Режим „само за поддръжка“ няма.
 
@@ -95,10 +107,10 @@ Time Travel не може да се избере разумно.
 | положение | път | какво се губи |
 |---|---|---|
 | Договорите са верни, грешат само обобщенията | пълно преизчисление ([refresh-failure.md](refresh-failure.md#разминаване-което-не-се-лекува-само)) | нищо |
-| Повредата е дошла **с превключване** на слот или след него, а предишният слот е здрав | **връщане на слота** ([release-rollback.md](release-rollback.md), стъпки 3–4) | всичко, записано след превключването, докато обновяването не го навакса |
-| Живият слот е бил здрав до **известен момент** в срока на Time Travel | **Time Travel** (по-долу) | всички записи в базата след този момент |
+| Повредата е дошла **с превключване** на слот или след него, предишният слот е здрав и раздел 2 е изпълнен | **връщане на слота** ([release-rollback.md](release-rollback.md), стъпки 3–4) | всичко, записано след превключването, докато обновяването не го навакса |
+| Живият слот е бил здрав до **известен момент** в срока на Time Travel и раздел 2 е изпълнен | **Time Travel** (по-долу) | всички записи в базата след този момент |
 | Грешен е самият източник или правилото за изчисление | поправка в кода, после пълно изграждане и превключване ([production-cutover.md](production-cutover.md)) | нищо, но трае часове |
-| Не е ясно кога е започнало | пълно изграждане; не гадайте момент за Time Travel | нищо, но трае часове |
+| Няма успешен край по раздел 2 или не е ясно кога е започнало | пълно изграждане; не гадайте момент за Time Travel | нищо, но трае часове |
 
 ### Първо: оттеглените данни
 
@@ -107,12 +119,12 @@ Time Travel не може да се избере разумно.
 
 ```bash
 wrangler d1 execute <предишен слот> --remote --command \
-  "SELECT (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT MAX(published_at) FROM rp_generation) AS persons"
+  "SELECT (SELECT built_at FROM data_version WHERE id = 1) AS built, (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT MAX(published_at) FROM rp_generation) AS persons"
 git log -p --since=<момент на копието> -- scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
 ```
 
-Ако `rp_generation` липсва, слотът не е имал ход на декларациите след изграждането: моментът за лицата е
-`built_at` от `data_version`. Вземете по-ранния от двата момента.
+Ако `built` е след превключването, слотът вече е изграден наново и не е предишният: не го връщайте. Ако
+`persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
 
 - **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите.
   Отпечатъците от двата списъка (целите, на последния `main`, и редовете от `git log`) се намират в слота с
@@ -137,9 +149,10 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
 
 ### Time Travel, стъпка по стъпка
 
-1. Вземете bookmark за избрания момент и го запишете до този от раздел 1:
+1. Уверете се, че раздел 2 още важи. Запишете два bookmark-а:
 
    ```bash
+   wrangler d1 time-travel info <жив слот>                       # сегашният: обратният път
    wrangler d1 time-travel info <жив слот> --timestamp=<час по UTC, напр. 2026-01-31T05:00:00Z>
    ```
 
@@ -151,51 +164,99 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
    wrangler d1 time-travel restore <жив слот> --bookmark=<bookmark>
    ```
 
-4. Сверете схемата с кода: `node scripts/release-schema.mjs plan <жив слот>`.
+   При грешка или прекъсната връзка не продължавайте, докато примерите от раздел 1 не покажат коя версия на
+   данните е в базата.
+4. Сверете схемата с кода:
 
-Bookmark-ът от раздел 1 е обратният път, ако изборът се окаже грешен.
+   ```bash
+   SIGMA_D1_ID=<id на живия слот> SIGMA_D1_NAME=<жив слот> node scripts/wrangler-render.mjs apps/web/wrangler.jsonc
+   node scripts/release-schema.mjs plan <жив слот>               # „0 to mark, 0 to apply, 0 refused“ и „OK“
+   ```
+
+   При друг отговор ETL остава паркиран до поправка напред.
 
 ## 4. Проверете и пуснете отново
 
+Графикът остава паркиран до стъпка 11.
+
 1. Проверете на ръка примерите от раздел 1 направо в базата, преди да ги търсите на сайта.
-2. **Спешните оттегляния да са в списъка на ETL.** Спиране направо в базата, дори и в двата слота, се губи:
-   следващият ход на декларациите строи връзките наново и спира само тези от списъка в **своята** версия.
-   `<commit>` е `SIGMA_SOURCE_COMMIT` от `wrangler versions view` (стъпка 3) за обслужващата версия на `sigma-etl`:
+2. **Спешните оттегляния и корекции да са в списъците на ETL.** Ходът на декларациите строи връзките наново и
+   прилага само двата списъка от **своята** версия. Прочетете и слота, който ще обслужва:
 
    ```bash
    wrangler d1 execute <слот, който ще обслужва> --remote --json --command \
      "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed-2.json
-   git show <commit>:scripts/cacbg/link-suppressions.jsonl > ../etl-list.jsonl
-   node -e "
-     const { readFileSync } = require('node:fs');
-     const salt = process.env.SUPPRESSION_SALT;
-     import('./scripts/cacbg/suppressions.mjs').then((m) => {
-       const listed = new Set(m.loadSuppressions('../etl-list.jsonl', salt).map((e) => e.fp));
-       for (const file of ['../suppressed.json', '../suppressed-2.json'])
-         for (const { link_key } of JSON.parse(readFileSync(file, 'utf8'))[0].results)
-           if (!listed.has(m.fingerprint(link_key, salt))) console.log('MISSING', link_key);
-       console.log('checked');
-     });"
    ```
 
-   Сверете и спешните оттегляния, записани извън базата. За всеки `MISSING`: ред в списъка по
-   [related-persons-suppression.md](related-persons-suppression.md#standard-takedown-applies-on-the-next-ship), после
-   внедрен ETL с него и нова проверка. **Не връщайте графика и не пускайте `sigma-declarations`, докато** изходът
-   не е само `checked` за внедрената версия. Празен `SIGMA_SOURCE_COMMIT` значи „не е проверено“.
-3. **След връщане на слот: първо ETL.** `wrangler rollback` сменя базата само на web, а `sigma-etl` още пише в
-   повредения слот. **Не пускайте ход и не махайте паузата или паркирането,** докато двата Worker-а не сочат
-   една и съща D1:
+   Вижте какво е внедрено. С `--json`, защото без него SHA е съкратен:
 
    ```bash
-   wrangler deployments list --name sigma-etl                     # id на обслужващата версия; после и за sigma
-   wrangler versions view <version-id> --name sigma-etl           # D1 binding-ът `DB`
+   wrangler deployments status --name sigma-etl           # id на обслужващата версия; трябва да е една
+   wrangler versions view <version-id> --name sigma-etl --json | node -p \
+     "JSON.parse(require('node:fs').readFileSync(0, 'utf8')).resources.bindings.filter((b) => ['SIGMA_SOURCE_COMMIT', 'DB'].includes(b.name))"
    ```
 
-   - `data_version` на слота е равна на `packages/db/data-version.json` в кода: насочете `SIGMA_D1_ID` и
-     `SIGMA_D1_NAME` на средата към слота и внедрете. Внедряването качва web и ETL и **връща графика**, затова
-     преди него `show` трябва да казва `HELD`.
-   - Версиите са различни: внедряването отказва. ETL остава паркиран до поправка напред, а стъпки 4, 5 и
-     11 чакат.
+   Сверете двата списъка на този комит: в bash, от корена на пълен checkout, със `SUPPRESSION_SALT` и
+   `SUPPRESSION_KEY_VERSION` на средата:
+
+   ```bash
+   listed() {
+     local lists=(scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl)
+     [[ $1 =~ ^[0-9a-f]{40}$ ]] || { echo 'STOP: иска се пълен SHA'; return 1; }
+     git fetch origin main || { echo 'STOP: main не е изтеглен'; return 1; }
+     git show "$1:${lists[0]}" > ../etl-list.jsonl || { echo 'STOP: списъкът не се чете'; return 1; }
+     git diff --quiet "$1" FETCH_HEAD -- "${lists[@]}" || { echo 'STOP: списъците не са като в main'; return 1; }
+     node -e "
+       const { readFileSync } = require('node:fs');
+       const salt = process.env.SUPPRESSION_SALT;
+       import('./scripts/cacbg/suppressions.mjs').then((m) => {
+         const known = new Set(m.loadSuppressions('../etl-list.jsonl', salt).map((e) => e.fp));
+         const keys = ['../suppressed.json', '../suppressed-2.json'].flatMap((file) =>
+           JSON.parse(readFileSync(file, 'utf8'))[0].results.map((row) => row.link_key));
+         const missing = keys.filter((key) => known.has(m.fingerprint(key, salt)) === false);
+         for (const key of missing) console.log('MISSING', key);
+         if (missing.length) process.exitCode = 1;
+         else console.log('checked', keys.length);
+       });"
+   }
+   listed <пълен SHA от SIGMA_SOURCE_COMMIT>
+   ```
+
+   Минава само при `checked`: и двата списъка са като в `main` и покриват всяка спряна връзка в базата. Спешна
+   **корекция** не личи в базата: сверете на ръка, че всяка записана при вас корекция и всяко оттегляне имат ред в
+   своя списък. При липса, `MISSING` или `STOP`: ред в списъка по
+   [related-persons-suppression.md](related-persons-suppression.md#standard-takedown-applies-on-the-next-ship),
+   сливане в `main` и внедряване по стъпка 3. **Дотогава не пускайте `sigma-declarations` и не връщайте графика.**
+3. **ETL да пише в слота, който обслужва.** `wrangler rollback` сменя базата само на web. Прочетете по същия начин
+   `DB` на `sigma`. Ако е като на `sigma-etl` и стъпка 2 е минала, продължете със стъпка 4. Иначе внедрете ETL
+   **с паркиран график**.
+
+   GitHub Deploy не става: `deploy.yml` не подава `SIGMA_ETL_SCHEDULE` и винаги връща графика. Остава ръчното
+   внедряване от [deploy.md](../deploy.md), от чист checkout, с Docker, токена на production, `SUPPRESSION_SALT` и
+   `SUPPRESSION_KEY_VERSION`. **С паркиран график то не е пробвано.** Изпълнявайте ред по ред:
+
+   ```bash
+   env | grep '^SIGMA_'                                   # празно
+   listed <SHA за внедряване>                             # checked
+   git checkout --detach <SHA за внедряване>
+   git status --porcelain                                 # празно
+   pnpm install --frozen-lockfile
+   export SIGMA_D1_ID=<id на слота> SIGMA_D1_NAME=<слот> SIGMA_ETL_SCHEDULE=off
+   export SIGMA_SOURCE_COMMIT=$(git rev-parse HEAD)
+   node scripts/wrangler-render.mjs apps/web/wrangler.jsonc
+   node scripts/deploy-preflight.mjs production           # „production OK“
+   node scripts/release-schema.mjs plan "$SIGMA_D1_NAME"  # „0 to mark, 0 to apply, 0 refused“ и „OK“
+   node scripts/wrangler-render.mjs apps/etl/wrangler.toml
+   grep '^crons' apps/etl/wrangler.deploy.toml            # crons = []
+   bash scripts/d1-file.sh "$SIGMA_D1_NAME" ../../scripts/seed-state-owned.sql
+   bash scripts/d1-file.sh "$SIGMA_D1_NAME" ../../scripts/seed-authority-registers.sql
+   pnpm --filter @sigma/etl run deploy
+   ```
+
+   При друг отговор спрете: ETL остава паркиран до поправка напред, а стъпки 4, 5 и 11 чакат. Накрая, и след
+   грешка при внедряването, прочетете отново версията на `sigma-etl` и пуснете `listed` за **действително**
+   внедрения SHA. `DB` трябва да е id-то на слота, а в Cloudflare → `sigma-etl` → Settings → Trigger Events
+   да няма cron.
 4. **Догонете целия период**, и след слот, и след Time Travel. Обичайният ход стига най-много 21 дни назад и
    записва като дължим само отрязания прозорец: по-старите дни се губят без следа. Нека N е броят дни от 3 дни
    преди момента на копието до днес, включително. Ако N е над 21:
@@ -205,26 +266,26 @@ Bookmark-ът от раздел 1 е обратният път, ако избо�
    ```
 
    Колко дни издържа един ход, не е проверено. На части, от най-старата:
-   `'{"today": "<последен ден на частта>", "maxWindowDays": <дни>}'`. В резултата на всеки ход
-   (`wrangler workflows instances describe sigma-refresh <id>`) `capped` трябва да е `false`, а прозорците
-   `from`–`to` заедно да покриват периода без дупка. Ако `from` е по-късно от нужното, добавете по-голям
-   `lookbackDays`. `import.mjs` не е път към обслужвана база ([etl.md](../etl.md)).
+   `'{"today": "<последен ден на частта>", "maxWindowDays": <дни>}'`. `import.mjs` не е път към обслужвана база
+   ([etl.md](../etl.md)).
 
-   **Продължете към следващата част или към обичайния ход само ако:**
-   - `staged` е над 0. Ако източникът отказва всеки ден с 403, ходът пак дава `capped: false` и нула непокрити
-     прозорци, но `staged: 0`. Повторете същата част.
-   - всеки ден с `found: false` в стъпките `ingest-storage-eop-bucket:<ден>` от `describe` е обяснен. Един намерен
-     ден стига ходът да приеме останалите за празни.
+   **Продължете към следващата част само ако** `etl_refresh_complete` на този ход в логовете на `sigma-etl` показва:
+   - `from` и `to` без дупка спрямо предишната част. Ако `from` е по-късно от нужното, добавете по-голям
+     `lookbackDays`;
+   - `capped: false`, `integrity: "ok"` и `uncoveredWindows: 0`;
+   - `staged` над 0. Ако източникът отказва всеки ден с 403, ходът пак няма непокрити прозорци, но `staged` е 0.
 
-   Ако пак е празно, потвърдете извън СИГМА, че в ЦАИС ЕОП няма публикувани данни за тези дни. Без потвърждение
-   периодът е **непокрит**. При N до 21 същите условия важат за обичайния ход.
-5. Пуснете и един обичаен ход: `wrangler workflows trigger sigma-refresh`. Ръчното пускане минава през паузата.
-   Очаква се `Complete`, `integrity: 'ok'` и `capped: false`. Ако повредата се върне, причината е в източника
-   или в кода: спрете отново и минете на пълно изграждане.
-   `ok` тук не доказва догонването.
+   Крайният резултат не се вижда в `wrangler workflows instances describe sigma-refresh <id>`. Там гледайте само
+   отделните дни: всеки `found: false` в стъпките `ingest-storage-eop-bucket:<ден>` трябва да е обяснен. Без събитие
+   или без обяснение повторете частта. Ако пак е празно, потвърдете извън СИГМА, че в ЦАИС ЕОП няма публикувани
+   данни за тези дни; иначе периодът е **непокрит**. При N до 21 същото важи за обичайния ход.
+5. Пуснете и един обичаен ход: `wrangler workflows trigger sigma-refresh`. Очаква се `etl_refresh_complete` с
+   `integrity: "ok"` и `capped: false`; това не доказва догонването. Ако повредата се върне, причината е в
+   източника или в кода: спрете отново и минете на пълно изграждане. После обновете лицата:
+   `wrangler workflows trigger sigma-declarations`, до `Completed` (часове).
 6. `/health`: `status` и `verdict` са `ok`, `verifiedAt` е от този ход, `unsettledWindows` е 0.
    Това **не** доказва, че няма пропуснати дни; доказва го само стъпка 4.
-7. `node scripts/post-deploy-check.mjs https://sigma.midt.bg --commit <sha на обслужвания код> --strict`.
+7. `node scripts/post-deploy-check.mjs https://sigma.midt.bg --commit <sha на обслужвания web код> --strict`.
 8. **Кешът.** Връщането на данните не чисти страниците в кеша на края: те стоят до изтичането си, най-много 6
    часа. Изчистете кеша на зоната ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 5) или
    внедрете нов web build.
@@ -233,11 +294,19 @@ Bookmark-ът от раздел 1 е обратният път, ако избо�
    (`/plans.csv` и с `?tab=plans`) и проверете примерите. Ако повредата е била в първите три, минете и
    [проверката на CSV](release-rollback.md#проверка-на-csv-след-превключване).
 10. Проверете на сайта примерите, началната страница, един договор, една фирма, една институция и търсенето.
-11. Чак сега, и само ако стъпка 2 е минала за внедрената версия, махнете паузата:
-    `node scripts/scheduled-pause.mjs clear <кофа на средата>`. Ако графикът е паркиран и не е върнат от
-    внедряване, рендерирайте и приложете същите команди с `SIGMA_ETL_SCHEDULE=on`. Проследете следващия ход по
-    график.
+11. **Върнете графика.** Първо прочетете пак версията на `sigma-etl` и пуснете `listed` за нея: само при
+    `checked` и правилния `DB`. После, в нова обвивка без `SIGMA_*`:
+
+    ```bash
+    SIGMA_D1_ID=<id на живия слот> SIGMA_ETL_SCHEDULE=on node scripts/wrangler-render.mjs apps/etl/wrangler.toml
+    grep -E '^name|^crons' apps/etl/wrangler.deploy.toml   # първият name е "sigma-etl"; два cron-а
+    pnpm --filter @sigma/etl exec wrangler triggers deploy --config wrangler.deploy.toml
+    node scripts/scheduled-pause.mjs clear <кофа на средата>
+    ```
+
+    Проследете следващия ход по график.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
+    Изтрийте `../suppressed.json` и `../suppressed-2.json`: в тях има ключове на лица.
 
 ## Закъсняло обновяване
 

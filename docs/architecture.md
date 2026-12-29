@@ -37,8 +37,8 @@ flowchart LR
         DOM["доменни таблици<br/>contracts, tenders, bidders, authorities"]
         SUM["обобщения и търсене<br/>home_totals, company_totals, search_index"]
         ACT["active_tenders"]
-        RTB["registry_*, public_owned_eik"]
-        RP["лица и връзки<br/>persons, interest_links"]
+        RTB["registry_* без registry_requested_*<br/>public_owned_eik"]
+        RP["лица, връзки и поискани партиди<br/>persons, interest_links, registry_requested_*"]
     end
 
     IDLE[("D1, празен слот")]
@@ -58,6 +58,8 @@ flowchart LR
     CAC --> DEC
     DEC <--> R2C
     DEC -->|"размяна на поколения"| RP
+    DEC -->|"след публикуването: фирми и лица"| SUM
+    RP -.->|"какво да се търси"| REG
     SRC --> REB
     REB -->|"изгражда всичко наново"| IDLE
     DOM --> WEB
@@ -75,7 +77,7 @@ flowchart LR
 |---|---|---|---|
 | `sigma-refresh` (`RefreshWorkflow`) | на всеки 6 часа | дневните кофи на `storage.eop.bg` за последните дни; курсовете от `api.frankfurter.dev`; текущите процедури от `service.eop.bg` | временните `raw_*`; доменните таблици (`authorities`, `bidders`, `tenders`, `lots`, `contracts`, `amendments`, `parties`); обобщенията (`company_totals`, `authority_totals`, `flow_pairs`, `home_totals`, `sector_totals`, `facet_counts`) и `search_index`; `fx_rates`; `active_tenders`; служебните `refresh_lease`, `refresh_pending_window`, `refresh_verdict` |
 | `sigma-registry` (`RegistryWorkflow`) | на същия тик, 5 минути по-късно | партидите и дневните промени в Търговския регистър | `registry_*` без `registry_requested_*`; `public_owned_eik` |
-| декларации (`DeclarationContainer`) | дневен тик: в неделя винаги, в друг ден след неуспешен или твърде стар ход или при нови поискани партиди | регистъра на декларациите; корпуса и контролните точки в R2; снимка на живата база | лицата, връзките, поисканите партиди и имена (`registry_requested_companies`, `registry_requested_names`) и разписката `rp_generation` — цяло ново поколение, разменено наведнъж |
+| декларации (`DeclarationContainer`) | дневен тик: в неделя винаги, в друг ден след неуспешен или твърде стар ход или при нови поискани партиди | регистъра на декларациите; корпуса и контролните точки в R2; снимка на живата база | лицата, връзките, поисканите партиди и имена (`registry_requested_companies`, `registry_requested_names`) и разписката `rp_generation` — цяло ново поколение, разменено наведнъж; след това `search_index` за фирмите и лицата, на части |
 | `sigma-rebuild` (`RebuildWorkflow`) | само ръчно | поръчките, Търговския регистър и декларациите от начало; живия слот само за четене | **празния** слот: всички таблици, обобщенията от `scripts/precompute.sql`, `data_version` |
 
 Подробности, които диаграмата не показва:
