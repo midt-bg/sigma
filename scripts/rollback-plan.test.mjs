@@ -599,16 +599,16 @@ test('the runbook looks for a withdrawn link under the salt of its own version',
     // Nothing of the first version is in the slot. The live one proves its salt and does not stand in for the slot.
     assert.deepEqual(look('old', '1'), {
       status: 0,
-      out: '../built.json key_version 1 fingerprints 1 found 0\nall versions 1 2\n',
+      out: 'all versions 1 2\n../built.json key_version 1 fingerprints 1 found 0\n',
       err: '',
     });
     assert.equal(
       look('old', '1', '../built.json', '../live.json').out,
-      `${line('a|1', 'old')}../live.json key_version 1 fingerprints 1 found 1\nall versions 1 2\n`,
+      `all versions 1 2\n${line('a|1', 'old')}../live.json key_version 1 fingerprints 1 found 1\n`,
     );
     assert.equal(
       look('new', '2').out,
-      `${line('b|2', 'new')}${line('c|3', 'new')}../built.json key_version 2 fingerprints 2 found 2\nall versions 1 2\n`,
+      `all versions 1 2\n${line('b|2', 'new')}${line('c|3', 'new')}../built.json key_version 2 fingerprints 2 found 2\n`,
     );
     // Another salt finds nothing even where the link is; a version without rows, no salt and an empty slot are refused.
     assert.match(look('new', '1', '../built.json', '../live.json').out, / found 0$/m);
@@ -618,6 +618,8 @@ test('the runbook looks for a withdrawn link under the salt of its own version',
       ['new', ''],
     ])
       assert.match(look(salt, version).err, /STOP: /);
+    // Refused for a version without rows, and still says which ones there are.
+    assert.equal(look('new', '3').out, 'all versions 1 2\n');
     write('../built.json', keys());
     assert.equal(look('new', '2').status, 1);
     assert.match(look('new', '2').err, /STOP: /);

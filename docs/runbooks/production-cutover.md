@@ -182,6 +182,7 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
        const { SUPPRESSION_SALT: salt, SUPPRESSION_KEY_VERSION: version } = process.env;
        if ([salt, version].some((value) => (value || '') === '')) throw new Error('STOP: липсва SUPPRESSION_SALT или SUPPRESSION_KEY_VERSION');
        const rows = readFileSync('../withdrawn.jsonl', 'utf8').split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line));
+       console.log('all versions', [...new Set(rows.map((row) => String(row.key_version)))].join(' '));
        const keys = JSON.parse(readFileSync(process.argv[1], 'utf8'))[0].results.map((row) => row.link_key);
        const fps = new Set(rows.filter((row) => String(row.key_version) === version).map((row) => row.fp));
        if (fps.size === 0 || keys.length === 0) throw new Error('STOP: няма какво да се свери под key_version ' + version);
@@ -189,7 +190,6 @@ wrangler workflows trigger sigma-rebuild-cutover '{"targetName":"<празен �
          const found = keys.map((key) => [m.fingerprint(key, salt), key]).filter(([fp]) => fps.has(fp));
          for (const [fp, key] of found) console.log('FOUND', fp, key);
          console.log(process.argv[1], 'key_version', version, 'fingerprints', fps.size, 'found', found.length);
-         console.log('all versions', [...new Set(rows.map((row) => String(row.key_version)))].join(' '));
        });" ../built.json
      ```
 

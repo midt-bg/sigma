@@ -164,11 +164,12 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
   echo "${PIPESTATUS[@]}"                                 # 0 0; иначе спрете: историята не е прочетена
   ```
 
-  Сверете `../withdrawn.jsonl` с ключовете на **предишния** слот (те отиват в `../built.json`) по
+  При празен файл сверете само ключовете от `suppressed.json`. Иначе сверете `../withdrawn.jsonl` с ключовете на
+  **предишния** слот (те отиват в `../built.json`) по
   [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4, стъпка 2, от командата
   за `../built.json` нататък: за **всяка** `key_version`, със солта от нейната версия. Всеки намерен ключ и всеки ключ
-  от `suppressed.json` трябва там да е `suppressed` или да липсва. Ако някоя сол не е достъпна или версия не е
-  сверена, не превключвайте.
+  от `suppressed.json` трябва там да е `suppressed` или да липсва. Изключение е само спиране, махнато нарочно
+  от `link-suppressions.jsonl`. Ако някоя сол не е достъпна или версия не е сверена, не превключвайте.
 - **Time Travel:** копието не може да се прегледа предварително, а кога едно оттегляне е стигнало точно до тази база,
   не е записано никъде накуп. Затова Time Travel е допустим **само ако никога нищо не е оттегляно или коригирано**:
   - `suppressed.json` от раздел 1 е с 0 реда и не е имало спешно спиране направо в базата, дори вече отменено;
@@ -330,10 +331,12 @@ git log -p --diff-merges=separate --full-history --no-follow --text --no-color -
    node scripts/release-schema.mjs plan "$SIGMA_D1_NAME"  # „0 to mark, 0 to apply, 0 refused“ и „OK“
    node scripts/wrangler-render.mjs apps/etl/wrangler.toml
    grep '^crons' apps/etl/wrangler.deploy.toml            # crons = []
+   loaded=yes
    for list in seed-state-owned seed-authority-registers; do   # само списъците на този комит: по-старият няма втория
-     [ ! -f "scripts/$list.sql" ] || bash scripts/d1-file.sh "$SIGMA_D1_NAME" "../../scripts/$list.sql" || echo "STOP: $list"
+     [ ! -f "scripts/$list.sql" ] || bash scripts/d1-file.sh "$SIGMA_D1_NAME" "../../scripts/$list.sql" || loaded="STOP: $list"
    done
-   pnpm --filter @sigma/etl run deploy                    # само без STOP по-горе
+   echo "$loaded"
+   [ "$loaded" = yes ] && pnpm --filter @sigma/etl run deploy
    ```
 
    При друг отговор спрете: ETL остава паркиран до поправка напред, а стъпки 4, 5 и 11 чакат. Накрая, и след
