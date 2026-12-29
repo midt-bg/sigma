@@ -35,7 +35,11 @@ wrangler d1 execute <жив слот> --remote --command \
   "SELECT run_started_at, decided_at, verdict, checks, window_from, window_to FROM refresh_verdict ORDER BY decided_at DESC LIMIT 20"
 wrangler d1 execute <жив слот> --remote --json --command \
   "SELECT link_key FROM interest_links WHERE status = 'suppressed'" > ../suppressed.json   # извън хранилището
+node -p "JSON.parse(require('node:fs').readFileSync('../suppressed.json', 'utf8'))[0].results.length"
 ```
+
+Последният ред трябва да даде число (и 0 е отговор). **При грешка не продължавайте:** след връщане този списък вече
+го няма откъде да се вземе. „no such table: refresh_verdict“ значи само, че в този слот още няма проверен ход.
 
 Запишете и часа по UTC, живия слот (`SIGMA_D1_NAME` на средата), един-два конкретни примера с очакваната
 стойност от източника и **последния момент, в който данните със сигурност са били верни**. Без този момент
@@ -52,9 +56,10 @@ Time Travel не може да се избере разумно.
    ```
 
    Паузата действа веднага, но не е гаранция: ако при тика R2 не отговори, ETL пуска хода. **Без паркиран график
-   няма връщане.**
+   няма връщане.** Паркиран е, когато в Cloudflare → `sigma-etl` → Settings → Trigger Events няма cron.
 2. **Спрете внедряванията и ръчните скриптове.** Откажете чакащите внедрявания на средата и предупредете
-   всеки с токен за нея.
+   всеки с токен за нея. **До раздел 4, стъпка 11 не пускайте Deploy, таг `v*` или „Re-run jobs“:** всяко от тях
+   връща графика преди сверката. Изключение е само тагът от Фаза 4 на пълното изграждане.
 3. **Оставете вървящите ходове да свършат. Не ги прекратявайте:** прекъснат ход оставя данните наполовина
    записани и забранява връщането, докато нов не завърши успешно.
 4. **Докажете края на всеки процес, който пише в D1.** Гледа се последният му ход. Процес, който никога не е
@@ -76,11 +81,18 @@ Time Travel не може да се избере разумно.
    ```bash
    for flow in sigma-refresh sigma-registry sigma-declarations sigma-rebuild sigma-rebuild-cutover; do
      echo "== $flow"
-     wrangler workflows instances list "$flow"
-     for status in queued running paused; do wrangler workflows instances list "$flow" --status "$status"; done
+     wrangler workflows instances list "$flow"            # последният ход
+     for status in queued running paused waiting waitingForPause; do
+       echo "-- $status"
+       wrangler workflows instances list "$flow" --status "$status"
+     done
    done
    wrangler r2 object get <кофа на средата>/declarations/corpus-v2/accepted.json --remote --pipe
    ```
+
+   Нищо не чака само ако и под петте състояния пише „No instances in workflow … matched the provided filters“.
+   Грешка не е празен списък. Списъкът без филтър е само първата страница: ползвайте го за последния ход, не за
+   доказателство, че няма по-стар чакащ. Ако в него няма ход от последния тик, добавете `--date-start <дата>`.
 
    Свършили са само `Completed`, `Errored` и `Terminated`; всяко друго състояние върви или чака. `Completed` със
    `skipped: "lease-held"` (`etl_refresh_lease_held`, `registry_lease_held`) не е успешен край: ходът само е
@@ -90,15 +102,18 @@ Time Travel не може да се избере разумно.
 успешен край.** `Errored`, `Terminated`, `declarations_run_failed`, спрян контейнер, липсващ лог и „не знам“ не са
 успешен край. Тогава връщане няма:
 
-- Пуснете същия процес на ръка до успешен край: `wrangler workflows trigger <поток>`. Паузата и паркирането не го
-  спират. След прекъсване нов ход може да отстъпи или да падне веднага; повторете след 30 минути.
-- **Декларациите — само след раздел 4, стъпка 2,** направена за живия слот. Ходът публикува връзките наново и би върнал спешно
-  оттеглена връзка, която липсва в списъка на внедрения ETL.
-- Неуспешен Deploy: „Re-run jobs“ до `Success`, после **паркирайте отново**, защото той връща графика.
+- **Повторение има само за `sigma-refresh`, `sigma-registry` и `sigma-declarations`:**
+  `wrangler workflows trigger <поток>`, до успешен край. Паузата и паркирането не го спират. След прекъсване нов ход
+  може да отстъпи или да падне веднага; повторете след 30 минути.
+- **`sigma-declarations` — само след раздел 4, стъпка 2,** направена за живия слот. Ходът публикува връзките наново
+  и би върнал спешно оттеглена връзка, която липсва в списъка на внедрения ETL.
+- **Ръчен запис и Deploy не се повтарят.** Прекъснат ръчен запис може вече да е стигнал до базата и второ пускане
+  би го приложило два пъти. Пътят е поправка напред или пълно изграждане.
 - Неуспешно изграждане: слотът, в който е писало, не става за връщане. Ново — по Фаза 2 на
   [production-cutover.md](production-cutover.md), до `Completed`.
 - Ако успешен край не се постига: пълно изграждане в празния слот или поправка напред. Не пускайте изграждане,
-  докато върви другият от двата потока за изграждане: нищо не им пречи да пишат в един и същ слот.
+  докато върви другият от двата потока за изграждане: нищо не им пречи да пишат в един и същ слот. Преди тага от
+  Фаза 4 пуснете `listed` за неговия комит (раздел 4, стъпка 2).
 
 Докато записите са спрени, сайтът продължава да показва сегашните данни. Режим „само за поддръжка“ няма.
 
@@ -119,19 +134,24 @@ Time Travel не може да се избере разумно.
 
 ```bash
 wrangler d1 execute <предишен слот> --remote --command \
-  "SELECT (SELECT built_at FROM data_version WHERE id = 1) AS built, (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT MAX(published_at) FROM rp_generation) AS persons"
-git log -p --since=<момент на копието> -- scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
+  "SELECT (SELECT built_at FROM data_version WHERE id = 1) AS built, (SELECT refreshed_at FROM home_totals WHERE id = 1) AS procurement, (SELECT COUNT(*) FROM sqlite_master WHERE name = 'rp_generation') AS has_persons"
+wrangler d1 execute <предишен слот> --remote --command \
+  "SELECT MAX(published_at) AS persons FROM rp_generation"      # само ако has_persons е 1
+git fetch origin main
+git log -p --since=<момент на копието, напр. 2026-01-31T05:00:00Z> FETCH_HEAD -- \
+  scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl
 ```
 
 Ако `built` е след превключването, слотът вече е изграден наново и не е предишният: не го връщайте. Ако
-`persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
+`has_persons` е 0 или `persons` е празно, моментът за лицата е `built`. Вземете по-ранния от `procurement` и `persons`.
+Датата за `--since` е точно в този вид: при неразбрана дата git не дава грешка, а празен отговор.
 
 - **Слот:** преди превключването сверете самия него за **всички** действащи оттегляния, не само за новите.
   Отпечатъците от двата списъка (целите, на последния `main`, и редовете от `git log`) се намират в слота с
   командата от [production-cutover.md](production-cutover.md#фаза-4--превключването-в-тих-прозорец), Фаза 4,
   стъпка 2. Всеки намерен ключ и всеки ключ от `suppressed.json` трябва там да е `suppressed` или да липсва.
-- **Time Travel:** копието не може да се прегледа предварително. Допустим е само ако нищо не е оттегляно след
-  избрания момент, включително със спешно спиране направо в базата; то няма дата в `interest_links`.
+- **Time Travel:** копието не може да се прегледа предварително. Допустим е само ако нищо не е оттегляно или
+  коригирано след избрания момент, включително със спешно спиране направо в базата; то няма дата в `interest_links`.
 - **Несверен ключ, друго оттеглено съдържание или съмнение:** спрете и следвайте
   [„Връщане след оттегляне“](release-rollback.md#връщане-след-оттегляне) вместо обичайните стъпки.
 
@@ -180,8 +200,8 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
 Графикът остава паркиран до стъпка 11.
 
 1. Проверете на ръка примерите от раздел 1 направо в базата, преди да ги търсите на сайта.
-2. **Спешните оттегляния и корекции да са в списъците на ETL.** Ходът на декларациите строи връзките наново и
-   прилага само двата списъка от **своята** версия. Прочетете и слота, който ще обслужва:
+2. **Спешните оттегляния и корекции да са във внедрения ETL.** Ходът на декларациите строи връзките наново с кода и
+   списъците от **своята** версия. Прочетете и слота, който ще обслужва:
 
    ```bash
    wrangler d1 execute <слот, който ще обслужва> --remote --json --command \
@@ -200,12 +220,15 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
    `SUPPRESSION_KEY_VERSION` на средата:
 
    ```bash
-   listed() {
-     local lists=(scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl)
+   listed() {                                             # <пълен SHA> [<комит на поправка на входа> …]
+     local fix lists=(scripts/cacbg/link-suppressions.jsonl scripts/cacbg/link-corrections.jsonl)
      [[ $1 =~ ^[0-9a-f]{40}$ ]] || { echo 'STOP: иска се пълен SHA'; return 1; }
      git fetch origin main || { echo 'STOP: main не е изтеглен'; return 1; }
      git show "$1:${lists[0]}" > ../etl-list.jsonl || { echo 'STOP: списъкът не се чете'; return 1; }
      git diff --quiet "$1" FETCH_HEAD -- "${lists[@]}" || { echo 'STOP: списъците не са като в main'; return 1; }
+     for fix in "${@:2}"; do
+       git merge-base --is-ancestor "$fix" "$1" || { echo "STOP: поправката $fix не е в този комит"; return 1; }
+     done
      node -e "
        const { readFileSync } = require('node:fs');
        const salt = process.env.SUPPRESSION_SALT;
@@ -217,16 +240,21 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
          for (const key of missing) console.log('MISSING', key);
          if (missing.length) process.exitCode = 1;
          else console.log('checked', keys.length);
-       });"
+       });" && echo "fixes $(($# - 1))"
    }
-   listed <пълен SHA от SIGMA_SOURCE_COMMIT>
+   listed <пълен SHA от SIGMA_SOURCE_COMMIT> <комит на поправката> …
    ```
 
-   Минава само при `checked`: и двата списъка са като в `main` и покриват всяка спряна връзка в базата. Спешна
-   **корекция** не личи в базата: сверете на ръка, че всяка записана при вас корекция и всяко оттегляне имат ред в
-   своя списък. При липса, `MISSING` или `STOP`: ред в списъка по
-   [related-persons-suppression.md](related-persons-suppression.md#standard-takedown-applies-on-the-next-ship),
-   сливане в `main` и внедряване по стъпка 3. **Дотогава не пускайте `sigma-declarations` и не връщайте графика.**
+   Минава само при `checked` и `fixes` с броя на всички корекции:
+
+   - **Оттегляне:** всяко записано при вас има ред в `link-suppressions.jsonl`. `checked` доказва това само за
+     връзките, спрени в базата.
+   - **Корекция:** редът в `link-corrections.jsonl` само я обяснява на одита и **не спира** грешната връзка. Спира я
+     поправката на входа (кодът или данните, които я носят). Подайте комита ѝ в `main` за всяка корекция.
+
+   При липса, `MISSING` или `STOP`: ред в списъка или поправка на входа по
+   [related-persons-suppression.md](related-persons-suppression.md), сливане в `main` и внедряване по стъпка 3.
+   **Дотогава не пускайте `sigma-declarations` и не връщайте графика.**
 3. **ETL да пише в слота, който обслужва.** `wrangler rollback` сменя базата само на web. Прочетете по същия начин
    `DB` на `sigma`. Ако е като на `sigma-etl` и стъпка 2 е минала, продължете със стъпка 4. Иначе внедрете ETL
    **с паркиран график**.
@@ -237,7 +265,7 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
 
    ```bash
    env | grep '^SIGMA_'                                   # празно
-   listed <SHA за внедряване>                             # checked
+   listed <SHA за внедряване> <комит на поправката> …     # checked и fixes
    git checkout --detach <SHA за внедряване>
    git status --porcelain                                 # празно
    pnpm install --frozen-lockfile
@@ -255,8 +283,16 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
 
    При друг отговор спрете: ETL остава паркиран до поправка напред, а стъпки 4, 5 и 11 чакат. Накрая, и след
    грешка при внедряването, прочетете отново версията на `sigma-etl` и пуснете `listed` за **действително**
-   внедрения SHA. `DB` трябва да е id-то на слота, а в Cloudflare → `sigma-etl` → Settings → Trigger Events
-   да няма cron.
+   внедрения SHA. `DB` трябва да е id-то на слота, а в Trigger Events да няма cron.
+
+   Ходът на декларациите работи от образа на контейнера, а той се подменя **след** края на командата. Преди
+   `sigma-declarations` изчакайте в отговора да няма `active_rollout_id`; иначе може да тръгне старият образ със
+   старите списъци (по кода на wrangler, не е пробвано):
+
+   ```bash
+   wrangler containers list                               # id на контейнера на sigma-etl
+   wrangler containers info <id> --json
+   ```
 4. **Догонете целия период**, и след слот, и след Time Travel. Обичайният ход стига най-много 21 дни назад и
    записва като дължим само отрязания прозорец: по-старите дни се губят без следа. Нека N е броят дни от 3 дни
    преди момента на копието до днес, включително. Ако N е над 21:
@@ -275,27 +311,32 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
    - `capped: false`, `integrity: "ok"` и `uncoveredWindows: 0`;
    - `staged` над 0. Ако източникът отказва всеки ден с 403, ходът пак няма непокрити прозорци, но `staged` е 0.
 
-   Крайният резултат не се вижда в `wrangler workflows instances describe sigma-refresh <id>`. Там гледайте само
-   отделните дни: всеки `found: false` в стъпките `ingest-storage-eop-bucket:<ден>` трябва да е обяснен. Без събитие
-   или без обяснение повторете частта. Ако пак е празно, потвърдете извън СИГМА, че в ЦАИС ЕОП няма публикувани
-   данни за тези дни; иначе периодът е **непокрит**. При N до 21 същото важи за обичайния ход.
+   **Тези условия не доказват отделните дни.** Вижте ги в `wrangler workflows instances describe sigma-refresh <id>`,
+   стъпките `ingest-storage-eop-bucket:<ден>`. Всеки ден с `found: false` или с 0 в `baseContracts`, `baseTenders`,
+   `baseAmendments` или `ocdsContracts` е **непокрит**, докато не го сверите с
+   `https://storage.eop.bg/open-data-<ден>/` и с ЦАИС ЕОП: файл с непознато име се прескача без никакъв сигнал.
+   Ако източникът има данни, които ходът не е взел, повторението не помага: нужна е поправка в кода, а графикът
+   остава паркиран. Без `etl_refresh_complete` в логовете частта се повтаря. При N до 21 същото важи за обичайния ход.
 5. Пуснете и един обичаен ход: `wrangler workflows trigger sigma-refresh`. Очаква се `etl_refresh_complete` с
-   `integrity: "ok"` и `capped: false`; това не доказва догонването. Ако повредата се върне, причината е в
+   `integrity: "ok"`, `capped: false` и `activeTenders.ok: true`; това не доказва догонването. При `ok: false` или
+   липсващо `activeTenders` списъкът с активните поръчки може да е наполовина записан, а `/health` не го показва:
+   пуснете хода отново и **не връщайте графика, докато не стане `true`**. Ако повредата се върне, причината е в
    източника или в кода: спрете отново и минете на пълно изграждане. После обновете лицата:
    `wrangler workflows trigger sigma-declarations`, до `Completed` (часове).
 6. `/health`: `status` и `verdict` са `ok`, `verifiedAt` е от този ход, `unsettledWindows` е 0.
    Това **не** доказва, че няма пропуснати дни; доказва го само стъпка 4.
 7. `node scripts/post-deploy-check.mjs https://sigma.midt.bg --commit <sha на обслужвания web код> --strict`.
 8. **Кешът.** Връщането на данните не чисти страниците в кеша на края: те стоят до изтичането си, най-много 6
-   часа. Изчистете кеша на зоната ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 5) или
-   внедрете нов web build.
+   часа. Изчистете кеша на зоната ([release-rollback.md](release-rollback.md#стъпки-в-този-ред), стъпка 5).
 9. **CSV.** `/contracts.csv`, `/companies.csv` и `/authorities.csv` без филтър са файлове в R2 с ключ от
    `home_totals.refreshed_at`; ходът мести ключа. `/plans.csv` се чете направо от D1. Изтеглете и четирите
    (`/plans.csv` и с `?tab=plans`) и проверете примерите. Ако повредата е била в първите три, минете и
    [проверката на CSV](release-rollback.md#проверка-на-csv-след-превключване).
 10. Проверете на сайта примерите, началната страница, един договор, една фирма, една институция и търсенето.
-11. **Върнете графика.** Първо прочетете пак версията на `sigma-etl` и пуснете `listed` за нея: само при
-    `checked` и правилния `DB`. После, в нова обвивка без `SIGMA_*`:
+    Повторете заявката от стъпка 2 към обслужвания слот и потърсете там всяка корекция: никоя оттеглена или
+    коригирана връзка не бива да е публикувана отново.
+11. **Върнете графика.** Първо прочетете пак версията на `sigma-etl` и пуснете `listed` за нея, със същите
+    условия като в стъпка 2 и с правилния `DB`. После, в нова обвивка без `SIGMA_*`:
 
     ```bash
     SIGMA_D1_ID=<id на живия слот> SIGMA_ETL_SCHEDULE=on node scripts/wrangler-render.mjs apps/etl/wrangler.toml
@@ -304,7 +345,8 @@ git log -p --since=<момент на копието> -- scripts/cacbg/link-supp
     node scripts/scheduled-pause.mjs clear <кофа на средата>
     ```
 
-    Проследете следващия ход по график.
+    При следващия тик в логовете трябва да има `etl_scheduled` без `skipped`, после `etl_refresh_complete` и
+    `registry_refresh_complete`. Ако `etl_scheduled` липсва, графикът не е върнат, а `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
     Изтрийте `../suppressed.json` и `../suppressed-2.json`: в тях има ключове на лица.
 
