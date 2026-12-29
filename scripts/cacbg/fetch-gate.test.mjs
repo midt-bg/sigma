@@ -1,6 +1,6 @@
 // Integration test for the crawl COMPLETENESS GATE (#226, Todor #2). The pure decision (assessCompleteness)
 // is unit-tested in fetch.test.mjs; this exercises the real run() end to end and asserts the exit code it
-// yields for each crawl outcome. getPinned hard-refuses any host but register.cacbg.bg, so a fake HTTP server
+// yields for each crawl outcome. getPinned hard-refuses any host but register.accbg.bg, so a fake HTTP server
 // is impossible — run() takes its I/O boundary (httpGet, rawDir, argv, guard) injectable, and we drive it with
 // a fake getter + a temp raw dir so no network, TLS, or real scratch is touched. The final case runs the whole
 // thing in a SUBPROCESS to prove the returned code becomes a real non-zero process exit (the wiring, not just
@@ -12,9 +12,9 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { run, toleratedShortfall } from './fetch.mjs';
+import { politeGet, run, toleratedShortfall } from './fetch.mjs';
 
-const BASE = 'https://register.cacbg.bg';
+const BASE = 'https://register.accbg.bg';
 const FOLDER = '2099t'; // passes safeFolder (starts with 20YY); not a real register set
 
 // A minimal list.xml the real parseList accepts: xmlFile is a child element, so parser attribute config is
@@ -192,6 +192,80 @@ test('failed requests retain file, HTTP status and network error for diagnosis',
 
 test('a wholesale-skipped set (list.xml non-200) → exit 1', async () => {
   assert.equal(await runGate({ [`${BASE}/${FOLDER}/list.xml`]: { status: 503, body: '' } }), 1);
+});
+
+// A redirect is an answer about the address, not about the document. Followed, it would let the register send
+// the crawl to another host; read as 404 or 200, it would certify a corpus that was never obtained.
+const redirectedCrawl = async (redirected) => {
+  const asked = [];
+  const routes = {
+    [`${BASE}/`]: { status: 200, body: `<a href="${FOLDER}/index.html">${FOLDER}</a>` },
+    ...list2,
+    ...ok('a1.xml'),
+    ...ok('a2.xml'),
+  };
+  const get = async (url) => {
+    asked.push(url);
+    return url === redirected
+      ? { status: 301, headers: { location: 'https://example.org/' }, body: Buffer.from('') }
+      : fakeGet(routes)(url);
+  };
+  // A stamp from an earlier crawl must not outlive the failed one.
+  const stamp = path.join(dir, '.corpus-complete.json');
+  fs.writeFileSync(stamp, '{}');
+  const outcome = await run({
+    httpGet: (url, options) => politeGet(url, { ...options, get }),
+    rawDir: dir,
+    guard: () => {},
+    argv: ['node', 'fetch.mjs', '--concurrency', '1'],
+  }).catch((error) => error);
+  return { asked, outcome, stamped: fs.existsSync(stamp) };
+};
+const fetchEvents = () => {
+  const [crawl] = fs.readdirSync(path.join(dir, 'fetch-events'));
+  return fs
+    .readdirSync(path.join(dir, 'fetch-events', crawl))
+    .map((file) => JSON.parse(fs.readFileSync(path.join(dir, 'fetch-events', crawl, file), 'utf8')))
+    .map(({ file, status }) => ({ file, status }));
+};
+
+test('without a redirect the same crawl is complete and stamped', async () => {
+  const { asked, outcome, stamped } = await redirectedCrawl(null);
+  assert.equal(outcome, 0);
+  assert.equal(stamped, true);
+  assert.equal(asked.length, 4);
+});
+
+test('a redirected index stops the crawl and leaves no stamp', async () => {
+  const { asked, outcome, stamped } = await redirectedCrawl(`${BASE}/`);
+  // The rejection is what the command line turns into exit 1.
+  assert.match(outcome.message, /^index .* → 301$/);
+  assert.equal(stamped, false);
+  assert.deepEqual(asked, [`${BASE}/`]);
+});
+
+test('a redirected list is a skipped set → exit 1, no stamp', async () => {
+  const list = `${BASE}/${FOLDER}/list.xml`;
+  const { asked, outcome, stamped } = await redirectedCrawl(list);
+  assert.equal(outcome, 1);
+  assert.equal(stamped, false);
+  assert.deepEqual(asked, [`${BASE}/`, list]);
+  assert.deepEqual(fetchEvents(), [{ file: 'list.xml', status: 301 }]);
+});
+
+test('a redirected declaration is a failure, neither missing nor obtained → exit 1, no stamp', async () => {
+  const declaration = `${BASE}/${FOLDER}/a2.xml`;
+  const { asked, outcome, stamped } = await redirectedCrawl(declaration);
+  assert.equal(outcome, 1);
+  assert.equal(stamped, false);
+  assert.equal(asked.filter((url) => url.endsWith('/a2.xml')).length, 1);
+  assert.deepEqual(fetchEvents(), [{ file: 'a2.xml', status: 301 }]);
+  assert.equal(fs.existsSync(path.join(dir, FOLDER, 'a2.xml')), false);
+  assert.equal(
+    fs.existsSync(path.join(dir, FOLDER, '.index.json')),
+    false,
+    'the set is not sealed',
+  );
 });
 
 test('--allow-incomplete downgrades a shortfall to a warning → exit 0', async () => {

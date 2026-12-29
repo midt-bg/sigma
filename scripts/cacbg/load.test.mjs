@@ -769,7 +769,7 @@ test('resolved sibling paths become source URLs without changing declaration IDs
       assert.equal(row.id, `decl:${row.folder_year}:${row.xml_file}`);
       assert.equal(
         row.source_url,
-        `https://register.cacbg.bg/${row.folder_year.slice(0, 4)}y/${row.xml_file}`,
+        `https://register.accbg.bg/${row.folder_year.slice(0, 4)}y/${row.xml_file}`,
       );
     }
   } finally {

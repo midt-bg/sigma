@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { run } from './fetch.mjs';
 
-const BASE = 'https://register.cacbg.bg';
+const BASE = 'https://register.accbg.bg';
 const FOLDER = '2099t'; // passes safeFolder (starts with 20YY); not a real register set
 
 const listXml = (files) =>

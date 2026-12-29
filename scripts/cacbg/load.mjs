@@ -8,6 +8,7 @@ import { IDENTITY_RULES_VERSION, declaredCompanyResolver } from './registry-iden
 import { recordBuild } from './build-proof.mjs';
 import { namesCompany } from './resolve-company.mjs';
 import { companyCandidates, declaredEiks } from './extract-companies.mjs';
+import { CACBG_HOST } from './tls.mjs';
 // Phase 1 — productionized loader/resolver. Reads the extracted staging (holdings.jsonl / related.jsonl),
 // resolves each declared interest to a winning bidder's ЕИК via the ONE production normalizer, and
 // persists the свързани-лица domain (persons / declarations / declared_interests / interest_links /
@@ -898,7 +899,7 @@ for (const row of holdingRows) {
     h.category ?? '',
     officeInstitution(h),
     h.position ?? '',
-    `https://register.cacbg.bg/${h.sourceFolder ?? h.folder}/${h.xmlFile}`,
+    `https://${CACBG_HOST}/${h.sourceFolder ?? h.folder}/${h.xmlFile}`,
   );
   const key = companyNameKey(h.entity);
   insDI.run(
@@ -1069,7 +1070,7 @@ for (const r of readJsonl(path.join(STAGING, 'related.jsonl'))) {
       '',
       officeInstitution(r),
       '',
-      `https://register.cacbg.bg/${r.sourceFolder ?? r.folder}/${r.xmlFile}`,
+      `https://${CACBG_HOST}/${r.sourceFolder ?? r.folder}/${r.xmlFile}`,
     );
   }
   if (r.related_kind === 'stake_holder') {
@@ -1106,7 +1107,7 @@ for (const f of readJsonl(path.join(STAGING, 'filings.jsonl'))) {
     f.category ?? '',
     officeInstitution(f),
     f.position ?? '',
-    `https://register.cacbg.bg/${f.sourceFolder ?? f.folder}/${f.xmlFile}`,
+    `https://${CACBG_HOST}/${f.sourceFolder ?? f.folder}/${f.xmlFile}`,
   );
   noteLegacy(f, pid);
   insMetadata.run(did, f.declarationType ?? null, f.declaredOn ?? null, f.submittedOn ?? null);

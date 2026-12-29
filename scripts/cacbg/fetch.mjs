@@ -30,7 +30,7 @@ import {
 const BASE = `https://${CACBG_HOST}`;
 const RAW = process.env.CACBG_RAW || path.join(SCRATCH, 'raw');
 
-// The politeness ceiling on parallel requests to register.cacbg.bg. `--concurrency` had a floor but no
+// The politeness ceiling on parallel requests to register.accbg.bg. `--concurrency` had a floor but no
 // roof, so `--concurrency 500` was a valid way to ask a state server for five hundred simultaneous
 // connections — from a script whose whole design (backoff, circuit breaker, inter-request sleep) exists to
 // avoid exactly that. 8 is what the workflow runs and what the corpus measurement was taken at; ADR-0012's
@@ -248,8 +248,9 @@ async function pool(items, concurrency, worker, shouldStop = () => false) {
 // The crawl. Returns the intended process exit code (0 = complete, 1 = incomplete without an override) so the
 // completeness gate is a pure, testable decision rather than a global `process.exitCode` side effect. The I/O
 // boundary is injectable — `httpGet` (a get-with-retries, default politeGet), the raw output dir, argv, the
-// scratch guard, and folder discovery — so the gate can be integration-tested offline (getPinned pins the
-// CACBG host, so a fake server is impossible; injection is the only seam). Defaults reproduce production 1:1.
+// scratch guard, and folder discovery — so the gate can be integration-tested offline (getPinned accepts
+// only the register's own host, so a fake server is impossible; injection is the only seam). Defaults
+// reproduce production 1:1.
 export async function run({
   httpGet = politeGet,
   discover = discoverFolders,
