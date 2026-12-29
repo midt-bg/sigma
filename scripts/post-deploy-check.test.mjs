@@ -440,6 +440,43 @@ test('a page rendered without the footer row is retried, and warns if it stays s
   assert.equal(persistent.requests.filter((path) => path === '/').length, 4);
 });
 
+test('a page of the right generation that says its data is missing fails in strict mode', async () => {
+  const MISSING = `says that data it is made of is missing (X-Sigma-Degraded: data), though /health reports the published generation ${GEN}`;
+  const page = (path) => (path === '/companies' ? { 'X-Sigma-Degraded': 'data' } : {});
+  assert.deepEqual((await runDefault(page)).failures, [`/companies: ${MISSING}`]);
+  const lenient = await runDefault(page, { strict: false });
+  assert.deepEqual(lenient.failures, []);
+  assert.deepEqual(lenient.warnings, [`/companies: ${MISSING}`]);
+  // A refresh that is just building them is waited out.
+  const passing = await runDefault((path, n) => (n < 3 ? page(path) : {}));
+  assert.deepEqual([passing.failures, passing.warnings], [[], []]);
+  // Without the generation as well, it is still the data that is missing.
+  const both = { 'X-Sigma-Degraded': 'data', 'X-Sigma-Generation': null };
+  assert.deepEqual(await failuresWith('/companies.data', both), [`/companies.data: ${MISSING}`]);
+  // On every page: waited out once, each one named, and the generation itself is proved.
+  const everywhere = await runDefault(() => ({ 'X-Sigma-Degraded': 'data' }), { strict: false });
+  assert.deepEqual(everywhere.failures, []);
+  assert.ok(everywhere.warnings.length >= DEFAULT_PATHS.length);
+  assert.ok(everywhere.waited <= 30_000, `${everywhere.waited} ms`);
+});
+
+test('a page without another optional part is retried, and warns if it stays so', async () => {
+  const { failures, warnings, requests } = await runDefault((path) =>
+    path === CONTRACT_PATH ? { 'X-Sigma-Degraded': 'party-totals' } : {},
+  );
+  assert.deepEqual(failures, []);
+  assert.deepEqual(warnings, [
+    'contract page: rendered without its party-totals (D1 refused the read)',
+  ]);
+  assert.equal(requests.filter((path) => path === CONTRACT_PATH).length, 4);
+});
+
+test('the empty data of a page fails', async () => {
+  assert.deepEqual(await failuresWith('/companies.data', { body: '\n' }), [
+    '/companies.data: is empty',
+  ]);
+});
+
 test('a page that does not answer 200 fails', async () => {
   const { fetchImpl } = site({ page: (path) => (path === '/' ? { status: 503 } : {}) });
   const { failures } = await run(options(), { fetchImpl, ...clock(), ...quiet });
@@ -992,6 +1029,15 @@ test('a broken CSV fails', async () => {
       { body: `${CSV_HEADER}xyz\n` },
       `has a broken first row: 1 cells under ${CONTRACTS_CSV_COLUMNS.length} columns`,
     ],
+    // The right number of cells, but a quote where no writer puts one.
+    ...['"abc"extra', 'abc"d"', '"abc" ', '"a""b"c'].map((cell) => [
+      { body: `${CSV_HEADER}e2e-01,${cell}${','.repeat(CONTRACTS_CSV_COLUMNS.length - 2)}\n` },
+      'has a quote out of place in its first row',
+    ]),
+    [
+      { body: CSV_HEADER.replace('id,', '"id"x,') + CSV_ROW },
+      'has a quote out of place in its header',
+    ],
     [{ 'Content-Type': 'text/html' }, 'answers text/html, not a CSV'],
     [{ status: 500 }, 'HTTP 500'],
     [
@@ -1115,6 +1161,11 @@ test('the listed contract is the first with a word to search for', () => {
 test('csvRecords reads quoted cells and leaves out a record that is not complete', () => {
   assert.deepEqual(csvRecords('a,"b\n""c"", d"\n1,2', 5), [['a', 'b\n"c", d']]);
   assert.deepEqual(csvRecords('a\nb\nc\n', 2), [['a'], ['b']]);
+  assert.deepEqual(csvRecords('"","a"\r\n"b"\n', 5), [['', 'a'], ['b']]);
+  // The text may end anywhere, as a part of a download does: that is not a quote out of place.
+  const text = 'a,"b"\r\n"c""d",""\r\n';
+  for (let end = 0; end <= text.length; end++)
+    assert.ok(!csvRecords(text.slice(0, end), 5).includes(null), String(end));
 });
 
 test('the expected titles are the ones the routes write', () => {

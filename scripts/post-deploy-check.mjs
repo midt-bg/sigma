@@ -21,7 +21,10 @@
 //    - Another build, a non-200 answer, a NEWER or unreadable generation: a failure.
 //    - A HIT of this build with an OLDER generation: a warning. The edge keeps a page this build cached
 //      before a refresh published until its TTL ends; the site serves it by design.
-//    - A page served without its footer because D1 refused that read (no generation): a warning.
+//    - A page served without its footer because D1 refused that read (no generation), or without another
+//      optional part: a warning.
+//    - A page of the right generation that says its data is missing (X-Sigma-Degraded: data): a failure with
+//      --strict, a warning otherwise. The generation comes from one table, the lists and totals from others.
 //    - No page at all proving the generation /health reports: a failure.
 // 4. A 200 is not enough. Every page must carry the Content-Security-Policy of this code
 //    (apps/web/app/lib/security.ts), be complete, have a heading and, for the default pages, their own title and
@@ -406,25 +409,35 @@ function searchProblem(page, query, sources) {
   };
 }
 
-/** The complete records at the start of a CSV, at most `limit`. A line may end in CRLF; a quoted cell may hold
- *  commas and line breaks. */
+/**
+ * The complete records at the start of a CSV, at most `limit`. A line may end in CRLF; a quoted cell may hold
+ * commas and line breaks. A quote anywhere but around a whole cell ends the reading with a null record: what
+ * follows it cannot be told into cells.
+ */
 export function csvRecords(text, limit) {
   const records = [];
   let cells = [];
   let cell = '';
   let quoted = false;
+  let closed = false;
   for (let i = 0; i < text.length && records.length < limit; i++) {
     const ch = text[i];
     if (quoted) {
       if (ch !== '"') cell += ch;
       else if (text[i + 1] === '"') cell += text[++i];
-      else quoted = false;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ',' || ch === '\n') {
+      else [quoted, closed] = [false, true];
+    } else if (ch === ',' || ch === '\n') {
       cells.push(cell);
       cell = '';
+      closed = false;
       if (ch === '\n') records.push(cells.splice(0));
-    } else if (ch !== '\r' || text[i + 1] !== '\n') cell += ch;
+    } else if (ch === '\r' && [undefined, '\n'].includes(text[i + 1])) {
+      // Half of a line end; without the other half the record is not complete anyway.
+    } else if (closed || (ch === '"' && cell !== '')) {
+      records.push(null);
+      break;
+    } else if (ch === '"') quoted = true;
+    else cell += ch;
   }
   return records;
 }
@@ -433,6 +446,8 @@ export function csvRecords(text, limit) {
 export function csvProblem({ type, body }) {
   if (!/^text\/csv\b/i.test(type ?? '')) return `answers ${type ?? 'no content type'}, not a CSV`;
   const [header, row] = csvRecords(body, 2);
+  if (header === null || row === null)
+    return `has a quote out of place in its ${header === null ? 'header' : 'first row'}`;
   if (!header) return body.trim() ? 'breaks off in its header' : 'is empty';
   // Column by column: one quoted cell with all the names in it is not a header.
   const columns = CONTRACTS_CSV_COLUMNS.length;
@@ -500,9 +515,11 @@ async function readPage(fetchImpl, url, readBody, timeoutMs = REQUEST_TIMEOUT_MS
 
 /**
  * What one page shows. `failure`: retried, then a failure. `unproven`: retried, then a warning (D1 refused
- * the footer's read). `stale`: a warning at once, retrying does not change an edge copy. `proved`: the build
- * and the generation match. `built`: the build matches and no generation is being compared. `limited`: the
- * rate limiter refused the request, which says nothing about the page.
+ * the footer's read or another optional one). `incomplete`: the page says that data it is made of is missing,
+ * which the generation does not show; retried, then a failure with --strict and a warning otherwise. `stale`: a
+ * warning at once, retrying does not change an edge copy. `proved`: the build and the generation match. `built`:
+ * the build matches and no generation is being compared. `limited`: the rate limiter refused the request, which
+ * says nothing about the page.
  */
 export function judgePage(page, commit, generation) {
   if (page.error) return { failure: `request failed: ${page.error}` };
@@ -517,6 +534,12 @@ export function judgePage(page, commit, generation) {
       failure: `rendered by build ${page.version ?? 'unknown'}, not ${commit} (X-Edge-Cache: ${page.edge})`,
     };
   if (generation === null) return { built: true };
+  const proved = page.generation === generation;
+  if (page.degraded === 'data' && (proved || !page.generation))
+    return {
+      proved,
+      incomplete: `says that data it is made of is missing (X-Sigma-Degraded: data), though /health reports the published generation ${generation}`,
+    };
   if (!page.generation)
     return page.degraded
       ? {
@@ -525,7 +548,9 @@ export function judgePage(page, commit, generation) {
       : {
           failure: `names no data generation, /health says ${generation} (X-Edge-Cache: ${page.edge})`,
         };
-  if (page.generation === generation) return { proved: true };
+  if (proved && page.degraded)
+    return { proved, unproven: `rendered without its ${page.degraded} (D1 refused the read)` };
+  if (proved) return { proved };
   const order = compareGenerations(page.generation, generation);
   if (order === null)
     return {
@@ -577,9 +602,9 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
       const found = verdict.failure || verdict.limited ? null : problem(page);
       if (typeof found === 'string') verdict = { failure: found };
       else if (found) verdict = found;
-      if (!verdict.failure && !verdict.unproven && !verdict.limited) break;
+      if (!verdict.failure && !verdict.unproven && !verdict.incomplete && !verdict.limited) break;
       if (attempt === attempts) break;
-      if (found && contentRepeats-- <= 0) break;
+      if ((found || verdict.incomplete) && contentRepeats-- <= 0) break;
       if (verdict.limited || page.retryAfter) {
         if (waits-- <= 0) break;
         await sleep(Math.max(intervalMs, retryAfterMs(page.retryAfter)));
@@ -589,16 +614,16 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
       if (health.body?.status === 'ok' && health.body.data?.generation)
         current = health.body.data.generation;
     }
+    if (verdict.proved) proved++;
     if (verdict.failure) failures.push(`${name}: ${verdict.failure}`);
     else if (verdict.limited) (strict ? failures : warnings).push(`${name}: ${verdict.limited}`);
+    else if (verdict.incomplete)
+      (strict ? failures : warnings).push(`${name}: ${verdict.incomplete}`);
     else if (verdict.unproven) warnings.push(`${name}: ${verdict.unproven}`);
     else if (verdict.unconfirmed)
       (strict ? failures : warnings).push(`${name}: ${verdict.unconfirmed}`);
     else if (verdict.stale) warnings.push(`${name}: ${verdict.stale}`);
-    else {
-      if (verdict.proved) proved++;
-      passed.push(`${name} (${page.edge})`);
-    }
+    else passed.push(`${name} (${page.edge})`);
     return verdict.failure || verdict.limited || verdict.unconfirmed ? null : page;
   }
 
@@ -608,7 +633,7 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
       path,
       path,
       path.endsWith('.data')
-        ? { read: releaseBody, problem: () => null }
+        ? { read: readText, problem: (page) => (page.body.trim() ? null : 'is empty') }
         : {
             read: readText,
             problem: (page) =>
