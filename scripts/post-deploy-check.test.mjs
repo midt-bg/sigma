@@ -11,9 +11,11 @@ import {
   cspProblem,
   csvRecords,
   DEFAULT_PATHS,
+  ERROR_HEADINGS,
   ERROR_TITLES,
   judgeHealth,
   listedContract,
+  PAGE_HEADINGS,
   PAGE_TITLES,
   parseArgs,
   REQUEST_TIMEOUT_MS,
@@ -66,7 +68,21 @@ const LIST = html(
   `<h1>Договори</h1><table><tr><th>Договор</th></tr>${row('e2e-01', 'Доставка на „тестови“ материали &amp; уреди')}</table>`,
 );
 const CONTRACT_PATH = '/contracts/e2e-01';
-const SEARCH_PATH = `/search?q=${encodeURIComponent('доставка тестови материали уреди')}`;
+const searchPath = (query) => `/search?q=${encodeURIComponent(query)}`;
+const SEARCH_PATH = searchPath('доставка тестови материали уреди');
+/** The page of a contract, as its route writes it: the subject, the two parties and the facts. */
+const contractPage = (subject, authority = '999000155') =>
+  html(
+    `${subject} — СИГМА`,
+    `<h1 class="t-md">${subject}</h1><p>между <a href="/authorities/${authority}">Община Тест</a> и ` +
+      '<a href="/companies/999000113">ТЕСТ ГРУП ЕООД</a></p>' +
+      '<section class="section" aria-labelledby="facts"><h2 id="facts">Подробности</h2></section>',
+  );
+/** The page of a search, with a result for a contract unless `results` says otherwise. */
+const searchPage = (
+  query,
+  results = '<section class="results-group"><a class="result" href="/contracts/e2e-07" data-discover="true">Договор</a></section>',
+) => html(`Търсене: „${query}“ — СИГМА`, `<h1>${query}</h1>${results}`);
 const CSV_PATH = '/contracts.csv?authority=999000155&bidder=999000113';
 const CSV_HEADER = `\uFEFF${CONTRACTS_CSV_COLUMNS.join(',')}\n`;
 const CSV_ROW = `e2e-01,"Доставка, на ""тестови""\nматериали"${','.repeat(CONTRACTS_CSV_COLUMNS.length - 2)}\n`;
@@ -77,11 +93,12 @@ function healthy(path) {
   if (path.startsWith('/contracts.csv')) return [CSV_HEADER + CSV_ROW, 'text/csv; charset=utf-8'];
   const page = (body) => [body, 'text/html; charset=utf-8'];
   if (path === '/contracts') return page(LIST);
-  if (path.startsWith('/contracts/'))
-    return page(html('Договор — СИГМА', `<h1>${SUBJECT.replace('&', '&amp;')}</h1>`));
+  if (path.startsWith('/contracts/')) return page(contractPage(SUBJECT.replace('&', '&amp;')));
   if (path.startsWith('/search'))
-    return page(html('Търсене — СИГМА', `<h1>Търсене</h1><a href="/contracts/e2e-07">Договор</a>`));
-  return page(html(PAGE_TITLES[path] ?? 'Страница — СИГМА', '<h1>Заглавие</h1>'));
+    return page(searchPage(new URL(path, BASE).searchParams.get('q')));
+  return page(
+    html(PAGE_TITLES[path] ?? 'Страница — СИГМА', `<h1>${PAGE_HEADINGS[path] ?? 'Заглавие'}</h1>`),
+  );
 }
 
 /**
@@ -642,6 +659,20 @@ test('parseArgs refuses what it cannot check', () => {
   assert.throws(() => parseArgs([BASE, '--commit', SHA, '--timeout', 'soon']), /seconds/);
   assert.throws(() => parseArgs([BASE, '--commit', SHA, '--built-at']), /--built-at needs a value/);
   assert.throws(() => parseArgs([BASE, '--commit', SHA, '--bogus']), /unknown option --bogus/);
+  const once = {
+    '--commit': [SHA],
+    '--built-at': ['2000-05-01T00:00:00Z'],
+    '--data-version': ['4'],
+    '--timeout': ['30'],
+    '--strict': [],
+  };
+  const all = Object.entries(once).flat(2);
+  for (const [name, value] of Object.entries(once))
+    assert.throws(
+      () => parseArgs([BASE, ...all, name, ...value]),
+      new RegExp(`${name} is given more than once`),
+    );
+  assert.deepEqual(parseArgs([BASE, ...all, '--path', '/', '--path', '/map']).paths, ['/', '/map']);
   assert.throws(
     () => parseArgs([BASE, 'https://other.example', '--commit', SHA]),
     /unexpected argument/,
@@ -720,8 +751,32 @@ test('a missing or weakened Content-Security-Policy fails', async () => {
   assert.deepEqual(await failuresWith(CONTRACT_PATH, { 'Content-Security-Policy': null }), [
     'contract page: has no Content-Security-Policy',
   ]);
-  // The policy of a page that is not stored at the edge.
-  assert.equal(cspProblem(CSP.replace(/'sha256-[^']*'/, "'nonce-c3ludGhldGlj'")), null);
+});
+
+test('a page stored at the edge must name hashes, never a nonce', async () => {
+  const nonce = CSP.replace(/'sha256-[^']*'/, "'nonce-c3ludGhldGlj'");
+  const both = CSP.replace("script-src 'self'", "script-src 'self' 'nonce-c3ludGhldGlj'");
+  const problem =
+    '/analytics: is stored at the edge with a nonce in its Content-Security-Policy, the same for every visitor, not with hashes';
+  for (const edge of ['HIT', 'MISS'])
+    for (const policy of [nonce, both])
+      assert.deepEqual(
+        await failuresWith('/analytics', {
+          'Content-Security-Policy': policy,
+          'X-Edge-Cache': edge,
+        }),
+        [problem],
+      );
+  // A page that is rendered for each request and not stored has a nonce of its own.
+  assert.equal(cspProblem(nonce, 'BYPASS'), null);
+  assert.equal(cspProblem(CSP, 'HIT'), null);
+  assert.deepEqual(
+    await failuresWith('/analytics', {
+      'Content-Security-Policy': nonce,
+      'X-Edge-Cache': 'BYPASS',
+    }),
+    [],
+  );
 });
 
 test('what is wrong with every page is waited out once, not page by page', async () => {
@@ -746,6 +801,12 @@ test('an empty, cut, foreign or error page with status 200 fails', async () => {
       'is the error page „Грешка — СИГМА“ with status 200',
     ],
     [html('Just a moment', '<h1>…</h1>'), 'is titled „Just a moment“, not „Компании — СИГМА“'],
+    // The error boundary, or another page, under the title of the right one.
+    ...ERROR_HEADINGS.map((heading) => [
+      html(PAGE_TITLES['/companies'], `<h1>${heading}</h1>`),
+      `is the error page „${heading}“ with status 200`,
+    ]),
+    [html(PAGE_TITLES['/companies'], '<h1>Договори</h1>'), 'is headed „Договори“, not „Компании“'],
   ];
   for (const [body, problem] of cases)
     assert.deepEqual(await failuresWith('/companies', { body }), [`/companies: ${problem}`]);
@@ -755,7 +816,7 @@ test('an empty, cut, foreign or error page with status 200 fails', async () => {
 });
 
 test('the contract page must be the one the list shows', async () => {
-  const other = html('Друг — СИГМА', '<h1>Друг договор</h1>');
+  const other = contractPage('Друг договор');
   assert.deepEqual(await failuresWith(CONTRACT_PATH, { body: other }), [
     'contract page: is not headed by the subject /contracts shows for it',
   ]);
@@ -764,20 +825,79 @@ test('the contract page must be the one the list shows', async () => {
     await failuresWith(CONTRACT_PATH, { body: html(ERROR_TITLES[0], '<h1>Няма</h1>') }),
     ['contract page: is the error page „Страницата не е намерена — СИГМА“ with status 200'],
   );
-  // A list cached before a refresh may show the subject as it was.
-  const { failures } = await runDefault((path) => {
-    if (path === '/contracts')
-      return { 'X-Sigma-Generation': '2000-05-30 04:05:06', 'X-Edge-Cache': 'HIT' };
-    return path === CONTRACT_PATH ? { body: other } : {};
-  });
-  assert.deepEqual(failures, []);
+  // The right title does not make an error page, or any other, the page of a contract.
+  const titled = (heading) => ({ body: html(`${SUBJECT} — СИГМА`, `<h1>${heading}</h1>`) });
+  assert.deepEqual(await failuresWith(CONTRACT_PATH, titled('Възникна грешка')), [
+    'contract page: is the error page „Възникна грешка“ with status 200',
+  ]);
+  assert.deepEqual(await failuresWith(CONTRACT_PATH, titled('Договори')), [
+    'contract page: does not show the facts of a contract',
+  ]);
 });
 
-test('a search that finds nothing for a listed contract fails', async () => {
-  const body = html('Търсене — СИГМА', '<h1>доставка</h1><a href="/contracts">Договори</a>');
-  assert.deepEqual(await failuresWith(SEARCH_PATH, { body }), [
-    'search: finds no contract for words from the subject of one that /contracts shows',
-  ]);
+const OLD_COPY = { 'X-Sigma-Generation': '2000-05-30 04:05:06', 'X-Edge-Cache': 'HIT' };
+const QUERY = new URL(SEARCH_PATH, BASE).searchParams.get('q');
+const NOTHING = '<p>Нищо не намерихме</p>';
+const NOT_FOUND = 'search: finds no contract for words from the subject of one that the site shows';
+const NOT_CONFIRMED =
+  'search: finds no contract for words from the subject of one, but the subject was read from a page of another data generation, so the search is not confirmed';
+
+test('a list cached before a refresh corrected the subject does not fail a sound search', async () => {
+  const corrected = searchPath('ремонт училище');
+  // The index holds the corrected subject only.
+  const page = (path) => {
+    if (path === '/contracts') return OLD_COPY;
+    if (path === CONTRACT_PATH) return { body: contractPage('Ремонт на училище') };
+    if (path.startsWith('/search') && path !== corrected)
+      return { body: searchPage(QUERY, NOTHING) };
+    return {};
+  };
+  const { failures, warnings, requests } = await runDefault(page);
+  assert.deepEqual(failures, []);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^\/contracts: an edge copy of this build from before the refresh/);
+  assert.deepEqual(
+    requests.filter((path) => path.startsWith('/search')),
+    [corrected],
+  );
+});
+
+test('another subject and another party on a page of another generation is not confirmed', async () => {
+  const { failures, warnings } = await runDefault((path) => {
+    if (path === '/contracts') return OLD_COPY;
+    return path === CONTRACT_PATH ? { body: contractPage('Друг договор', '999000166') } : {};
+  });
+  assert.deepEqual(failures, []);
+  assert.match(warnings[1], /^contract page: shows another subject .* not confirmed/);
+});
+
+test('a search that finds nothing fails only against a page of its own generation', async () => {
+  const nothing = { body: searchPage(QUERY, NOTHING) };
+  assert.deepEqual(await failuresWith(SEARCH_PATH, nothing), [NOT_FOUND]);
+  // Links to contracts that are not results do not count.
+  const links = searchPage(QUERY, '<a href="/contracts/e2e-01">Договор</a>');
+  assert.deepEqual(await failuresWith(SEARCH_PATH, { body: links }), [NOT_FOUND]);
+  // The page of the contract is the old copy: its subject may no longer be in the index.
+  const { failures, warnings, requests } = await runDefault((path) => {
+    if (path === CONTRACT_PATH) return OLD_COPY;
+    return path === SEARCH_PATH ? nothing : {};
+  });
+  assert.deepEqual(failures, []);
+  assert.equal(warnings.at(-1), NOT_CONFIRMED);
+  // Asking again does not make the two pages of one generation.
+  assert.equal(requests.filter((path) => path === SEARCH_PATH).length, 1);
+});
+
+test('another page in the place of the search fails', async () => {
+  const problem = 'search: is not the page with the results for the words that were searched';
+  const title = `Търсене: „${QUERY}“ — СИГМА`;
+  for (const body of [
+    LIST,
+    LIST.replace(PAGE_TITLES['/contracts'], title),
+    searchPage('други думи'),
+    html('Търсене — СИГМА', '<h1>Търсене</h1>'),
+  ])
+    assert.deepEqual(await failuresWith(SEARCH_PATH, { body }), [problem]);
 });
 
 test('a broken CSV fails', async () => {
@@ -800,6 +920,19 @@ test('a broken CSV fails', async () => {
     [
       { body: CSV_HEADER + CSV_ROW.slice('e2e-01'.length) },
       `has a broken first row: ${CONTRACTS_CSV_COLUMNS.length} cells under ${CONTRACTS_CSV_COLUMNS.length} columns, no id`,
+    ],
+    // All the names in one quoted cell, and a row of one cell under it.
+    [
+      { body: `"${CONTRACTS_CSV_COLUMNS.join(',')}"\nxyz\n` },
+      'has another header than this code writes',
+    ],
+    [
+      { body: CSV_HEADER.replace('unp,subject', 'subject,unp') + CSV_ROW },
+      'has another header than this code writes',
+    ],
+    [
+      { body: `${CSV_HEADER}xyz\n` },
+      `has a broken first row: 1 cells under ${CONTRACTS_CSV_COLUMNS.length} columns`,
     ],
     [{ 'Content-Type': 'text/html' }, 'answers text/html, not a CSV'],
     [{ status: 500 }, 'HTTP 500'],
@@ -898,7 +1031,8 @@ test('nothing printed names the contract, its subject or its parties', async () 
 test('the listed contract is the first with a word to search for', () => {
   const found = listedContract(`<table>${row('a', '№ 5')}${row('b%2F1', 'Ремонт')}</table>`);
   assert.equal(found.path, '/contracts/b%2F1');
-  assert.equal(found.query, 'ремонт');
+  assert.equal(found.subject, 'Ремонт');
+  assert.deepEqual(found.parties, ['/authorities/999000155', '/companies/999000113']);
   assert.equal(listedContract('<table></table>'), null);
 });
 
@@ -915,4 +1049,21 @@ test('the expected titles are the ones the routes write', () => {
   assert.deepEqual([...new Set(errors.map(([, title]) => title))].sort(), [...ERROR_TITLES].sort());
   for (const path of DEFAULT_PATHS)
     assert.ok(path.endsWith('.data') || path in PAGE_TITLES, `${path} has no expected title`);
+});
+
+test('the content that is looked for is what the routes write', () => {
+  const read = (path) => readFileSync(new URL(`../apps/web/app/${path}`, import.meta.url), 'utf8');
+  assert.deepEqual(Object.keys(PAGE_HEADINGS), Object.keys(PAGE_TITLES));
+  for (const [path, heading] of Object.entries(PAGE_HEADINGS)) {
+    const route = read(`routes/${path.slice(1) || 'home'}.tsx`).replace(/<\/?em>/g, '');
+    assert.ok(route.includes(`title="${heading}"`) || route.includes(`${heading}\n`), heading);
+  }
+  const errors = [...read('lib/error-copy.ts').matchAll(/\btitle: '([^']+)'/g)];
+  assert.deepEqual(errors.map(([, title]) => title).sort(), [...ERROR_HEADINGS].sort());
+  assert.ok(read('routes/contract.tsx').includes('<Section id="facts"'));
+  assert.ok(read('components/ui.tsx').includes('<h2 id={id}>'));
+  const search = read('routes/search.tsx');
+  assert.ok(search.includes('`Търсене: „${q}“ — СИГМА`'));
+  assert.ok(search.includes("title={hasQuery ? typed : 'Търсене'}"));
+  assert.ok(search.includes('<Link to={h.href} className="result"'));
 });
