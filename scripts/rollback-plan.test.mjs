@@ -701,6 +701,70 @@ test('the runbook finds a link published again under the salt of any version', (
   }
 });
 
+test('a link stopped by a run that ended after the first list is still checked after the restore', () => {
+  const text = readFileSync(
+    new URL('../docs/runbooks/data-corruption.md', import.meta.url),
+    'utf8',
+  );
+  const again = runbookScript('data-corruption.md', 'suppressed-live');
+  const back = runbookScript('data-corruption.md', 'REPUBLISHED');
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE interest_links (link_key TEXT, status TEXT);
+    INSERT INTO interest_links VALUES ('a|1', 'suppressed'), ('b|2', 'published'), ('c|3', 'published')`);
+  // Both lists as the runbook reads them from the live slot: before the writes stop, and after the last run ended.
+  const read = (file) => {
+    const [, sql] = text.match(new RegExp(`"(SELECT [^"]*)" > \\.\\./${file}\\.json`));
+    return JSON.stringify([{ results: db.prepare(sql).all() }]);
+  };
+  const list = () => readFileSync(join(again.checkout, '../suppressed.json'), 'utf8');
+  try {
+    const first = read('suppressed');
+    again.write('../suppressed.json', first);
+    // The answer of a failed command: no rows to add, and the first list is left as it was.
+    for (const failed of ['', '{"error":{"text":"failed"}}']) {
+      again.write('../suppressed-live.json', failed);
+      assert.notEqual(again.look().status, 0);
+      assert.equal(list(), first);
+    }
+    // The run that was under way stops one link and lets go of the one stopped before.
+    db.exec(`UPDATE interest_links SET status = 'suppressed' WHERE link_key = 'b|2';
+      UPDATE interest_links SET status = 'published' WHERE link_key = 'a|1'`);
+    again.write('../suppressed-live.json', read('suppressed-live'));
+    assert.deepEqual(again.look(), { status: 0, out: 'first 1 now 1 all 2\n', err: '' });
+    assert.equal(list(), back.keys('a|1', 'b|2'));
+    assert.equal(again.look().out, 'first 2 now 1 all 2\n');
+
+    // The older slot publishes that link again and holds nothing stopped itself.
+    execFileSync('git', ['init', '-q'], { cwd: back.checkout });
+    back.write('scripts/cacbg/link-suppressions.jsonl', '');
+    back.write('../corrections.jsonl', '');
+    back.write('../suppressed-2.json', back.keys());
+    back.write(
+      '../published.json',
+      JSON.stringify([{ results: [{ link_key: 'b|2', status: 'published' }] }]),
+    );
+    back.write('../suppressed.json', first);
+    assert.equal(back.look('salt', '1').status, 0, 'the first list alone does not see it');
+    back.write('../suppressed.json', list());
+    assert.equal(back.look('salt', '1').status, 1);
+    assert.match(back.look('salt', '1').out, /^REPUBLISHED b\|2$/m);
+  } finally {
+    again.remove();
+    back.remove();
+  }
+  // It comes after the proof that nothing writes and before any way back, and an earlier check does not count.
+  const at = (part) => {
+    assert.equal(text.split(part).length, 2, part);
+    return text.indexOf(part);
+  };
+  const reading = at('### Накрая: прочетете спрените връзки отново');
+  assert.ok(at('4. **Докажете края на всеки процес, който пише в D1.**') < reading);
+  assert.ok(reading < at('## 3. Изберете път за връщане'));
+  assert.match(text, /успешен край и след това спрените връзки са \[прочетени отново\]/);
+  assert.match(text, /Сверка по раздел 3, направена преди това четене, не важи/);
+  assert.match(text, /общият `suppressed\.json` от края на раздел 2 е с 0 реда/);
+});
+
 test('a link withdrawn by hand leaves no sum in search, no named relative and no tie between companies', () => {
   const root = new URL('..', import.meta.url);
   const read = (path) => readFileSync(new URL(path, root), 'utf8');
