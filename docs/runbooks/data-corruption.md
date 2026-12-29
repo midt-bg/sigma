@@ -341,9 +341,12 @@ git log -p --since=<момент на копието, напр. 2026-01-31T05:00
    [проверката на CSV](release-rollback.md#проверка-на-csv-след-превключване).
 10. Проверете на сайта примерите, началната страница, един договор, една фирма, една институция и търсенето.
     Накрая докажете, че никоя оттеглена или коригирана връзка не е публикувана отново. Празен резултат от заявката в
-    стъпка 2 не го доказва. От checkout на внедрения SHA, със същите `SUPPRESSION_*`:
+    стъпка 2 не го доказва. Редът на корекция е еднократен и се трие след внедряването, затова корекциите се вземат от
+    историята на списъка. От пълен checkout на внедрения SHA, със същите `SUPPRESSION_*`:
 
     ```bash
+    git rev-parse --is-shallow-repository                  # false
+    git log -m -p --format= -- scripts/cacbg/link-corrections.jsonl | sed -n 's/^+{/{/p' > ../corrections.jsonl
     wrangler d1 execute <обслужван слот> --remote --json --command \
       "SELECT link_key FROM interest_links WHERE status = 'published'" > ../published.json
     node -e "
@@ -353,16 +356,19 @@ git log -p --since=<момент на копието, напр. 2026-01-31T05:00
       import('./scripts/cacbg/suppressions.mjs').then((m) => {
         const saved = new Set([...keys('../suppressed.json'), ...keys('../suppressed-2.json')]);
         const listed = new Set([...m.loadSuppressions('scripts/cacbg/link-suppressions.jsonl', salt),
-          ...m.loadCorrections('scripts/cacbg/link-corrections.jsonl', salt)].map((e) => e.fp));
+          ...m.loadCorrections('../corrections.jsonl', salt)].map((e) => e.fp));
         const published = keys('../published.json');
         const back = published.filter((key) => saved.has(key) || (listed.size > 0 && listed.has(m.fingerprint(key, salt))));
         for (const key of back) console.log('REPUBLISHED', key);
         if (back.length || published.length === 0) process.exitCode = 1;
-        console.log('published', published.length, 'back', back.length);
+        console.log('published', published.length, 'back', back.length, 'listed', listed.size);
       });"
     ```
 
     Минава само при изход 0, `back 0` и брой `published`, близък до обичайния. Нула публикувани също е грешка.
+    `listed` е броят на различните отпечатъци: сверете го с оттеглянията и корекциите, които водите. Грешка за
+    `key_version` значи запис под стара сол: сверете го на ръка със солта от неговата версия. Без пълна сверка не
+    връщайте графика.
     `REPUBLISHED` значи: спрете връзката по [related-persons-suppression.md](related-persons-suppression.md), не връщайте
     графика и повторете от стъпка 2.
 11. **Върнете графика.** Първо прочетете пак версията на `sigma-etl` и пуснете `listed` за нея, със същите
@@ -380,7 +386,8 @@ git log -p --since=<момент на копието, напр. 2026-01-31T05:00
     `registry_refresh_complete`. Тикът в 03 UTC не доказва нищо: в него може да няма събитие и при работещ график.
     Ако `etl_scheduled` липсва, вижте графика и грешките при стартиране; `/health` още ще показва `ok`.
 12. Запишете какво е станало, откога докога са били грешни публичните данни и какво би го хванало по-рано.
-    Изтрийте `../suppressed.json`, `../suppressed-2.json` и `../published.json`: в тях има ключове на лица.
+    Изтрийте `../suppressed.json`, `../suppressed-2.json`, `../published.json` и `../corrections.jsonl`: в тях има
+    ключове или отпечатъци на лица.
 
 ## Закъсняло обновяване
 
