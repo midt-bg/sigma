@@ -103,7 +103,8 @@ const pageData = (path) => {
 
 /** What a working site answers: the body and its content type. */
 function healthy(path) {
-  if (path.endsWith('.data')) return [pageData(path), 'text/x-script'];
+  const { pathname } = new URL(path, BASE);
+  if (pathname.endsWith('.data')) return [pageData(pathname), 'text/x-script'];
   if (path.startsWith('/contracts.csv')) return [CSV_HEADER + CSV_ROW, 'text/csv; charset=utf-8'];
   const page = (body) => [body, 'text/html; charset=utf-8'];
   if (path === '/contracts') return page(LIST);
@@ -519,11 +520,33 @@ test('data that the browser cannot use fails', async () => {
     assert.deepEqual(await failuresWith('/companies.data', answer), [
       `/companies.data: ${problem}`,
     ]);
-  // Another address given with --path: its route is not known here. What follows the first line is not read.
+  // Another address given with --path, whose route is not known here. What follows the first line is not read.
   const data = (body) => dataProblem({ type: 'text/x-script', body });
   assert.equal(data(`${good}P1:[1]\n`), null);
   assert.equal(data(routeData('routes/other', { _5: -5 })), null);
   assert.match(data(routeData('routes/other', { _12: 13 })), /^has an error in place/);
+});
+
+test('page data given with --path is told by its path, and must be the data of that page', async () => {
+  const other = { body: routeData('routes/other', { _5: 9 }) };
+  const read = (path, body) =>
+    runDefault(() => ({ body, 'Content-Type': 'text/x-script' }), { paths: [path] });
+  for (const [path, route] of [
+    ['/companies.data?year=2026', 'routes/companies'],
+    ['/persons/0a1b.data', 'routes/person'],
+    ['/companies/999000113.data?year=2026', 'routes/company'],
+    ['/authorities/999000155.data', 'routes/authority'],
+    ['/contracts/e2e-01.data', 'routes/contract'],
+    ['/companies.data?_routes=routes/companies', 'routes/companies'],
+  ]) {
+    assert.deepEqual((await read(path, routeData(route, { _5: 9 }))).failures, [], path);
+    assert.equal((await read(path, other.body)).failures[0], `${path}: has no data of ${route}`);
+  }
+  // Only what was asked for: the answer holds no other route.
+  const partial = '/contracts.data?_routes=root';
+  assert.deepEqual((await read(partial, other.body)).failures, []);
+  // A page stays a page when only its query ends so.
+  assert.deepEqual((await runDefault(() => ({}), { paths: ['/map?q=.data'] })).failures, []);
 });
 
 test('a page that does not answer 200 fails', async () => {

@@ -333,13 +333,34 @@ export function htmlProblem({ csp, edge, type, body }, { title, heading } = {}) 
   return null;
 }
 
-/** The route of a default `.data` address: its data stands under this name. */
+/** The route of a default `.data` address by its path: its data stands under this name. */
 const DATA_ROUTES = Object.fromEntries(
   DEFAULT_PATHS.filter((path) => path.endsWith('.data')).map((path) => [
     path,
     path === '/_root.data' ? 'routes/home' : `routes${path.slice(0, -'.data'.length)}`,
   ]),
 );
+
+/** The routes of the pages with an id, by the list they stand under. */
+const ITEM_ROUTES = {
+  authorities: 'routes/authority',
+  companies: 'routes/company',
+  contracts: 'routes/contract',
+  persons: 'routes/person',
+};
+
+/** The routes whose data the address asks for: those it names itself, or the root and the one of the page. */
+function dataRoutes({ pathname, searchParams }) {
+  const named = searchParams
+    .getAll('_routes')
+    .flatMap((names) => names.split(','))
+    .filter(Boolean);
+  if (named.length) return named;
+  const route =
+    DATA_ROUTES[pathname] ?? ITEM_ROUTES[/^\/([a-z]+)\/[^/]+\.data$/.exec(pathname)?.[1]];
+  // The route of any other address is not known here.
+  return route ? [route, 'root'] : ['root'];
+}
 
 /**
  * The entries of an object in the list React Router sends, by name: where each value stands in that list. The key
@@ -356,7 +377,7 @@ function entriesAt(list, place) {
  * and the values stand; a page that is moved to without a reload gets nothing else. Every route in it has either
  * `data` or `error`, and an error of one route comes with status 200 too.
  */
-export function dataProblem({ type, body }, route) {
+export function dataProblem({ type, body }, names = ['root']) {
   if (!body.trim()) return 'is empty';
   if (!/^text\/x-script\b/i.test(type ?? ''))
     return `answers ${type ?? 'no content type'}, not the data of a page`;
@@ -372,7 +393,7 @@ export function dataProblem({ type, body }, route) {
   for (const [name, at] of routes)
     if (entriesAt(list, at)?.has('error')) return `has an error in place of the data of ${name}`;
   // An empty object is no data either: the root and the routes of the default pages always name something.
-  for (const name of [...(route ? [route] : []), 'root'])
+  for (const name of names)
     if (!entriesAt(list, entriesAt(list, routes.get(name))?.get('data'))?.size)
       return `has no data of ${name}`;
   return null;
@@ -683,11 +704,12 @@ export async function checkPages(fetchImpl, base, commit, generation, paths, dep
 
   let list = null;
   for (const path of paths) {
+    const address = new URL(path, base);
     const page = await check(
       path,
       path,
-      path.endsWith('.data')
-        ? { read: readText, problem: (page) => dataProblem(page, DATA_ROUTES[path]) }
+      address.pathname.endsWith('.data')
+        ? { read: readText, problem: (page) => dataProblem(page, dataRoutes(address)) }
         : {
             read: readText,
             problem: (page) =>
