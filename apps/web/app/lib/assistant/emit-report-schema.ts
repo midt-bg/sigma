@@ -25,9 +25,13 @@ const ENTITY_KINDS = new Set(['company', 'authority', 'contract']);
 
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
-// row indices are 0-based, non-negative INTEGERS. A non-integer (1.5) slips bindReport's `row < length`
-// range check, then `rows[1.5]` is undefined and the slot silently binds null (review #80).
-const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+// Row indices are 0-based, non-negative INTEGERS. A non-integer (1.5) slips bindReport's `row < length`
+// range check, then `rows[1.5]` is undefined and the slot silently binds null (review #80). Some providers write
+// the arguments of a tool call as text, so „0“ is taken as well, only in the one form a number has.
+const rowIndex = (v: unknown): number | undefined => {
+  const n = isStr(v) && /^(?:0|[1-9]\d*)$/.test(v) ? Number(v) : v;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+};
 const isObj = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 const isFormat = (v: unknown): v is CellFormat => isStr(v) && FORMATS.has(v as CellFormat);
@@ -37,8 +41,25 @@ const isLink = (v: unknown): boolean =>
   v === undefined ||
   (isObj(v) && isStr(v.kind) && ENTITY_KINDS.has(v.kind) && isNonEmptyStr(v.idCol));
 
-function isCellRef(v: unknown): v is CellRef {
-  return isObj(v) && isNonEmptyStr(v.resultId) && isIndex(v.row) && isNonEmptyStr(v.col);
+/** What is wrong with a reference to a cell, so that the model corrects that and nothing else. */
+function refErrors(v: unknown): string[] {
+  if (!isObj(v)) return ['ref must be {resultId, row, col}'];
+  const errors: string[] = [];
+  if (!isNonEmptyStr(v.resultId)) errors.push('ref.resultId must be a non-empty string');
+  if (rowIndex(v.row) === undefined) errors.push('ref.row must be a whole number from 0');
+  if (!isNonEmptyStr(v.col)) errors.push('ref.col must be a non-empty string');
+  return errors;
+}
+
+/** The block with every ref.row as a number; the input stays as it was. Only for a block without errors. */
+function withRowNumbers(block: EmitBlock): EmitBlock {
+  const number = <T extends { ref: CellRef }>(item: T): T => ({
+    ...item,
+    ref: { ...item.ref, row: rowIndex(item.ref.row)! },
+  });
+  if (block.type === 'totals') return { ...block, items: block.items.map(number) };
+  if (block.type === 'facts') return { ...block, items: block.items.map(number) };
+  return block;
 }
 
 export type ShapeResult = { ok: true; value: EmitReportInput } | { ok: false; errors: string[] };
@@ -64,6 +85,14 @@ export function validateEmitShape(input: unknown): ShapeResult {
     const need = (cond: boolean, msg: string) => {
       if (!cond) errors.push(`${at} (${b.type as string}): ${msg}`);
     };
+    const needItems = (errorsOf: (item: Record<string, unknown>) => string[]) => {
+      need(Array.isArray(b.items) && b.items.length > 0, 'items must be a non-empty array');
+      if (!Array.isArray(b.items)) return;
+      b.items.forEach((item: unknown, j) => {
+        const wrong = isObj(item) ? [...errorsOf(item), ...refErrors(item.ref)] : ['not an object'];
+        need(wrong.length === 0, `items[${j}]: ${wrong.join('; ')}`);
+      });
+    };
     switch (b.type) {
       case 'text':
         need(isNonEmptyStr(b.md), 'md must be a non-empty string');
@@ -73,21 +102,13 @@ export function validateEmitShape(input: unknown): ShapeResult {
         need(isNonEmptyStr(b.md), 'md must be a non-empty string');
         break;
       case 'totals':
-        need(Array.isArray(b.items) && b.items.length > 0, 'items must be a non-empty array');
-        if (Array.isArray(b.items))
-          b.items.forEach((it, j) =>
-            need(
-              isObj(it) && isStr(it.label) && isCellRef(it.ref) && isFormat(it.format),
-              `items[${j}] needs {label, ref:{resultId,row,col}, format}`,
-            ),
-          );
+        needItems((it) => [
+          ...(isStr(it.label) ? [] : ['label must be a string']),
+          ...(isFormat(it.format) ? [] : [`format must be one of ${[...FORMATS].join(', ')}`]),
+        ]);
         break;
       case 'facts':
-        need(Array.isArray(b.items) && b.items.length > 0, 'items must be a non-empty array');
-        if (Array.isArray(b.items))
-          b.items.forEach((it, j) =>
-            need(isObj(it) && isStr(it.term) && isCellRef(it.ref), `items[${j}] needs {term, ref}`),
-          );
+        needItems((it) => (isStr(it.term) ? [] : ['term must be a string']));
         break;
       case 'table':
         need(isNonEmptyStr(b.resultId), 'resultId required');
@@ -129,7 +150,8 @@ export function validateEmitShape(input: unknown): ShapeResult {
   });
 
   if (errors.length) return { ok: false, errors };
-  return { ok: true, value: input as unknown as EmitReportInput };
+  const report = input as unknown as EmitReportInput;
+  return { ok: true, value: { ...report, blocks: report.blocks.map(withRowNumbers) } };
 }
 
 /** One example of every block. They tell the model the fields: without them it learns those only from the refusals

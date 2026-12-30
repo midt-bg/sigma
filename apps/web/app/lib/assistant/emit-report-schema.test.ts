@@ -106,6 +106,68 @@ describe('validateEmitShape', () => {
   });
 });
 
+describe('the row of a reference', () => {
+  const report = (row: unknown) => {
+    const ref = { resultId: 'R1', row, col: 'c' };
+    return {
+      title: 't',
+      question: 'q',
+      blocks: [
+        { type: 'totals', items: [{ label: 'x', ref, format: 'number' }] },
+        { type: 'facts', items: [{ term: 'x', ref, sub: 'y' }] },
+      ],
+    };
+  };
+
+  it('may come as text, and goes on as a number without a change to the input', () => {
+    for (const [row, number] of [
+      ['0', 0],
+      ['12', 12],
+      [String(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER],
+      [0, 0],
+      [12, 12],
+    ] as const) {
+      const input = report(row);
+      expect(validateEmitShape(input)).toEqual({ ok: true, value: report(number) });
+      expect(input).toEqual(report(row));
+    }
+  });
+
+  it('is refused in any other form, by its name', () => {
+    const wrong = ['', 'abc', ' 0 ', '0\n', '01', '+1', '-1', '-0', '1.5', '1e3', '0x1', '٣'];
+    for (const row of [
+      ...wrong,
+      String(Number.MAX_SAFE_INTEGER + 1),
+      Number.MAX_SAFE_INTEGER + 1,
+      ...[1.5, -1, Infinity, NaN, null, undefined, true, [0], {}],
+    ])
+      expect(validateEmitShape(report(row)), String(row)).toEqual({
+        ok: false,
+        errors: [
+          'block[0] (totals): items[0]: ref.row must be a whole number from 0',
+          'block[1] (facts): items[0]: ref.row must be a whole number from 0',
+        ],
+      });
+  });
+
+  it('is not blamed for what is wrong beside it', () => {
+    const blocks = [
+      { type: 'totals', items: [{ ref: { resultId: '', row: '0' }, format: 'pie' }] },
+      { type: 'facts', items: [{ ref: 'R1' }, 'x'] },
+    ];
+    expect(validateEmitShape({ title: 't', question: 'q', blocks })).toEqual({
+      ok: false,
+      errors: [
+        'block[0] (totals): items[0]: label must be a string; ' +
+          'format must be one of money, number, percent, date, text; ' +
+          'ref.resultId must be a non-empty string; ref.col must be a non-empty string',
+        'block[1] (facts): items[0]: term must be a string; ref must be {resultId, row, col}',
+        'block[1] (facts): items[1]: not an object',
+      ],
+    });
+  });
+});
+
 describe('a report without content', () => {
   it('is refused', () => {
     for (const blocks of [

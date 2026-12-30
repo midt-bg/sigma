@@ -212,6 +212,18 @@ describe('semantic_search', () => {
 });
 
 describe('finalizeReport', () => {
+  it('binds a cell whose row came as text', () => {
+    const c = ctx();
+    c.results.push({ handle: 'R1', columns: ['total_eur'], rows: [[1], [2124567]] });
+    const ref = { resultId: 'R1', row: '1', col: 'total_eur' };
+    const blocks = [{ type: 'totals', items: [{ label: 'Общо', ref, format: 'money' }] }];
+    expect(finalizeReport({ title: 'Общо', question: 'колко общо?', blocks }, c)).toMatchObject({
+      ok: true,
+      report: { blocks: [{ type: 'totals', items: [{ value: 2124567 }] }] },
+    });
+    expect(ref.row).toBe('1');
+  });
+
   it('binds a report from this turn’s retained results', () => {
     const c = ctx();
     c.results.push({ handle: 'R1', columns: ['total_eur'], rows: [[2124567]] });
