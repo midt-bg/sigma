@@ -19,7 +19,7 @@
 // deploy-independent and unit-testable; `env.VECTORIZE` satisfies VectorIndex as it is and `env.AI`
 // becomes an EmbeddingRunner in bindings.ts, so the compiler checks both against the real bindings.
 
-import { CANONICAL_QUERIES, DATA_TRAPS, TABLES } from './describe-schema';
+import { CANONICAL_QUERIES, DATA_TRAPS, SEARCH_KINDS, TABLES } from './describe-schema';
 
 export const EMBED_MODEL = '@cf/baai/bge-m3';
 export const EMBED_DIM = 1024;
@@ -30,8 +30,10 @@ export const MAX_EMBED_CHARS = 2048;
 // The two parts of the index. A vector is found only in the namespace it was written to, so whoever writes
 // takes the name from here, as the queries below do (issue #317). A namespace, unlike a metadata `filter`,
 // needs no metadata index and cannot silently match nothing for want of one. A new embedding
-// model takes a new version. Entities have no writer yet.
-export const SCHEMA_NS = 'schema-v1';
+// model takes a new version, and so does a dictionary that has lost a table: its old entries would stay in the
+// index and be offered to the model. Until the new version is filled, the prompt carries the whole dictionary.
+// Entities have no writer yet.
+export const SCHEMA_NS = 'schema-v2';
 export const ENTITY_NS = 'entity-v1';
 
 export interface EmbeddingRunner {
@@ -139,7 +141,8 @@ export interface SemanticHit {
   score: number;
 }
 
-/** Vector search over indexed entity/contract titles — complements the FTS keyword tool. */
+/** Vector search over indexed entity/contract titles — complements the FTS keyword tool. A hit of any other
+ *  kind, such as a person, does not reach the model, whatever the index holds. */
 export async function semanticSearch(
   ai: EmbeddingRunner,
   index: VectorIndex,
@@ -153,10 +156,12 @@ export async function semanticSearch(
     returnMetadata: 'all',
     namespace: ENTITY_NS,
   });
-  return matches.map((m) => ({
-    kind: String(m.metadata?.kind ?? ''),
-    ref: String(m.metadata?.ref ?? ''),
-    title: String(m.metadata?.title ?? ''),
-    score: m.score,
-  }));
+  return matches
+    .map((m) => ({
+      kind: String(m.metadata?.kind ?? ''),
+      ref: String(m.metadata?.ref ?? ''),
+      title: String(m.metadata?.title ?? ''),
+      score: m.score,
+    }))
+    .filter(({ kind }) => SEARCH_KINDS.some((allowed) => allowed === kind));
 }

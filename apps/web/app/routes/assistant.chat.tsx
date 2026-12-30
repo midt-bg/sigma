@@ -5,12 +5,15 @@
 import type { UIMessage } from 'ai';
 import { getDb } from '@sigma/db';
 import type { Route } from './+types/assistant.chat';
-import { resolveMaxSteps, runAssistant, type AgentEnv } from '../lib/assistant/agent';
+import { runAssistant, type AgentEnv } from '../lib/assistant/agent';
 import { embeddingRunnerFor } from '../lib/assistant/bindings';
 import { retrieveSchemaContext, type VectorIndex } from '../lib/assistant/rag';
-import { resolveRowsReadBudget, type ToolContext } from '../lib/assistant/tools';
+import type { ToolContext } from '../lib/assistant/tools';
 import { selectClientMessages } from '../lib/assistant/chat-input';
-import { hasModelQuota } from '../lib/assistant/model-quota';
+import { readFreshness } from '../lib/assistant/freshness';
+import { resolveRowsReadBudget } from '../lib/assistant/limit-setting';
+import { takeModelCall } from '../lib/assistant/model-quota';
+import { missingForAssistant } from '../lib/assistant/provisioning';
 import { firstPartyRejection } from '../lib/assistant/request-guard';
 import { logAssistantError, requestIdOf } from '../lib/assistant/log-safety';
 
@@ -95,29 +98,20 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
   }
 
   const env = context.cloudflare.env;
-  // Fail fast and CLEARLY if the model key is unprovisioned, rather than starting a turn that surfaces a
-  // generic mid-stream BgGPT 401 indistinguishable from a real outage (review #80).
-  if (!(env as unknown as AgentEnv).BGGPT_API_KEY) {
-    console.error('[assistant] BGGPT_API_KEY is not set — endpoint not provisioned');
-    return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
-  }
-  // Nor without a shared budget to count the calls against (issue #135).
-  if (!hasModelQuota(env as unknown as AgentEnv)) {
-    console.error(
-      '[assistant] BGGPT_DAILY_CALLS, BGGPT_RATE_LIMIT_RPM or REPORTS is missing or invalid — endpoint not provisioned',
-    );
-    return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
-  }
-  // Nor with a damaged per-turn limit: the default could be looser than what was meant.
+  // Fail fast and CLEARLY, rather than starting a turn that surfaces a generic mid-stream BgGPT 401
+  // indistinguishable from a real outage (review #80).
+  const missing = missingForAssistant(env);
   const rowsReadBudget = resolveRowsReadBudget(env.D1_ROWS_READ_BUDGET);
-  if (!rowsReadBudget || !resolveMaxSteps(env.MAX_STEPS)) {
-    console.error(
-      '[assistant] MAX_STEPS or D1_ROWS_READ_BUDGET is invalid — endpoint not provisioned',
-    );
+  if (missing) {
+    console.error(`[assistant] ${missing} — endpoint not provisioned`);
     return Response.json({ error: 'Асистентът все още не е конфигуриран.' }, { status: 503 });
   }
   // The types say both are bound; a local or half-provisioned Worker lacks them.
-  const ai = env.AI ? embeddingRunnerFor(env.AI) : undefined;
+  const ai = env.AI
+    ? embeddingRunnerFor(env.AI, () =>
+        takeModelCall(env, { signal: request.signal, of: 'embeddings' }),
+      )
+    : undefined;
   const vectorize: VectorIndex | undefined = env.VECTORIZE;
   // The latest user message text — used both to RAG-ground the prompt and as the server-authoritative
   // report question, so the model's echo can never smuggle an unbound number into the question slot
@@ -153,12 +147,26 @@ async function startTurn({ request, context }: Route.ActionArgs): Promise<Respon
     }
   }
 
+  // The dates of the data (best-effort): without them the model is told of none and cites none. A handle of its
+  // own, so that a retried read is logged under its own name.
+  let freshness: string | undefined;
+  try {
+    freshness = await readFreshness(
+      getDb(env, (error, attempt) =>
+        logAssistantError({ step: 'freshness', requestId, attempt }, error),
+      ),
+    );
+  } catch (error) {
+    logAssistantError({ step: 'freshness', requestId }, error);
+  }
+
   try {
     return await runAssistant({
       env: env as unknown as AgentEnv,
       ctx,
       messages,
       schemaContext,
+      freshness,
       abortSignal: request.signal,
     });
   } catch (error) {

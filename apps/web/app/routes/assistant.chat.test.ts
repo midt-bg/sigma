@@ -3,7 +3,7 @@ import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import { createRequestHandler, type AppLoadContext, type ServerBuild } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { throwingD1 } from '@sigma/test-support';
+import { fakeD1, throwingD1 } from '@sigma/test-support';
 
 // Every way a turn can fail, driven through React Router's own request handler, the real AI SDK loop
 // and the real D1 wrapper: each of them writes to the console by itself, which a test of our modules
@@ -21,6 +21,7 @@ vi.mock('@ai-sdk/openai', async (importActual) => {
 
 import * as route from './assistant.chat';
 import { EMBED_DIM } from '../lib/assistant/rag';
+import * as tools from '../lib/assistant/tools';
 import { memoryBucket } from '../lib/assistant/fixtures/memory-bucket';
 
 type DoStream = NonNullable<ConstructorParameters<typeof MockLanguageModelV3>[0]>['doStream'];
@@ -47,6 +48,12 @@ const build = {
   prerender: [],
   routeDiscovery: { mode: 'initial' },
 } as unknown as ServerBuild;
+
+/** Answers with the date of the data and fails on any other query. */
+const datedD1 = () =>
+  fakeD1([
+    { when: 'FROM data_freshness', all: [{ source: 'eop', as_of: '2033-04-05' }], first: null },
+  ]);
 
 const METHODS = ['debug', 'info', 'log', 'warn', 'error', 'trace', 'dir'] as const;
 let written: unknown[][];
@@ -76,7 +83,7 @@ async function send(env: Record<string, unknown>, path: string, signal?: AbortSi
       BGGPT_API_KEY: 'test',
       BGGPT_DAILY_CALLS: '100',
       REPORTS: memoryBucket().bucket,
-      DB: throwingD1().db,
+      DB: datedD1().db,
     },
     Object.getOwnPropertyDescriptors(env),
   );
@@ -205,18 +212,20 @@ describe('a failing assistant turn keeps the conversation out of the log', () =>
     ]);
   });
 
-  it('when D1 rejects the SQL, on every attempt', async () => {
+  it('when D1 rejects every query, on every attempt, and the turn goes on without the dates', async () => {
     const sql = "SELECT id FROM contracts WHERE contract_subject = 'Община Тест'";
     provider.model = answering(callTool('run_sql', JSON.stringify({ sql })), [finish('stop')]);
     const DB = throwingD1(new Error('D1_ERROR: near "Община Тест": syntax error: SQLITE_ERROR')).db;
     const { text } = await post({ DB });
     expect(text).toContain('Грешка при изпълнение на заявката.');
-    const facts = { step: 'run_sql', requestId: RAY, type: 'Error', code: 'd1_syntax_error' };
-    expect(safeLines()).toEqual([
-      { evt: 'assistant.error', attempt: 1, ...facts },
-      { evt: 'assistant.error', attempt: 2, ...facts },
-      { evt: 'assistant.error', ...facts },
-    ]);
+    const facts = { requestId: RAY, type: 'Error', code: 'd1_syntax_error' };
+    expect(safeLines()).toEqual(
+      ['freshness', 'run_sql'].flatMap((step) => [
+        { evt: 'assistant.error', attempt: 1, step, ...facts },
+        { evt: 'assistant.error', attempt: 2, step, ...facts },
+        { evt: 'assistant.error', step, ...facts },
+      ]),
+    );
   });
 
   it('when the embedding fails, in the RAG step and in the search tool', async () => {
@@ -296,7 +305,8 @@ it.each(['/assistant/chat', '/assistant/chat.data'])(
 describe('a stream that breaks off keeps the conversation from whoever reads it', () => {
   const event = (delta: object) =>
     `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`;
-  const TEXT = event({ content: 'Готово' });
+  // A sentence leaves the server once the next one begins (prose-guard.ts).
+  const TEXT = event({ content: 'Готово. С' });
   // No function name: the adapter throws an error that holds the whole fragment.
   const FRAGMENT = event({
     tool_calls: [
@@ -498,6 +508,7 @@ describe('the shared budget of model calls (issue #135)', () => {
     const fetchMock = answerWith(text, text);
     const AI = { run: vi.fn() };
     for (const wrong of [
+      { BGGPT_API_KEY: undefined },
       { BGGPT_DAILY_CALLS: undefined },
       { BGGPT_RATE_LIMIT_RPM: '1 ' },
       { REPORTS: undefined },
@@ -512,6 +523,17 @@ describe('the shared budget of model calls (issue #135)', () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(AI.run).not.toHaveBeenCalled();
+    // The log says which setting it was, by name alone.
+    const told = written.map(([line]) => String(line));
+    expect(told.filter((line) => line.includes('not provisioned'))).toEqual([
+      '[assistant] BGGPT_API_KEY is not set — endpoint not provisioned',
+      ...Array(3).fill(
+        '[assistant] BGGPT_DAILY_CALLS, BGGPT_RATE_LIMIT_RPM or REPORTS is missing or invalid — endpoint not provisioned',
+      ),
+      ...Array(4).fill(
+        '[assistant] MAX_STEPS or D1_ROWS_READ_BUDGET is invalid — endpoint not provisioned',
+      ),
+    ]);
   });
 
   it('counts every step and every retry', async () => {
@@ -520,6 +542,22 @@ describe('the shared budget of model calls (issue #135)', () => {
     expect((await post({ REPORTS: bucket })).text).toContain('Край.');
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(recorded(objects)).toEqual([4]);
+  });
+
+  it('counts the embeddings apart from the model, under the same cap', async () => {
+    const { bucket, objects } = memoryBucket();
+    const AI = {
+      run: vi.fn(async () => ({ data: [Array.from({ length: EMBED_DIM }, () => 0.1)] })),
+    };
+    answerWith(text, text);
+    for (const _ of [1, 2])
+      await post({ REPORTS: bucket, BGGPT_DAILY_CALLS: '1', AI, VECTORIZE: vectorize });
+    expect(AI.run).toHaveBeenCalledTimes(1);
+    expect(recorded(objects)).toEqual([1, 1]);
+    expect(safeLines()).toEqual([
+      expect.objectContaining({ step: 'schema_context', code: 'quota_day_spent' }),
+      expect.objectContaining({ step: 'stream', code: 'quota_day_spent' }),
+    ]);
   });
 
   it('refuses the step over the cap and leaves the finished report', async () => {
@@ -593,5 +631,38 @@ describe('the shared budget of model calls (issue #135)', () => {
     expect(body).toContain(DAY_SPENT);
     expect(body).not.toContain(REPORT_STAYS); // there is none
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('what a turn is given', () => {
+  const turn = async (env: Record<string, unknown>) => {
+    const model = answering([finish('stop')]);
+    provider.model = model;
+    await post(env);
+    return JSON.stringify(model.doStreamCalls[0]!.prompt[0]);
+  };
+
+  it('tells the model up to when the data goes, only when it could be read', async () => {
+    const line = 'СВЕЖЕСТ НА ДАННИТЕ: ЦАИС ЕОП: договори до 2033-04-05';
+    expect(await turn({})).toContain(line);
+    for (const DB of [
+      throwingD1().db,
+      fakeD1([{ when: 'data_freshness', all: [], first: null }]).db,
+    ])
+      expect(await turn({ DB })).not.toContain('СВЕЖЕСТ НА ДАННИТЕ');
+  });
+
+  it('hands the tools a database that refuses to write', async () => {
+    const run = vi.spyOn(tools.ASSISTANT_TOOLS[1]!, 'execute');
+    const sql = 'SELECT id FROM contracts';
+    provider.model = answering(callTool('run_sql', JSON.stringify({ sql })), [finish('stop')]);
+    const { db, calls } = datedD1();
+    await post({ DB: db });
+    const handle = run.mock.calls[0]![1].db;
+    const before = calls.length;
+    for (const write of ['UPDATE contracts SET amount_eur = 0', 'DROP TABLE contracts'])
+      await expect(async () => handle.prepare(write).run()).rejects.toThrow();
+    await expect(async () => handle.exec('DELETE FROM contracts')).rejects.toThrow();
+    expect(calls).toHaveLength(before);
   });
 });

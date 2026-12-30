@@ -3,7 +3,7 @@
 // The route starts a paid BgGPT turn. Without an origin check, a cross-site page can make a victim's
 // browser POST here with a CORS "simple" Content-Type (text/plain) — no preflight — spending a paid turn
 // and the victim's per-IP budget under the victim's IP: CSRF → denial-of-wallet. Two cheap, layered
-// checks block it without breaking the first-party dock (useChat posts same-origin JSON):
+// checks block it without breaking the first-party dock (conversation.ts posts same-origin JSON):
 //   1. Content-Type must be application/json. A cross-origin fetch with application/json is NOT a simple
 //      request, so the browser sends a preflight we never green-light; and a <form> POST cannot set
 //      application/json. This is the load-bearing check.

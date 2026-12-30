@@ -1,21 +1,55 @@
 // describe_schema — the curated data dictionary the model reads before writing any SQL.
 //
-// It is ALSO the allow-list the SQL guard enforces (`ALLOWED_TABLES`, sql-ast-guard.ts), so a table
-// listed here is a table the model can read. The line is drawn at what the site PUBLISHES, not at
-// whether a row names a person: the assistant is a better way to search what is already on the page,
-// and refusing it there would only make the same public fact harder to reach. `search_index` is
-// therefore listed — its rows are the profiles the site serves, 'official' and 'person' included.
-// What the site does not publish stays out at every route: `related_persons_internal` carries names
-// that are never shown (ADR-0032), and the guard's own test walks every way of reaching it.
+// It is ALSO the allow-list the SQL guard enforces (sql-ast-guard.ts), and everything a query returns goes to
+// an outside service: the provider of the model. So the line is drawn at what СИГМА shows about procurement.
+// A table is here only when the site shows it, and with the fields the site shows alone (PUBLIC_FIELDS): the
+// guard replaces each table by a projection of exactly those, also for `SELECT *`. A contact e-mail, a phone
+// or a street address is in the database and nowhere on the site, so the model cannot reach it either.
+// People are left out also where the site has a page about them: the assistant answers about procurement, not
+// about persons. `search_index` holds their profiles beside the companies, so its rows are limited as well
+// (PUBLIC_ROWS). Tables of persons and declarations are not listed at all; the guard's own test walks every
+// way of reaching one.
 //
 // Per spec §9 point 2 this is the highest-leverage prompt asset: a weak 27B writes correct SQL only
 // if the dictionary spells out the non-obvious traps it cannot guess. Getting `SUM(amount)` instead
 // of `SUM(amount_eur)` returns a garbage total attributed to АОП — defamation/disinfo by accident.
 // Grounded in packages/db/migrations/0000_init.sql; keep in sync when the schema changes.
 
-// Explicit assistant field contracts for the two procurement tables. The existing columns keep
-// their order and names for wildcard queries and report bindings.
-export const PUBLIC_PROCUREMENT_FIELDS = {
+/**
+ * The fields of every table that a query of the assistant can read, in this order for `SELECT *`. Each one is
+ * read by the queries behind the pages of the site (packages/db/src/queries), or is the recorded value behind a
+ * figure they show (`contracts.amount`) or the key of its own row (`amendments.id`). A new column of the
+ * database stays out until it is added here.
+ */
+export const PUBLIC_FIELDS = {
+  authorities: ['id', 'name', 'type_group', 'settlement', 'region', 'bulstat'],
+  tenders: [
+    'id',
+    'source_id',
+    'title',
+    'authority_id',
+    'cpv_code',
+    'cpv_description',
+    'estimated_value',
+    'currency',
+    'procedure_type',
+    'num_lots',
+    'published_at',
+    'start_date',
+    'end_date',
+    'eop_tender_id',
+  ],
+  lots: ['id', 'tender_id', 'title', 'cpv_code', 'estimated_value', 'value_currency'],
+  bidders: [
+    'id',
+    'name',
+    'kind',
+    'eik_normalized',
+    'eik_valid',
+    'ownership_kind',
+    'legal_form',
+    'settlement',
+  ],
   contracts: [
     'id',
     'tender_id',
@@ -34,7 +68,6 @@ export const PUBLIC_PROCUREMENT_FIELDS = {
     'value_flag',
     'date_flag',
     'amount_eur',
-    'fx_converted',
     'fx_rate',
     'signing_value_eur',
     'current_value_eur',
@@ -44,25 +77,18 @@ export const PUBLIC_PROCUREMENT_FIELDS = {
     'contract_subject',
     'eu_programme',
     'duration_days',
-    'winner_size',
-    'contractor_country',
     'bids_sme',
     'bids_rejected',
     'bids_non_eea',
     'subcontractor_eik',
     'subcontractor_name',
     'subcontract_value',
-    'eauction',
     'framework',
-    'accelerated',
-    'strategic',
-    'created_at',
     'current_value_currency',
     'ordering_unit_name',
   ],
   amendments: [
     'id',
-    'natural_key',
     'contract_number',
     'unp',
     'value_before',
@@ -72,19 +98,116 @@ export const PUBLIC_PROCUREMENT_FIELDS = {
     'published_at',
     'document_number',
     'description',
-    'source',
     'value_restated',
-    'value_treatment',
     'value_suspect',
-    'contract_number_raw',
-    'link_method',
   ],
+  authority_totals: [
+    'authority_id',
+    'name',
+    'type_group',
+    'settlement',
+    'region',
+    'spent_eur',
+    'contracts',
+    'suppliers',
+    'avg_eur',
+    'primary_sector',
+    'eu_eur',
+    'first_date',
+    'last_date',
+  ],
+  company_totals: [
+    'bidder_id',
+    'name',
+    'kind',
+    'ownership_kind',
+    'eik',
+    'eik_valid',
+    'settlement',
+    'won_eur',
+    'contracts',
+    'authorities',
+    'primary_sector',
+    'eu_eur',
+    'first_date',
+    'last_date',
+  ],
+  sector_totals: ['division', 'contracts', 'value_eur'],
+  home_totals: [
+    'contracts',
+    'value_eur',
+    'authorities',
+    'bidders',
+    'suspect',
+    'first_date',
+    'last_date',
+    'as_of',
+    'refreshed_at',
+  ],
+  facet_counts: ['facet', 'key', 'contracts', 'value_eur'],
+  contract_rollup: [
+    'procedure_type',
+    'eu',
+    'sector',
+    'one_offer',
+    'value_bucket',
+    'year',
+    'contracts',
+    'value_eur',
+    'unverified',
+  ],
+  flow_pairs: [
+    'authority_id',
+    'bidder_id',
+    'authority_name',
+    'bidder_name',
+    'bidder_kind',
+    'won_eur',
+    'contracts',
+  ],
+  search_index: ['kind', 'ref', 'title', 'ident', 'subtitle', 'amount'],
+  data_freshness: ['source', 'as_of', 'refreshed_at'],
 } as const;
 
-export type ProjectedProcurementTable = keyof typeof PUBLIC_PROCUREMENT_FIELDS;
+export type PublicTable = keyof typeof PUBLIC_FIELDS;
 
-function procurementColumns(table: ProjectedProcurementTable, notes: Record<string, string>) {
-  return PUBLIC_PROCUREMENT_FIELDS[table].map((field) => notes[field] ?? field).join(', ');
+/** Figures the contract page leaves blank because they are known to be counted twice: blank here as well. */
+const PUBLIC_VALUES: { [table in PublicTable]?: Record<string, string> } = {
+  contracts: {
+    current_value: "CASE WHEN value_flag = 'annex_total_suspect' THEN NULL ELSE current_value END",
+  },
+  amendments: {
+    value_after: 'CASE WHEN value_suspect = 1 THEN NULL ELSE value_after END',
+    value_delta: 'CASE WHEN value_suspect = 1 THEN NULL ELSE value_delta END',
+  },
+};
+
+/** The kinds of `search_index` that are about procurement. The others are profiles of natural persons. */
+export const SEARCH_KINDS = ['authority', 'company', 'contract'] as const;
+
+const PUBLIC_ROWS: { [table in PublicTable]?: string } = {
+  search_index: `kind IN (${SEARCH_KINDS.map((kind) => `'${kind}'`).join(', ')})`,
+};
+
+/** What stands for the table in every query of the assistant: its public fields and rows, and nothing else. */
+export function publicProjection(table: PublicTable): string {
+  const values = PUBLIC_VALUES[table];
+  const fields = PUBLIC_FIELDS[table].map((field) =>
+    values?.[field] ? `${values[field]} AS ${field}` : field,
+  );
+  const rows = PUBLIC_ROWS[table];
+  return `SELECT ${fields.join(', ')} FROM main.${table}${rows ? ` WHERE ${rows}` : ''}`;
+}
+
+export const isPublicTable = (name: string): name is PublicTable =>
+  Object.hasOwn(PUBLIC_FIELDS, name);
+
+function table(name: PublicTable, grain: string, notes: Record<string, string> = {}): TableDoc {
+  return {
+    name,
+    grain,
+    columns: PUBLIC_FIELDS[name].map((field) => notes[field] ?? field).join(', '),
+  };
 }
 
 // Imperative rules — stated as MUST/NEVER so the model treats them as hard constraints, not hints.
@@ -102,8 +225,7 @@ export const DATA_TRAPS: string[] = [
   "`tenders.procedure_type = 'неизвестна'` маркира СИНТЕТИЧНИ (само-договорни) преписки — " +
     'изключи ги при анализ на разпределението по процедура, освен ако нарочно ги искаш.',
   '`lots` са на grain по обособена позиция — не ги брой едно към едно срещу `contracts`.',
-  '`parties.ocid` НЕ Е УНП и никога не се join-ва като равно на УНП. УНП (`uniqueProcurementNumber`) ' +
-    'свързва `tenders`/`contracts`.',
+  'УНП (`tenders.source_id`) е номерът на процедурата; `amendments.unp` е същият номер.',
   'За класации/тотали предпочитай готовите rollup таблици (`authority_totals.spent_eur`, ' +
     '`company_totals.won_eur`) — те съвпадат с водещите числа на самия сайт.',
   'Свежест и обхват на данните идват от `data_freshness`; всяка справка цитира свежест по източник.',
@@ -116,113 +238,65 @@ export const DATA_TRAPS: string[] = [
 ];
 
 export interface TableDoc {
-  name: string;
+  name: PublicTable;
   grain: string;
   columns: string; // compact "col (note)" list — full DDL lives in the migration
 }
 
 export const TABLES: TableDoc[] = [
-  {
-    name: 'authorities',
-    grain: 'един възложител',
-    columns: 'id, name, type_group, settlement, region, bulstat',
-  },
-  {
-    name: 'tenders',
-    grain: 'една преписка/процедура',
-    columns:
-      "id, source_id (УНП), authority_id→authorities, cpv_code, cpv_description, procedure_type ('неизвестна'=синтетична)",
-  },
-  {
-    name: 'lots',
-    grain: 'обособена позиция',
-    columns: 'id, tender_id→tenders, cpv_code, value_amount',
-  },
-  {
-    name: 'bidders',
-    grain: 'един изпълнител',
-    columns:
-      "id, name, kind ('company'|'consortium'|'framework_parties' — страните по рамково споразумение, " +
-      'не обединение), eik_normalized, eik_valid',
-  },
-  {
-    name: 'contracts',
-    grain: 'един възложен договор (на ниво лот)',
-    columns: procurementColumns('contracts', {
-      tender_id: 'tender_id→tenders',
-      bidder_id: 'bidder_id→bidders',
-      amount: 'amount (за показване, в currency)',
-      amount_eur: 'amount_eur (каноничен EUR; сумирай с amount_eur IS NOT NULL)',
-      framework:
-        'framework (1 = поръчка по рамково споразумение; 2 = самото споразумение — таванът му е в ' +
-        'signing_value_eur, а amount_eur е NULL; таванът не се сумира)',
-    }),
-  },
-  {
-    name: 'amendments',
-    grain: 'един анекс',
-    columns: procurementColumns('amendments', {
-      unp: 'unp (УНП→tenders.source_id)',
-      contract_number: 'contract_number (за връзка с contracts използвай и УНП на процедурата)',
-    }),
-  },
-  {
-    name: 'parties',
-    grain: 'страна по OCDS преписка',
-    columns:
-      'party_key, eik, source, ocid (≠ УНП!), party_id, name, street_address, locality, ' +
-      'region_nuts, contact_email, contact_phone',
-  },
-  {
-    name: 'authority_totals',
-    grain: 'rollup на възложител',
-    columns:
-      'authority_id, name, region (NUTS3; NULL=неразпределени), spent_eur, contracts, suppliers, …',
-  },
-  {
-    name: 'company_totals',
-    grain: 'rollup на изпълнител',
-    columns: 'bidder_id, won_eur, contracts, authorities, …',
-  },
-  {
-    name: 'sector_totals',
-    grain: 'rollup по CPV раздел',
-    columns: 'division, value_eur, contracts',
-  },
-  {
-    name: 'home_totals',
-    grain: 'единичен ред — глобални суми',
-    columns: 'contracts, value_eur, authorities, bidders, suspect, as_of',
-  },
-  {
-    name: 'facet_counts',
-    grain: 'брой за филтър-фасет',
-    columns:
-      "facet ('procedure'|'eu'|'sector'|'year'|'single_offer'), key, contracts, value_eur (при 'single_offer': key 'known' = договорите с известен брой оферти, 'one' = тези с една оферта; value_eur — сумата на положителните стойности)",
-  },
-  {
-    name: 'contract_rollup',
-    grain: 'обобщение на списъка с договори за всяка комбинация от филтрите',
-    columns:
-      "procedure_type, eu, sector, one_offer, value_bucket, year ('(all)' = филтърът не е зададен), contracts, value_eur, unverified",
-  },
-  {
-    name: 'flow_pairs',
-    grain: 'поток възложител→изпълнител',
-    columns:
-      'authority_id, bidder_id, authority_name, bidder_name, bidder_kind, won_eur, contracts',
-  },
-  {
-    name: 'search_index',
-    grain: 'FTS5 индекс',
-    columns:
-      "kind ('authority'|'company'|'contract'|'official'|'person'), ref, title, ident, subtitle, amount UNINDEXED",
-  },
-  {
-    name: 'data_freshness',
-    grain: 'view — свежест/обхват',
-    columns: 'source, as_of, refreshed_at',
-  },
+  table('authorities', 'един възложител', { bulstat: 'bulstat (ЕИК)' }),
+  table('tenders', 'една преписка/процедура', {
+    source_id: 'source_id (УНП)',
+    authority_id: 'authority_id→authorities',
+    estimated_value: 'estimated_value (прогнозна стойност, в currency)',
+    procedure_type: "procedure_type ('неизвестна'=синтетична)",
+  }),
+  table('lots', 'обособена позиция', {
+    tender_id: 'tender_id→tenders',
+    estimated_value: 'estimated_value (прогнозна стойност, във value_currency)',
+  }),
+  table('bidders', 'един изпълнител', {
+    kind:
+      "kind ('company'|'consortium'|'framework_parties' — страните по рамково споразумение, " +
+      'не обединение)',
+    ownership_kind: "ownership_kind ('state'|'municipal'|'mixed'; NULL=не е публична собственост)",
+  }),
+  table('contracts', 'един възложен договор (на ниво лот)', {
+    tender_id: 'tender_id→tenders',
+    bidder_id: 'bidder_id→bidders',
+    amount: 'amount (за показване, в currency)',
+    amount_eur: 'amount_eur (каноничен EUR; сумирай с amount_eur IS NOT NULL)',
+    framework:
+      'framework (1 = поръчка по рамково споразумение; 2 = самото споразумение — таванът му е в ' +
+      'signing_value_eur, а amount_eur е NULL; таванът не се сумира)',
+  }),
+  table('amendments', 'един анекс', {
+    unp: 'unp (УНП→tenders.source_id)',
+    contract_number: 'contract_number (за връзка с contracts използвай и УНП на процедурата)',
+    value_suspect: 'value_suspect (1 = стойността след анекса е непотвърдена и е NULL)',
+  }),
+  table('authority_totals', 'rollup на възложител', {
+    authority_id: 'authority_id→authorities',
+    region: 'region (NUTS3; NULL=неразпределени)',
+  }),
+  table('company_totals', 'rollup на изпълнител', { bidder_id: 'bidder_id→bidders' }),
+  table('sector_totals', 'rollup по CPV раздел'),
+  table('home_totals', 'единичен ред — глобални суми'),
+  table('facet_counts', 'брой за филтър-фасет', {
+    facet: "facet ('procedure'|'eu'|'sector'|'year'|'single_offer')",
+    value_eur:
+      "value_eur (при 'single_offer': key 'known' = договорите с известен брой оферти, 'one' = тези с една оферта; value_eur — сумата на положителните стойности)",
+  }),
+  table('contract_rollup', 'обобщение на списъка с договори за всяка комбинация от филтрите', {
+    year: "year ('(all)' = филтърът не е зададен)",
+  }),
+  table('flow_pairs', 'поток възложител→изпълнител'),
+  table('search_index', 'търсене по име: възложители, изпълнители и договори', {
+    kind: `kind (${SEARCH_KINDS.map((kind) => `'${kind}'`).join('|')})`,
+    ref: 'ref (id на записа)',
+    ident: 'ident (ЕИК или УНП)',
+  }),
+  table('data_freshness', 'свежест/обхват по източник'),
 ];
 
 // Canonical example queries — the model adapts these rather than inventing joins from scratch.
@@ -281,6 +355,6 @@ export function describeSchema(): string {
     '# Речник на данните (чети преди да пишеш SQL)',
     '\n## Задължителни правила (капани в данните)\n' + traps,
     '\n## Таблици\n' + tables,
-    '\n## Канонични примерни заявки\n' + queries,
+    '\n## Канонични заявки\n' + queries,
   ].join('\n');
 }

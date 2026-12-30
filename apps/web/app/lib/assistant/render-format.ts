@@ -5,12 +5,16 @@
 // exactly like native pages (no design/format drift). Pure — reuses @sigma/shared formatters and the
 // @sigma/db link builder; unit-testable, no bindings. Consumed by the Phase-2 /reports/:id renderer.
 
-import { count, date, money, pct } from '@sigma/shared';
+import { count, date, decimal, money, pct } from '@sigma/shared';
 import { contractSlug, hrefForEntity } from '@sigma/db';
 // `asNumber` is the SHARED decimal-only coercion (defined in report-schema.ts and used by the binder). A
 // previous local copy here had to be kept byte-identical by hand to preserve the §9.1 "rendered value
 // equals cited cell" rule; importing the one definition removes that drift risk (review #80, follow-up).
 import { asNumber, type CellFormat, type EntityKind } from './report-schema';
+
+/** A number without a unit: a whole one in groups, an index such as 0,42 or 0,0042 with its fraction. */
+export const figure = (n: number | null): string =>
+  n === null || Number.isInteger(n) ? count(n) : decimal(n, Math.abs(n) < 0.1 ? 4 : 2);
 
 /**
  * Format a resolved cell by its hint, delegating to the site's shared formatters so units/magnitude
@@ -22,7 +26,7 @@ export function formatCell(value: string | number | null, format: CellFormat): s
     case 'money':
       return money(asNumber(value));
     case 'number':
-      return count(asNumber(value));
+      return figure(asNumber(value));
     case 'percent':
       return pct(asNumber(value));
     case 'date':

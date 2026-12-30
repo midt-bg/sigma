@@ -10,10 +10,10 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
-// The privacy notice and the accessibility statement are legal texts with their own review; the assistant
-// is switched off.
+// The privacy notice and the accessibility statement are legal texts with their own review; what
+// lib/assistant says to the model is not page copy, except in the two modules that the screen shows.
 const SKIP =
-  /\.test\.|test-support|\/assistant\/|routes\/privacy\.tsx$|routes\/accessibility\.tsx$/;
+  /\.test\.|test-support|\/lib\/assistant\/(?!conversation|ui-stream)|routes\/privacy\.tsx$|routes\/accessibility\.tsx$/;
 
 const RULES: Array<[string, RegExp]> = [
   ['straight quote in Bulgarian copy — use „…“', /"|&quot;/],

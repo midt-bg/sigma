@@ -34,7 +34,8 @@
 .ranked-bars li {
   border-bottom: 1px solid var(--rule-soft);
 }
-.ranked-bars a {
+.ranked-bars a,
+.ranked-bars .rb-row {
   position: relative;
   display: flex;
   align-items: baseline;

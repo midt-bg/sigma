@@ -16,31 +16,39 @@ import {
 import { buildSystemPrompt } from './system-prompt';
 import { EMIT_REPORT_JSON_SCHEMA } from './emit-report-schema';
 import { ASSISTANT_TOOLS, finalizeReport, type ToolContext } from './tools';
-import { limitSetting } from './limit-setting';
+import { resolveMaxSteps } from './limit-setting';
 import { logAssistantError, withSafeBody } from './log-safety';
 import { quotaMessage, takeModelCall, type ModelQuotaEnv } from './model-quota';
+import { withholdFigures } from './prose-guard';
 
 export interface AgentEnv extends ModelQuotaEnv {
   BGGPT_API_KEY: string;
-  AI_GATEWAY_BASE_URL?: string; // OpenAI-compatible AI Gateway passthrough; empty → api.bggpt.ai (§9.5)
+  AI_GATEWAY_BASE_URL?: string; // OpenAI-compatible AI Gateway passthrough; empty → DEFAULT_BASE_URL (§9.5)
   BGGPT_MODEL?: string;
   MAX_STEPS?: string;
 }
 
-const DEFAULT_MODEL = 'bggpt-gemma-3-27b-fp8';
-const DEFAULT_BASE_URL = 'https://api.bggpt.ai/v1';
-const DEFAULT_MAX_STEPS = 6;
-// Hard ceiling on the tool-loop length regardless of env, bounding worst-case BgGPT calls per turn.
-// `MAX_STEPS` is operator-supplied config — a huge value could otherwise uncap the loop. (review #80)
-const MAX_STEPS_CAP = 20;
+const DEFAULT_MODEL = 'bggpt-gemma4-31b-it-bg-gptq-w4a16';
+const DEFAULT_BASE_URL = 'https://api.mamay.ai/v1';
 
-/**
- * Resolve the tool-loop step budget from the (untrusted) env string: the default when it is not set, at most
- * MAX_STEPS_CAP, and undefined when it is damaged — then no turn may start.
- */
-export function resolveMaxSteps(raw: string | undefined): number | undefined {
-  const steps = limitSetting(raw, DEFAULT_MAX_STEPS);
-  return steps && Math.min(steps, MAX_STEPS_CAP);
+// What the provider needs in every request beyond the OpenAI protocol. Without a browser's User-Agent it
+// answers 403. The model marks its tool calls with special tokens, which must stay in the text for the
+// provider to find them, and it answers without a thinking phase.
+const USER_AGENT = 'Mozilla/5.0';
+const PROVIDER_FIELDS = {
+  skip_special_tokens: false,
+  chat_template_kwargs: { enable_thinking: false },
+};
+
+function forProvider(init: RequestInit = {}): RequestInit {
+  const headers = new Headers(init.headers);
+  headers.set('User-Agent', USER_AGENT); // the SDK has set its own
+  if (typeof init.body !== 'string') return { ...init, headers };
+  return {
+    ...init,
+    headers,
+    body: JSON.stringify({ ...JSON.parse(init.body), ...PROVIDER_FIELDS }),
+  };
 }
 
 // `.chat()` forces the chat-completions endpoint BgGPT speaks (not the OpenAI Responses API).
@@ -52,7 +60,7 @@ function buildModel(env: AgentEnv) {
     // any model added later all draw on the shared budget.
     fetch: async (input, init) => {
       await takeModelCall(env, { signal: init?.signal ?? undefined });
-      return fetch(input, init);
+      return fetch(input, forProvider(init));
     },
   });
   return provider.chat(env.BGGPT_MODEL || DEFAULT_MODEL);
@@ -124,6 +132,8 @@ export async function runAssistant(opts: RunAssistantOptions): Promise<Response>
     system: buildSystemPrompt({ schemaContext: opts.schemaContext, freshness: opts.freshness }),
     messages,
     tools: buildToolSet(opts.ctx),
+    toolChoice: 'auto',
+    experimental_transform: () => withholdFigures(opts.ctx.results),
     stopWhen: stepCountIs(maxSteps),
     // Bound worst-case resource use (review #80): cancel on client disconnect; one explicit retry
     // (the SDK default of 2 silently multiplies the per-step call count beyond the visible step cap), made

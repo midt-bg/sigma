@@ -181,17 +181,22 @@ describe('rag — embed mismatch and metadata mapping', () => {
     expect(out).toEqual(['chunk A']);
   });
 
-  it('semanticSearch maps hit metadata, defaulting missing fields to empty strings', async () => {
+  it('semanticSearch maps hit metadata and leaves out what is not about procurement', async () => {
     const hits = await semanticSearch(
       runner([vec()]),
       index([
         { id: 'e1', score: 0.7, metadata: { kind: 'company', ref: 'eik:1', title: 'Тест' } },
-        { id: 'e2', score: 0.5 }, // no metadata → defaults
+        { id: 'e2', score: 0.6, metadata: { kind: 'contract' } }, // the rest defaults to empty
+        { id: 'e3', score: 0.5 },
+        { id: 'e4', score: 0.5, metadata: { kind: 'person', ref: 'p:1', title: 'Лице' } },
+        { id: 'e5', score: 0.5, metadata: { kind: 'official', ref: 'p:2', title: 'Лице' } },
       ]),
       'заявка',
     );
-    expect(hits[0]).toEqual({ kind: 'company', ref: 'eik:1', title: 'Тест', score: 0.7 });
-    expect(hits[1]).toEqual({ kind: '', ref: '', title: '', score: 0.5 });
+    expect(hits).toEqual([
+      { kind: 'company', ref: 'eik:1', title: 'Тест', score: 0.7 },
+      { kind: 'contract', ref: '', title: '', score: 0.6 },
+    ]);
   });
 });
 

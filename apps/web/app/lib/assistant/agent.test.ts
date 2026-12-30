@@ -3,7 +3,7 @@ import { fakeD1 } from '@sigma/test-support';
 
 // agent.ts is thin Vercel-AI-SDK wiring. Mock the SDK and provider so the tests can assert the wiring
 // (model/base-URL resolution, tool-set assembly, stream Response + onError message) without a live
-// BgGPT call. resolveMaxSteps is pure and needs no mocks.
+// BgGPT call. The request as it leaves for the provider is in agent.request.test.ts.
 const { streamTextMock, createOpenAIMock, chatMock } = vi.hoisted(() => {
   const chatMock = vi.fn((model: string) => ({ model }));
   return {
@@ -21,30 +21,8 @@ vi.mock('ai', () => ({
   tool: (def: unknown) => def,
 }));
 
-import { resolveMaxSteps, runAssistant } from './agent';
+import { runAssistant } from './agent';
 import { ASSISTANT_TOOLS } from './tools';
-
-describe('resolveMaxSteps', () => {
-  it('uses the default only when the setting is absent', () => {
-    expect(resolveMaxSteps(undefined)).toBe(6);
-  });
-
-  it.each(['', ' ', 'abc', '0', '-4', '4.9', '1e9', 'Infinity', '0x10'])(
-    'has no answer for a damaged setting (%j)',
-    (raw) => {
-      expect(resolveMaxSteps(raw)).toBeUndefined();
-    },
-  );
-
-  it('clamps an over-large value to the hard ceiling (never uncaps BgGPT calls)', () => {
-    expect(resolveMaxSteps('9999')).toBe(20);
-  });
-
-  it('passes a sane in-range value through', () => {
-    expect(resolveMaxSteps('3')).toBe(3);
-    expect(resolveMaxSteps('20')).toBe(20);
-  });
-});
 
 describe('runAssistant (SDK wiring)', () => {
   // The SDK is mocked here; nothing in these tests may reach D1. A route-less double throws on
@@ -81,6 +59,7 @@ describe('runAssistant (SDK wiring)', () => {
     expect(chatMock).toHaveBeenCalledWith('custom-model');
     const opts = streamTextMock.mock.calls[0]![0];
     expect(opts.stopWhen).toEqual({ stopAt: 3 });
+    expect(opts.toolChoice).toBe('auto');
     expect(opts.maxRetries).toBe(1);
     expect(opts.maxOutputTokens).toBe(4096);
   });
@@ -94,11 +73,11 @@ describe('runAssistant (SDK wiring)', () => {
   it('falls back to the default base URL and model when env omits them', async () => {
     await runAssistant({ env: { BGGPT_API_KEY: 'k' }, ctx, messages: [] });
     expect(createOpenAIMock).toHaveBeenCalledWith({
-      baseURL: 'https://api.bggpt.ai/v1',
+      baseURL: 'https://api.mamay.ai/v1',
       apiKey: 'k',
       fetch: expect.any(Function),
     });
-    expect(chatMock).toHaveBeenCalledWith('bggpt-gemma-3-27b-fp8');
+    expect(chatMock).toHaveBeenCalledWith('bggpt-gemma4-31b-it-bg-gptq-w4a16');
   });
 
   it('assembles every registry tool plus the terminal emit_report tool', async () => {

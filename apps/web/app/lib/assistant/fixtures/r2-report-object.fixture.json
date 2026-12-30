@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "r_8Kx2pQ7mWvN4tLbZ9aHc3Yd",
   "createdAt": "2026-06-21T09:30:00.000Z",
-  "model": "bggpt-gemma-3-27b-fp8",
+  "model": "bggpt-gemma4-31b-it-bg-gptq-w4a16",
   "report": {
     "title": "Най-големи възложители по похарчено",
     "question": "Кои са най-големите възложители по похарчени средства?",

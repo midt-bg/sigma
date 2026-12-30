@@ -10,7 +10,7 @@
 // `SIGMA_DECLARATIONS_BUCKET`, `SIGMA_SHIP_ENV`, `SIGMA_D1_NAME`,
 // `SIGMA_CSV_CACHE_NAME`, `SIGMA_REPORTS_NAME`, `SIGMA_VECTORIZE_NAME`) explicitly override
 // resource names for alternate environments while leaving committed names unchanged when unset.
-// `SIGMA_ASSISTANT_DEMO_MODE=mock` turns the assistant demo on, in Dev alone (docs/deploy.md).
+// `SIGMA_BGGPT_DAILY_CALLS` sets the assistant's daily cap of model calls (docs/deploy.md).
 //
 // usage: node scripts/wrangler-render.mjs <path/to/wrangler.toml|jsonc>
 
@@ -63,7 +63,7 @@ if (!input) {
   process.exit(2);
 }
 
-const assistantDemoMode = assistantDemo(process.env.SIGMA_ASSISTANT_DEMO_MODE);
+const bggptDailyCalls = dailyCalls(process.env.SIGMA_BGGPT_DAILY_CALLS);
 
 const src = readFileSync(input, 'utf8');
 let out = src;
@@ -96,7 +96,7 @@ if (ext === '.json' || ext === '.jsonc') {
     vectorizeName: process.env.SIGMA_VECTORIZE_NAME || '',
     // Production is the committed config, so it renders exactly as before.
     shipEnv: process.env.SIGMA_SHIP_ENV === 'production' ? '' : process.env.SIGMA_SHIP_ENV || '',
-    assistantDemoMode,
+    bggptDailyCalls,
   };
   if (Object.values(names).some(Boolean)) {
     out = renderJson(out, names);
@@ -200,8 +200,7 @@ function renderJson(text, names) {
       binding.namespace_id = ids[binding.name];
     }
   }
-  if (names.assistantDemoMode)
-    obj.vars = { ...obj.vars, SIGMA_ASSISTANT_DEMO_MODE: names.assistantDemoMode };
+  if (names.bggptDailyCalls) obj.vars = { ...obj.vars, BGGPT_DAILY_CALLS: names.bggptDailyCalls };
   return `${JSON.stringify(obj, null, 2)}\n`;
 }
 
@@ -279,19 +278,16 @@ function etlSchedule(value) {
 }
 
 /**
- * SIGMA_ASSISTANT_DEMO_MODE: unset, the web config is rendered without the variable and the site has no demo;
- * `mock` shows the assistant demo with invented data. It is for Dev alone: any other value or environment is
- * refused, whichever config is being rendered.
+ * SIGMA_BGGPT_DAILY_CALLS: unset, the web config is rendered without BGGPT_DAILY_CALLS and the assistant is
+ * off; a positive integer becomes the site's daily cap of model calls. The rule is the one the site applies
+ * (`positiveInteger`, apps/web/app/lib/assistant/limit-setting.ts), so a value it would read as „not set" stops
+ * the deploy instead, whichever config is being rendered.
  */
-function assistantDemo(value) {
+function dailyCalls(value) {
   if (!value) return '';
-  if (value !== 'mock')
+  if (!/^[1-9]\d{0,8}$/.test(value))
     throw new Error(
-      `SIGMA_ASSISTANT_DEMO_MODE must be mock or unset, got ${JSON.stringify(value)}`,
-    );
-  if (process.env.SIGMA_SHIP_ENV !== 'dev')
-    throw new Error(
-      `SIGMA_ASSISTANT_DEMO_MODE is for SIGMA_SHIP_ENV=dev only, got ${JSON.stringify(process.env.SIGMA_SHIP_ENV ?? '')}`,
+      `SIGMA_BGGPT_DAILY_CALLS must be a positive integer of up to nine digits or unset, got ${JSON.stringify(value)}`,
     );
   return value;
 }

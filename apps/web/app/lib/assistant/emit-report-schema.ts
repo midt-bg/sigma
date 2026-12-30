@@ -7,7 +7,7 @@
 // The JSON Schema is the contract handed to the model via the tool definition (the AI SDK can take a
 // zod schema or this JSON Schema). Pure — no deps/bindings.
 
-import type { CellFormat, CellRef, EmitReportInput } from './report-schema';
+import type { CellFormat, CellRef, EmitBlock, EmitReportInput } from './report-schema';
 
 const FORMATS = new Set<CellFormat>(['money', 'number', 'percent', 'date', 'text']);
 const BLOCK_TYPES = new Set([
@@ -53,6 +53,7 @@ export function validateEmitShape(input: unknown): ShapeResult {
     errors.push('blocks must be an array');
     return { ok: false, errors };
   }
+  if (input.blocks.length === 0) errors.push('blocks must not be empty');
 
   input.blocks.forEach((b, i) => {
     const at = `block[${i}]`;
@@ -65,14 +66,14 @@ export function validateEmitShape(input: unknown): ShapeResult {
     };
     switch (b.type) {
       case 'text':
-        need(isStr(b.md), 'md must be a string');
+        need(isNonEmptyStr(b.md), 'md must be a non-empty string');
         break;
       case 'callout':
         need(isNonEmptyStr(b.title), 'title required');
-        need(isStr(b.md), 'md must be a string');
+        need(isNonEmptyStr(b.md), 'md must be a non-empty string');
         break;
       case 'totals':
-        need(Array.isArray(b.items), 'items must be an array');
+        need(Array.isArray(b.items) && b.items.length > 0, 'items must be a non-empty array');
         if (Array.isArray(b.items))
           b.items.forEach((it, j) =>
             need(
@@ -82,7 +83,7 @@ export function validateEmitShape(input: unknown): ShapeResult {
           );
         break;
       case 'facts':
-        need(Array.isArray(b.items), 'items must be an array');
+        need(Array.isArray(b.items) && b.items.length > 0, 'items must be a non-empty array');
         if (Array.isArray(b.items))
           b.items.forEach((it, j) =>
             need(isObj(it) && isStr(it.term) && isCellRef(it.ref), `items[${j}] needs {term, ref}`),
@@ -131,8 +132,47 @@ export function validateEmitShape(input: unknown): ShapeResult {
   return { ok: true, value: input as unknown as EmitReportInput };
 }
 
-// Model-facing contract for the emit_report tool. Kept pragmatic: it requires `type` and the common
-// shape; validateEmitShape enforces the strict per-type rules server-side.
+/** One example of every block. They tell the model the fields: without them it learns those only from the refusals
+ *  of validateEmitShape, and a turn has few steps. */
+export const BLOCK_EXAMPLES: { [T in EmitBlock['type']]: Extract<EmitBlock, { type: T }> } = {
+  text: { type: 'text', md: 'Отговорът с едно изречение, без числа.' },
+  totals: {
+    type: 'totals',
+    items: [
+      { label: 'Обща стойност', ref: { resultId: 'R1', row: 0, col: 'won_eur' }, format: 'money' },
+    ],
+  },
+  facts: {
+    type: 'facts',
+    items: [{ term: 'Първи по стойност', ref: { resultId: 'R1', row: 0, col: 'name' } }],
+  },
+  table: {
+    type: 'table',
+    resultId: 'R1',
+    columns: [
+      {
+        key: 'name',
+        header: 'Възложител',
+        format: 'text',
+        link: { kind: 'authority', idCol: 'id' },
+      },
+      { key: 'won_eur', header: 'Стойност', format: 'money' },
+    ],
+  },
+  bar: { type: 'bar', resultId: 'R1', labelCol: 'name', valueCol: 'won_eur' },
+  flows: {
+    type: 'flows',
+    resultId: 'R1',
+    fromCol: 'buyer',
+    toCol: 'supplier',
+    valueCol: 'won_eur',
+  },
+  timeseries: { type: 'timeseries', resultId: 'R1', periodCol: 'year', valueCol: 'won_eur' },
+  callout: { type: 'callout', title: 'Източник', md: 'Откъде са данните.' },
+};
+
+// Model-facing contract for the emit_report tool. The fields of a block are told by example, not by a schema of
+// alternatives, which the chat templates of open models often leave out; validateEmitShape enforces them.
 export const EMIT_REPORT_JSON_SCHEMA = {
   type: 'object',
   required: ['title', 'question', 'blocks'],
@@ -147,16 +187,17 @@ export const EMIT_REPORT_JSON_SCHEMA = {
       type: 'array',
       minItems: 1,
       description:
-        'Блокове на справката. Числата НЕ се пишат тук — препращат към резултатни хендъли (ref:{resultId,row,col}) или resultId+колони; сървърът свързва стойностите.',
+        'Блокове на справката. Числата НЕ се пишат тук — препращат към резултатни хендъли (ref:{resultId,row,col}) или resultId+колони; сървърът свързва стойностите. ' +
+        'Всеки вид блок има точно полетата от примера си; колоните са имената от твоя резултат, редовете се броят от 0. ' +
+        `format е ${[...FORMATS].join(' | ')} (money и flows са само за суми в евро, от колона с окончание _eur; percent е само за дял от 0 до 1: 0.25 се показва като 25%); link.kind е ${[...ENTITY_KINDS].join(' | ')} и не е задължителен. ` +
+        `Примери: ${Object.values(BLOCK_EXAMPLES)
+          .map((block) => JSON.stringify(block))
+          .join(' ')}`,
       items: {
         type: 'object',
         required: ['type'],
-        properties: {
-          type: {
-            enum: ['text', 'callout', 'totals', 'facts', 'table', 'bar', 'flows', 'timeseries'],
-          },
-        },
+        properties: { type: { enum: Object.keys(BLOCK_EXAMPLES) } },
       },
     },
   },
-} as const;
+};

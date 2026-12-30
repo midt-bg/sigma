@@ -22,7 +22,7 @@ export interface FlowsParams {
   top?: number;
 }
 
-interface PairRow {
+export interface PairRow {
   authority_id: string;
   bidder_id: string;
   authority_name: string;
@@ -87,7 +87,8 @@ function truncate(s: string, n = 30): string {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
-function buildSankey(pairs: PairRow[]): SankeyLayout {
+/** The drawing of any set of buyer → supplier pairs; the assistant draws its own with it. */
+export function buildSankey(pairs: PairRow[]): SankeyLayout {
   // Column node totals (each pair contributes to one authority + one company; both columns sum equal).
   const authAgg = new Map<string, { name: string; value: number }>();
   const compAgg = new Map<

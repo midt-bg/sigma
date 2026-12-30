@@ -9,6 +9,9 @@
 // two calls in the same second can cost one of them (README.md has the figures). It has to move to a
 // Durable Object before the assistant is opened to the public.
 //
+// Embeddings (Workers AI) have a count of their own under the same limits. In the count of the model they would
+// come within the same second as the question they are for, and R2 would refuse the question.
+//
 // The bucket also is for reports: a route that serves them must allow only their own prefix.
 //
 // Fails closed: no cap, a cap that is not a positive number, no bucket, a damaged count or a bucket that keeps failing all refuse the call. A call
@@ -113,10 +116,15 @@ async function inTime<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 /**
  * Takes one model call from the shared budget, or throws a ModelQuotaError. When `signal` aborts it throws
  * the reason and starts nothing more, so a visitor who has left does not go on spending the budget.
+ * `of` says which of the two budgets, the model's unless told otherwise.
  */
 export async function takeModelCall(
   env: ModelQuotaEnv,
-  { signal, wait = sleep }: { signal?: AbortSignal; wait?: typeof sleep } = {},
+  {
+    signal,
+    wait = sleep,
+    of = 'model',
+  }: { signal?: AbortSignal; wait?: typeof sleep; of?: 'model' | 'embeddings' } = {},
 ): Promise<void> {
   const limits = limitsOf(env);
   if (!limits) throw new ModelQuotaError('quota_unset');
@@ -131,7 +139,7 @@ export async function takeModelCall(
     try {
       const now = currentMinute();
       const day = now.slice(0, 10);
-      const key = `model-quota/${day}.json`;
+      const key = `model-quota/${of === 'model' ? '' : `${of}-`}${day}.json`;
       const stored = await inTime(bucket.get(key), signal);
       const count = stored
         ? parseCount(await inTime(stored.text(), signal), day)

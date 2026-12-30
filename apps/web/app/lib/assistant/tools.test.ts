@@ -5,13 +5,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { d1FromSqlite, fakeD1, throwingD1 } from '@sigma/test-support';
 import {
   ASSISTANT_TOOLS,
-  DEFAULT_ROWS_READ_BUDGET,
   finalizeReport,
   MAX_SERVICE_CALLS,
-  resolveRowsReadBudget,
   runTool,
   type ToolContext,
 } from './tools';
+import { DEFAULT_ROWS_READ_BUDGET } from './limit-setting';
+import { PUBLIC_FIELDS } from './describe-schema';
 
 function ctx(
   rows: Record<string, string | number | null>[] = [],
@@ -61,26 +61,16 @@ describe('run_sql', () => {
     expect(c.results[0]).toMatchObject({ handle: 'R1', columns: ['total_eur'], rows: [[2124567]] });
   });
 
-  it('keeps the released contract and amendment fields in model results and bound reports', async () => {
+  it('gives the public contract and amendment fields to the model and to the report', async () => {
     const db = new DatabaseSync(':memory:');
     try {
       const migrations = resolve(import.meta.dirname, '../../../../../packages/db/migrations');
-      const files = readdirSync(migrations)
+      for (const file of readdirSync(migrations)
         .filter((file) => file.endsWith('.sql'))
-        .sort();
-      for (const file of files.filter((file) => file.slice(0, 4) <= '0028')) {
+        .sort())
         db.exec(readFileSync(resolve(migrations, file), 'utf8'));
-      }
-      const releasedFields = (table: string) =>
-        db
-          .prepare(`PRAGMA table_info(${table})`)
-          .all()
-          .map((row) => String(row.name));
-      const contractFields = releasedFields('contracts');
-      const amendmentFields = releasedFields('amendments');
-      for (const file of files.filter((file) => file.slice(0, 4) > '0028')) {
-        db.exec(readFileSync(resolve(migrations, file), 'utf8'));
-      }
+      const contractFields = [...PUBLIC_FIELDS.contracts];
+      const amendmentFields = [...PUBLIC_FIELDS.amendments];
       db.exec(`
         INSERT INTO authorities (id, name) VALUES ('a:test', 'Test buyer');
         INSERT INTO bidders (id, name) VALUES ('b:test', 'Test supplier');
@@ -135,7 +125,7 @@ describe('run_sql', () => {
               resultId: 'R2',
               columns: [
                 { key: 'contract_number', header: 'Contract', format: 'text' },
-                { key: 'value_delta', header: 'Change', format: 'money' },
+                { key: 'value_delta', header: 'Change', format: 'number' },
               ],
             },
           ],
@@ -276,21 +266,6 @@ describe('finalizeReport', () => {
     );
     expect(out.ok).toBe(false);
   });
-});
-
-describe('resolveRowsReadBudget', () => {
-  it('defaults only when absent and clamps to the ceiling', () => {
-    expect(resolveRowsReadBudget(undefined)).toBe(DEFAULT_ROWS_READ_BUDGET);
-    expect(resolveRowsReadBudget('1000000')).toBe(1_000_000);
-    expect(resolveRowsReadBudget('999999999')).toBe(50_000_000);
-  });
-
-  it.each(['', '0', '-1', '5e6', '5 000 000', 'not-a-number'])(
-    'has no answer for a damaged setting (%j)',
-    (raw) => {
-      expect(resolveRowsReadBudget(raw)).toBeUndefined();
-    },
-  );
 });
 
 /**

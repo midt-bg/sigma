@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMIT_REPORT_JSON_SCHEMA, validateEmitShape } from './emit-report-schema';
+import { BLOCK_EXAMPLES, EMIT_REPORT_JSON_SCHEMA, validateEmitShape } from './emit-report-schema';
 
 describe('validateEmitShape', () => {
   it('accepts a well-formed report (refs not yet resolved — that is bindReport)', () => {
@@ -106,10 +106,33 @@ describe('validateEmitShape', () => {
   });
 });
 
+describe('a report without content', () => {
+  it('is refused', () => {
+    for (const blocks of [
+      [],
+      [{ type: 'text', md: ' ' }],
+      [{ type: 'callout', title: 'т', md: '' }],
+      [{ type: 'totals', items: [] }],
+      [{ type: 'facts', items: [] }],
+      [{ type: 'table', resultId: 'R1', columns: [] }],
+    ])
+      expect(validateEmitShape({ title: 't', question: 'q', blocks }).ok).toBe(false);
+  });
+});
+
 describe('EMIT_REPORT_JSON_SCHEMA', () => {
   it('is an object schema requiring title/question/blocks', () => {
     expect(EMIT_REPORT_JSON_SCHEMA.type).toBe('object');
     expect(EMIT_REPORT_JSON_SCHEMA.required).toEqual(['title', 'question', 'blocks']);
+  });
+
+  it('shows the model a valid example of every block', () => {
+    const { description, items } = EMIT_REPORT_JSON_SCHEMA.properties.blocks;
+    const blocks = Object.values(BLOCK_EXAMPLES);
+    expect(validateEmitShape({ title: 't', question: 'q', blocks })).toMatchObject({ ok: true });
+    expect(items.properties.type.enum).toHaveLength(8);
+    for (const type of items.properties.type.enum)
+      expect(description).toContain(`{"type":"${type}"`);
   });
 });
 

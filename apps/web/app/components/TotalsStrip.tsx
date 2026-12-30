@@ -16,8 +16,8 @@ export function TotalsStrip({
 }) {
   return (
     <dl className={className ? `totals ${className}` : 'totals'} aria-label={label}>
-      {totals.map((t) => (
-        <div className="cell" key={t.label}>
+      {totals.map((t, i) => (
+        <div className="cell" key={`${i}-${t.label}`}>
           <dt className="label">{t.label}</dt>
           <dd className="num">{t.num}</dd>
         </div>

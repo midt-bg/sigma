@@ -12,6 +12,7 @@
 export type AssistantStep =
   | 'request' // reading the request and preparing the turn
   | 'schema_context' // RAG grounding; the turn goes on with the full dictionary
+  | 'freshness' // the dates of the data; the turn goes on without them
   | 'start' // before the stream was handed back
   | 'stream' // the model call, or a tool call the SDK rejected
   | 'run_sql'

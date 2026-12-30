@@ -1,6 +1,6 @@
 # Илюстративна последователност от raw SSE chunk-ове за POST /assistant/chat
-# (UI message stream на Vercel AI SDK v6). FE-ът НЕ парсва това ръчно — ползва useChat от
-# @ai-sdk/react, който попълва message.parts. Тук е само за reference какво има по жицата.
+# (UI message stream на Vercel AI SDK v6). Екранът я чете с ui-stream.ts.
+# Тук е само за reference какво има по жицата.
 # Всеки event е ред "data: <json>" + празен ред. Справката идва в tool-output-available за emit_report.
 
 data: {"type":"start"}

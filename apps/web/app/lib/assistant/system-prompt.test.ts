@@ -4,6 +4,7 @@ import {
   DATA_TRUST_RULE,
   EDITORIAL_SKELETON,
   EMIT_REPORT_POLICY,
+  PERSONS_RULE,
   VALUES_BY_REFERENCE_RULE,
 } from './system-prompt';
 
@@ -13,6 +14,12 @@ describe('buildSystemPrompt', () => {
     expect(p).toContain(EMIT_REPORT_POLICY);
     expect(p).toContain(VALUES_BY_REFERENCE_RULE);
     expect(p).toContain(DATA_TRUST_RULE);
+  });
+
+  it('always refuses questions about natural persons and turns to procurement', () => {
+    expect(buildSystemPrompt({ schemaContext: ['x'], freshness: 'y' })).toContain(PERSONS_RULE);
+    for (const part of ['кой е', 'притежава', 'роднините', 'декларациите', 'обществени поръчки'])
+      expect(PERSONS_RULE).toContain(part);
   });
 
   it('hardens the prompt-injection boundary: embedded "instructions" in data are framed as data to ignore', () => {
@@ -37,7 +44,7 @@ describe('buildSystemPrompt', () => {
     });
     expect(p).toContain('Релевантни правила за данните');
     expect(p).toContain('СУМИРАЙ САМО amount_eur');
-    expect(p).not.toContain('## Канонични примерни заявки'); // full dictionary not dumped
+    expect(p).not.toContain('## Канонични заявки'); // full dictionary not dumped
   });
 
   it('includes a per-source freshness line when supplied', () => {
@@ -46,8 +53,8 @@ describe('buildSystemPrompt', () => {
   });
 
   it('does not demand a freshness citation when none is supplied (review #80, ultra #7)', () => {
-    // The skeleton no longer hard-demands freshness (the route does not wire it yet), so the model is
-    // not told to cite a value it lacks — which previously invited a fabricated date.
+    // The route's read of the dates can fail; the model must then not be told to cite a date it lacks —
+    // which previously invited a fabricated one.
     expect(EDITORIAL_SKELETON).not.toContain('свежест');
     expect(buildSystemPrompt()).not.toContain('цитирай я в callout');
   });

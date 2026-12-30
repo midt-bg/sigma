@@ -1,15 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
-import { Conversation, DemoBanner, DemoStyles, useHydrated } from './Conversation';
+import { AssistantLabel, AssistantStyles, Conversation, useHydrated } from './Conversation';
 
-const LABEL = 'Асистент (демо)';
+const LABEL = 'Асистент';
 /** The buttons of the header that open its menu and its search (SiteHeader.tsx). */
 const HEADER_BUTTONS = '.nav-toggle, .nav-search';
+const PHONE = '(max-width: 760px)';
 const OPEN_MENU = '.nav-toggle[aria-expanded="true"]';
 
 /** The button on every page and the panel it opens. Without a script the button is a link to /assistant. */
-export default function AssistantDemoDock() {
+export default function AssistantDock() {
   const hydrated = useHydrated();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -22,7 +23,7 @@ export default function AssistantDemoDock() {
     if (!open || !dialog) return;
     // On a phone the panel covers the whole screen, so the page behind it must be out of reach; on a wide
     // screen both can be used.
-    const phone = window.matchMedia('(max-width: 760px)');
+    const phone = window.matchMedia(PHONE);
     const show = () => {
       if (dialog.open) dialog.close();
       if (phone.matches) dialog.showModal();
@@ -54,7 +55,7 @@ export default function AssistantDemoDock() {
 
   return (
     <>
-      <DemoStyles />
+      <AssistantStyles />
       {hydrated ? (
         <button
           ref={button}
@@ -101,8 +102,15 @@ export default function AssistantDemoDock() {
               ×
             </button>
           </header>
-          <DemoBanner />
-          <div className="assistant-dock-body">
+          <AssistantLabel />
+          <div
+            className="assistant-dock-body"
+            // A link of an answer opens its page in place; on a phone the panel would stay on top of it.
+            onClick={(event) => {
+              const followed = event.defaultPrevented && (event.target as Element).closest('a');
+              if (followed && window.matchMedia(PHONE).matches) setOpen(false);
+            }}
+          >
             <Conversation />
           </div>
         </dialog>

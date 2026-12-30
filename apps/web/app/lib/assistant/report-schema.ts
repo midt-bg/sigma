@@ -8,7 +8,9 @@
 // HTML — closes the stored-XSS vector on the public /reports/:id, spec §7) and must not carry
 // material numbers.
 //
-// This module is pure (no deps, no bindings) so it is unit-testable and deploy-independent.
+// This module is pure (no bindings) so it is unit-testable and deploy-independent.
+
+import { hasWords, shownText } from './prose-text';
 
 export type CellFormat = 'money' | 'number' | 'percent' | 'date' | 'text';
 export type EntityKind = 'company' | 'authority' | 'contract';
@@ -105,6 +107,9 @@ export interface ResolvedRow {
   // not reconstruct its links.
   links?: (string | null)[];
 }
+// The blocks for which the model names a column and no format say themselves when it is money in EUR, so that a
+// number of contracts is never shown as euro, nor a sum without its currency.
+export type Unit = 'eur';
 export type ResolvedBlock =
   | { type: 'text'; md: string }
   | { type: 'callout'; title: string; md: string }
@@ -112,7 +117,10 @@ export type ResolvedBlock =
       type: 'totals';
       items: { label: string; value: string | number | null; format: CellFormat }[];
     }
-  | { type: 'facts'; items: { term: string; value: string | number | null; sub?: string }[] }
+  | {
+      type: 'facts';
+      items: { term: string; value: string | number | null; unit?: Unit; sub?: string }[];
+    }
   // `truncated` is set when the backing result hit the run_sql byte cap — the renderer surfaces a
   // "results truncated" indicator so a capped table/chart never reads as complete (review #80).
   | {
@@ -121,7 +129,12 @@ export type ResolvedBlock =
       rows: ResolvedRow[];
       truncated?: boolean;
     }
-  | { type: 'bar'; points: { label: string | number | null; value: number }[]; truncated?: boolean }
+  | {
+      type: 'bar';
+      points: { label: string | number | null; value: number }[];
+      unit?: Unit;
+      truncated?: boolean;
+    }
   | {
       type: 'flows';
       edges: { from: string; to: string; valueEur: number }[];
@@ -130,6 +143,7 @@ export type ResolvedBlock =
   | {
       type: 'timeseries';
       points: { period: string | number | null; value: number }[];
+      unit?: Unit;
       truncated?: boolean;
     };
 
@@ -139,6 +153,13 @@ export interface ResolvedReport {
   blocks: ResolvedBlock[];
   watermark: 'ai-generated'; // renderer always shows the „AI-генерирано, неофициално" label (§9.12)
 }
+
+/** The unit of a column by its name, as the database and the example queries spell it (`won_eur`). */
+const unitOf = (col: string): { unit?: Unit } => (/(^|_)eur$/i.test(col) ? { unit: 'eur' } : {});
+
+/** A year is not grouped as other numbers are: „2025“ and not „2 025“. */
+const formatOf = (col: string, format: CellFormat): CellFormat =>
+  format === 'number' && /(^|_)year$/i.test(col) ? 'text' : format;
 
 export type BindResult = { ok: true; report: ResolvedReport } | { ok: false; errors: string[] };
 
@@ -158,7 +179,7 @@ export interface BindOptions {
 // `>` that never comes, so one crafted ~64 KB cell (sanitizeCell runs this on up to 500 untrusted result
 // rows) burned seconds of single-request Worker CPU (review #80). A `<` that does NOT begin a tag (a
 // genuine `3 < 5`) is kept verbatim; a trailing unterminated tag-open drops the rest.
-function stripTags(s: string): string {
+export function stripTags(s: string): string {
   let out = '';
   let i = 0;
   const n = s.length;
@@ -182,8 +203,8 @@ function stripTags(s: string): string {
   return out;
 }
 
-// Until the Phase-2 markdown renderer (no raw-HTML passthrough) lands, this strip is the SOLE barrier
-// against markup in the public report (spec §7/§9), so it must hold on its own.
+// The screen shows this text without any raw HTML and allows links by their scheme (components/assistant/Prose.tsx,
+// safe-link.ts). This strip must hold on its own all the same, for whatever else reads a report (spec §7/§9).
 export function sanitizeProse(md: string): string {
   // Decode numeric HTML entities first so an entity-encoded tag or scheme (`&#60;script&#62;`,
   // `javascript&#58;…`) is seen by the tag strip and the scheme defang below (review #80, ydimitrof).
@@ -194,8 +215,8 @@ export function sanitizeProse(md: string): string {
   // anywhere; data:/file: are common words, so defang them ONLY inside a markdown link/image target
   // `](…)` to avoid mangling normal prose. This string defang is INHERENTLY INCOMPLETE — a scheme split
   // by whitespace a browser ignores (`java<TAB>script:`, `java&Tab;script:`) slips past it (review #80,
-  // red-team R3) — so the Phase-2 renderer MUST allowlist URL schemes (urlTransform → http/https/mailto
-  // only) as the AUTHORITATIVE barrier; this string pass is only defence-in-depth until that lands.
+  // red-team R3) — so whoever shows the text MUST allowlist the addresses (safe-link.ts): that is the
+  // AUTHORITATIVE barrier, and this string pass is defence-in-depth.
   out = out
     .replace(/\b(?:javascript|vbscript)\s*:/gi, 'unsafe:')
     .replace(/(\]\(\s*)(?:data|file)\s*:/gi, '$1unsafe:');
@@ -212,9 +233,8 @@ export function sanitizeCell(v: string | number | null): string | number | null 
 // Guardrail E2 (spec addendum): a DETERMINISTIC check that model prose carries no material number —
 // not a prompt rule. The model must place numbers in value slots (totals/table/…) which the server
 // binds; a number inside `text`/`callout` is unbound and unverifiable — the "12 млрд." defamation
-// vector. Flags currency amounts, magnitude words (млн/млрд/хил.), grouped numbers (1 234 / 1,234,567 /
-// 1.234.567) and integers ≥ 5 digits. Bare ≤4-digit numbers (years, small counts, ordinals) pass, to
-// keep false positives low.
+// vector. The patterns below name the amounts, so that the model is told what it wrote. Any other digit is refused as
+// well, unless it stands in one of the contexts of HARMLESS: a list of what is a claim would never be complete.
 const PROSE_NUMBER_PATTERNS: RegExp[] = [
   // The digit/sep/space run is BOUNDED ({0,40}). An UNbounded `[\d.,\s]*` before an alternation unit
   // backtracks quadratically on a long run whose unit is absent or at another position (`€` + `9 9 9 …`
@@ -234,9 +254,9 @@ const PROSE_NUMBER_PATTERNS: RegExp[] = [
   // NB: no `\b` adjacent to Cyrillic — JS `\b` is ASCII-`\w`-only, so `\bмилиард` never matches after a
   // space. Match the distinctive stem (covers all inflections: милиард/милиарда/милиарди, …).
   /милиард|милион|хиляд/giu, // spelled magnitudes (incl. word-only "два милиарда", "триста хиляди")
-  // Percentages: %, процент-stem, or the phrase "на сто" as whole words, which „на стойност" and „на
-  // стоките" are not (issue #137).
-  /%|процент|(?<!\p{L})на\s+сто(?!\p{L})/giu,
+  // Percentages: %, „пет процента", or the phrase "на сто" as whole words, which „на стойност" and „на
+  // стоките" are not (issue #137). „Какъв процент“ and „процентът“ say no figure.
+  /%|процента(?!\p{L})|(?<!\p{L})(?:един|половин)\s+процент(?!\p{L})|(?<!\p{L})процент\s+и\s+половина|(?<!\p{L})на\s+сто(?!\p{L})/giu,
   /\d[\d.,]*\s*пъти/giu, // numeric ratios (3,5 пъти)
   // Non-€/лв currency units the suffix pattern above omits — a sub-5-digit dollar amount ("5000 долара",
   // "9999 USD", "$1 000") otherwise slips every digit pattern (review #80, follow-up).
@@ -244,11 +264,68 @@ const PROSE_NUMBER_PATTERNS: RegExp[] = [
   /(?:\$|usd)\s*\d[\d.,\s]{0,40}/giu, // $1234, USD 1 234 (currency-first)
 ];
 // Grouped: 1 234, 1,234,567, 12'000'000, 2٬500٬000 (Arabic sep). A longer group („12 3456") is a badly
-// written number and still one, so the only digits set aside are those of a date with a dot before the year:
-// „01.2026", „01.02.2026 г." (issue #137).
+// written number and still one, so the only digits set aside are those of a date (issue #137).
 const GROUPED_NUMBER = /\d{1,3}(?:[.,\s'’٫٬]\d{3})+/gu;
-const DOTTED_DATE =
-  /(?<![\d.,])(?:(?:0?[1-9]|[12]\d|3[01])\.)?(?:0?[1-9]|1[0-2])\.(?:19|20)\d{2}(?!\d|[.,]\d)/gu;
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])`;
+const MONTHS =
+  '(?:януари|февруари|март|април|май|юни|юли|август|септември|октомври|ноември|декември)';
+/** „01.2026“, „01.02.2026“, „14/03/2025“, „01-01-2025“, „2025-03-14“, „14 март 2025“. */
+const DATE = new RegExp(
+  String.raw`(?<![\d.,])(?:(?:${DAY}[./-])?(?:0?[1-9]|1[0-2])[./-]${YEAR}|${YEAR}-(?:0[1-9]|1[0-2])-${DAY}|${DAY}\s${MONTHS}(?:\s${YEAR})?|${MONTHS}\s${YEAR})(?!\d|[.,/]\d)`,
+  'giu',
+);
+/** One year or several: „2023, 2024 и 2025“, „2021–2027“. */
+const YEARS = String.raw`${YEAR}(?:\s?(?:[,/–—-]|и|или|до|спрямо)\s?${YEAR})*(?!\d|[.,]\d)`;
+const COUNTED_STEM =
+  '(?:договор|поръчк|процедур|преписк|оферт|анекс|лот|позици|възложител|изпълнител|доставчи|участни|компани|фирм|дружеств|бро[йя]|души|лица|случа|обявлени|търг(?:а|ове)|сделк|проект|документ|обект)\\p{L}{0,8}';
+/** The words that may stand between a number and what it counts are open („малки и средни“, „все още действащи“), so
+ *  the ones that part them are listed: a preposition, a verb, „най-много“, „всички“. */
+const APART =
+  '(?:са|е|бе|беше|бяха|има|няма|се|ще|да|че|в|във|на|за|с|със|от|до|по|при|към|през|между|след|преди|спрямо|без|повече|много|малко|по-малко|колко|всички|тези|това|ко[йя]то|което|които|най-[а-я]+|[а-я]+(?:ат|ят|ва|ха))(?![а-я-])';
+const BETWEEN = String.raw`(?!${APART})[\p{L}-]{1,24},?\s`;
+const DEFINITE = String.raw`(?:[аяие]т[ае]|[ъя]т)`;
+/** What a number before it counts: „договора“, „частично изпълнени договора“, „от договорите“, „от тях“; not
+ *  „договорите“, nor „чл. 5 от договора“. */
+const COUNTED = String.raw`\s(?:(?:${BETWEEN}(?<!${DEFINITE},?\s)){0,5}(?:${COUNTED_STEM}(?<!${DEFINITE})|бр)|от\s(?:${BETWEEN}){0,4}(?:тях|${COUNTED_STEM}(?<=[ие]те))|от\s(?:\p{L}{2,18}ите|всички)\s(?:${BETWEEN}){0,4}${COUNTED_STEM})(?!\p{L})`;
+/** „за 2025 договора“ is a count; before „договорите“ the number is a year. */
+const NOT_COUNTED = String.raw`(?!${COUNTED})`;
+
+/** The digits that are not a figure from the data, in text that deMarkdown has made plain. */
+const HARMLESS: RegExp[] = [
+  DATE,
+  /(?<![\d:.,])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d:]|[.,]\d)/gu, // 14:30
+  // Years, where the words around them say so.
+  new RegExp(String.raw`(?<!\p{L})през\s${YEARS}`, 'giu'),
+  new RegExp(
+    String.raw`(?<!\p{L})(?:(?<!${YEAR}\s)(?:до|спрямо)|за|от|към|в|във|на|между|след|преди|период\p{L}{0,2}|години(?:те)?|например)\s${YEARS}${NOT_COUNTED}`,
+    'giu',
+  ),
+  new RegExp(String.raw`(?<![\d.,])${YEARS}(?=\s?г(?!\p{L})|\s?годин)`, 'giu'),
+  new RegExp(String.raw`(?<=\()${YEARS}(?=\))`, 'giu'),
+  new RegExp(
+    String.raw`(?<![\d.,])${YEAR}(?:\s?(?:[,/–—-]|и|или|до|с|със|спрямо)\s?${YEAR})+(?!\d|[.,]\d)${NOT_COUNTED}`,
+    'giu',
+  ),
+  // A place in a text or a numbered thing: № 4, чл. 20, ал. 1, т. 3, раздел 4.2, CPV 45.
+  // („No“ is what NFKC makes of „№“.)
+  new RegExp(
+    String.raw`(?<!\p{L})(?:№|No|чл\.|ал\.|т\.|§|раздел|сектор|глава|приложение|CPV)\s?\d{1,3}(?:\.\d{1,3})*(?!\d|[.,]\d|${COUNTED})`,
+    'giu',
+  ),
+  // A term: 24 месеца, 14 дни, 6-месечен.
+  /(?<![\d.,])\d{1,3}[\s-]?(?:месец(?:а|и|ите)?|седмиц(?:а|и|ите)|ден|дена|дни(?:те)?|годин(?:а|и|ите)|час(?:а|ът|ове|овете)?|(?:месеч|седмич|днев|годиш)(?:ен|ния|ният|на|ната|но|ното|ни|ните)|часов(?:ия|ият|а|ата|о|ото|и|ите)?)(?!\p{L})/giu,
+  // How many are shown: топ 10, първите 10, 3-те най-големи; and an ordinal: 3-ти.
+  /(?<!\p{L})(?:топ|първи(?:те)?|водещи(?:те)?|последни(?:те)?|следващи(?:те)?)[\s-]\d{1,3}(?!\d|[.,\s]\d)/giu,
+  /(?<![\d.,])\d{1,3}(?:-те)?(?=\sнай-)/giu,
+  /(?<![\d.,])\d{1,3}-(?:[вмрт]и|[вмрт]о|[врт]а)(?!\p{L})/giu,
+  // Capitals with a number: R1, COVID-19.
+  new RegExp(String.raw`(?<![\p{L}\d])\p{Lu}{1,6}-?\d{1,3}(?![\p{L}\d]|[.,]\d|${COUNTED})`, 'gu'),
+];
+/** The number of an item at the start of its line. */
+const LIST_MARK = /^[ \t>*_-]{0,10}\d{1,2}[.)][*_]{0,3}(?=[ \t]+\S)/gmu;
+/** A label stands beside its value, so a year in it needs no other words: „2025“, „Договори 2025“. */
+const LABEL_YEARS = new RegExp(String.raw`(?<=^|\p{L},?\s)${YEARS}$`, 'giu');
 
 const codePoint = (n: number, fallback: string): string =>
   Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : fallback;
@@ -310,18 +387,70 @@ function deMarkdown(text: string): string {
     .replace(/\s+/g, ' ');
 }
 
-/** Return the material-number tokens found in prose (empty ⇒ clean). Used to gate text/callout. */
-export function findProseNumbers(text: string): string[] {
+/** A unit by its name alone, which states no figure: „Дял (%)“, „в милиони евро“. A digit beside it is still found. */
+const UNIT =
+  /\(\s?%\s?\)|(?<!\p{L})в\s%|(?<=,\s)%$|^%$|(?:(?<!\p{L})в\s|(?<=[(,]\s?))(?:хиляди|милиони|милиарди)(?=\s(?:евро|лева)(?!\p{L})|\)|$)/giu;
+
+/** The same in a label, which stands beside its value: „Дял %“, „Хиляди евро“; not „деветдесет %“. */
+const LABEL_UNIT =
+  /(?<!(?:сто|един|два|три|четири|пет|шест|седем|осем|девет|десет)\s?)%$|^(?:хиляди|милиони|милиарди)(?=\s(?:евро|лева)$|$)/giu;
+
+function numbersIn(shown: string, label: boolean): string[] {
   const hits: string[] = [];
+  const bare = (text: string) =>
+    label ? text.replace(UNIT, '_').replace(LABEL_UNIT, '_') : text.replace(UNIT, '_');
+  const plain = bare(deMarkdown(shown).trim());
   // Scan the raw text AND a markdown-stripped copy so neither plain nor markup-split numbers slip.
-  for (const scan of [text, deMarkdown(text)]) {
+  for (const scan of [bare(shown.trim()), plain]) {
     for (const re of PROSE_NUMBER_PATTERNS) {
       for (const m of scan.matchAll(re)) hits.push(m[0].trim());
     }
-    const undated = scan.replace(DOTTED_DATE, '_');
-    for (const m of undated.matchAll(GROUPED_NUMBER)) hits.push(m[0].trim());
+    for (const m of scan.replace(DATE, '_').matchAll(GROUPED_NUMBER)) hits.push(m[0].trim());
   }
+  let rest = plain;
+  for (const re of label ? [...HARMLESS, LABEL_YEARS] : HARMLESS) rest = rest.replace(re, '_');
+  // Beside the digits, the numbers that are a sign of their own: ❶, ➊, 🔟.
+  for (const m of rest.matchAll(/\d(?:[\d.,]{0,40}\d)?|\p{N}|🔟/gu)) hits.push(m[0]);
   return [...new Set(hits)].filter(Boolean);
+}
+
+/** A name from the database as a whole, and not where its number belongs to the words after it: „Тест 5 млн. евро“. */
+const wholeName = (name: string): RegExp =>
+  new RegExp(
+    String.raw`(?<![\p{L}\d])${name.replace(/[\\^$.*+?()[\]{}|/]/g, String.raw`\$&`)}(?![\p{L}\d])` +
+      (/\d$/.test(name)
+        ? String.raw`(?![\d.,\s]{0,40}(?:€|\$|%|млн|млрд|хил|милион|милиард|евро|eur|usd|лв|лева|долар|процент|на\sсто|пъти))${NOT_COUNTED}`
+        : ''),
+    'giu',
+  );
+
+/**
+ * Return the number tokens of the model's own found in prose (empty ⇒ clean). A name or a subject that the turn has
+ * read from the database („125 СУ“) keeps its digits. `label` is for the few words beside a value.
+ */
+export function findProseNumbers(
+  text: string,
+  { results = [], label = false }: { results?: readonly QueryResult[]; label?: boolean } = {},
+): string[] {
+  // Prose is scanned as it is shown: an address is not, only the words of its link and a host. A label is shown
+  // as it is written, with whatever marks it has.
+  const shown = label ? text : shownText(text).replace(LIST_MARK, '');
+  const hits = numbersIn(shown, label);
+  if (hits.length === 0) return hits;
+  // Names and text are compared without marks and extra spaces, as a reader sees them: „**Тест 5** договора“.
+  const plain = deMarkdown(shown);
+  const names = results
+    .flatMap((result) => result.rows.flat())
+    .filter((cell) => typeof cell === 'string')
+    .filter((cell) => cell.length > 3 && /\p{L}/u.test(cell) && /\d/.test(cell))
+    .map((cell) => deMarkdown(cell).trim())
+    .filter((name) => plain.includes(name))
+    .sort((a, b) => b.length - a.length);
+  if (names.length === 0) return hits;
+  return numbersIn(
+    names.reduce((left, name) => left.replace(wholeName(name), '_'), plain),
+    label,
+  );
 }
 
 // Model-authored prose fields are bounded by the generation cap, but the number-gate patterns are
@@ -331,13 +460,19 @@ const MAX_PROSE_LEN = 2000;
 
 // THE single material-number gate for every model-authored prose slot (folds the previously open-coded
 // copies — a new slot can no longer forget it, review #80). `label` is the slot-specific error prefix.
-function gateProse(value: string, label: string, errors: string[]): void {
+function gateProse(
+  value: string,
+  label: string,
+  errors: string[],
+  context: Parameters<typeof findProseNumbers>[1],
+): void {
   if (value.length > MAX_PROSE_LEN) {
     errors.push(`${label}: too long (${value.length} chars); keep prose concise`);
     return; // do NOT scan an over-long string (ReDoS guard)
   }
-  const nums = findProseNumbers(value);
-  if (nums.length) errors.push(`${label} (${nums.join(', ')})`);
+  const nums = findProseNumbers(value, context);
+  if (nums.length)
+    errors.push(`${label} (${nums.join(', ')}); a year is written „през 2025“ or „2025 г.“`);
 }
 
 // Coerce a charted cell to a number — but ONLY a plain decimal string. `Number()` also parses hex
@@ -410,9 +545,54 @@ export function bindReport(
     return ok;
   };
 
+  // Money is shown in euro, so only a column that says it holds euro may be shown as money: neither a number of
+  // contracts nor `contracts.amount`, which is in the currency of its own row.
+  const requireEuro = (col: string, where: string): void => {
+    if (!unitOf(col).unit)
+      errors.push(
+        `${where}: "${col}" is not an amount in euro; name such a column with the ending _eur in the SQL, or show it as a number`,
+      );
+  };
+
   const colValues = (r: QueryResult, col: string) => {
     const i = r.columns.indexOf(col);
     return r.rows.map((row) => row[i] ?? null);
+  };
+
+  const text = { results };
+  const label = { results, label: true };
+  /** A chart leaves out a row without a number; when every row is words, it would be empty as if there were no data. */
+  const requirePoints = (r: QueryResult, col: string, points: number, where: string): void => {
+    if (points === 0 && colValues(r, col).some((v) => v !== null && v !== ''))
+      errors.push(`${where}: "${col}" holds no numbers`);
+  };
+  // A format of numbers shows „—“ for words, as if there were no data. `percent` multiplies by 100, so 71 for 71%
+  // would be shown as 7100%. `values` are the cells as they will be shown.
+  const requireFormat = (
+    values: (string | number | null)[],
+    format: CellFormat,
+    col: string,
+    where: string,
+  ): void => {
+    if (!['money', 'number', 'percent'].includes(format)) return;
+    const words = values.find((v) => v !== null && v !== '' && asNumber(v) === null);
+    if (words !== undefined)
+      errors.push(
+        `${where}: "${col}" holds "${String(words).slice(0, 40)}", which is not a number; show it as text`,
+      );
+    if (format !== 'percent') return;
+    const wrong = values.map(asNumber).find((n) => n !== null && (n < -1e-9 || n > 1 + 1e-9));
+    if (wrong !== undefined)
+      errors.push(
+        `${where}: "${col}" holds ${wrong}, and percent takes a share from 0 to 1; divide it by 100 in the SQL, or show it as a number`,
+      );
+  };
+
+  /** What the visitor will read of the model's words; tags and marks alone leave nothing. */
+  const words = (value: string, where: string, shown = (text: string) => text): string => {
+    const safe = sanitizeProse(value);
+    if (!hasWords(shown(safe))) errors.push(`${where}: no text is left to show`);
+    return safe;
   };
 
   const blocks: ResolvedBlock[] = [];
@@ -420,15 +600,20 @@ export function bindReport(
     const at = `block[${bi}] (${b.type})`;
     switch (b.type) {
       case 'text': {
-        gateProse(b.md, `${at}: material numbers belong in a value block, not text prose`, errors);
-        blocks.push({ type: 'text', md: sanitizeProse(b.md) });
+        gateProse(
+          b.md,
+          `${at}: material numbers belong in a value block, not text prose`,
+          errors,
+          text,
+        );
+        blocks.push({ type: 'text', md: words(b.md, at, shownText) });
         break;
       }
       case 'callout': {
         const where = `${at}: material numbers belong in a value block, not callout prose`;
-        gateProse(b.title, where, errors);
-        gateProse(b.md, where, errors);
-        blocks.push({ type: 'callout', title: sanitizeProse(b.title), md: sanitizeProse(b.md) });
+        gateProse(b.title, where, errors, label);
+        gateProse(b.md, where, errors, text);
+        blocks.push({ type: 'callout', title: words(b.title, at), md: words(b.md, at, shownText) });
         break;
       }
       case 'totals':
@@ -439,11 +624,15 @@ export function bindReport(
               it.label,
               `${at}: material number in totals label — put it in a value slot`,
               errors,
+              label,
             );
+            if (it.format === 'money') requireEuro(it.ref.col, at);
+            const value = sanitizeCell(cell(it.ref, at));
+            requireFormat([value], it.format, it.ref.col, at);
             return {
-              label: sanitizeProse(it.label),
-              value: sanitizeCell(cell(it.ref, at)),
-              format: it.format,
+              label: words(it.label, at),
+              value,
+              format: formatOf(it.ref.col, it.format),
             };
           }),
         });
@@ -456,16 +645,19 @@ export function bindReport(
               it.term,
               `${at}: material number in facts term — put it in a value slot`,
               errors,
+              label,
             );
             if (it.sub)
               gateProse(
                 it.sub,
                 `${at}: material number in facts sub — put it in a value slot`,
                 errors,
+                label,
               );
             return {
-              term: sanitizeProse(it.term),
+              term: words(it.term, at),
               value: sanitizeCell(cell(it.ref, at)),
+              ...unitOf(it.ref.col),
               sub: it.sub != null ? sanitizeProse(it.sub) : undefined,
             };
           }),
@@ -474,9 +666,20 @@ export function bindReport(
       case 'table': {
         const r = requireResult(b.resultId, at);
         if (r) {
-          for (const col of b.columns)
-            gateProse(col.header, `${at}: material number in column header "${col.key}"`, errors);
-          const columns = b.columns.map((c) => ({ ...c, header: sanitizeProse(c.header) }));
+          for (const col of b.columns) {
+            gateProse(
+              col.header,
+              `${at}: material number in column header "${col.key}"`,
+              errors,
+              label,
+            );
+            if (col.format === 'money') requireEuro(col.key, at);
+          }
+          const columns = b.columns.map((c) => ({
+            ...c,
+            format: formatOf(c.key, c.format),
+            header: words(c.header, at),
+          }));
           if (r.rows.length === 0) {
             // An empty (0-row) result carries no column metadata, so requireCols would reject every
             // reference and force the model to retry on dangling errors — render an empty table instead
@@ -490,6 +693,8 @@ export function bindReport(
               ...b.columns.flatMap((c) => (c.link ? [c.link.idCol] : [])),
             ];
             if (requireCols(r, needed, at)) {
+              for (const { key, format } of b.columns)
+                requireFormat(colValues(r, key).map(sanitizeCell), format, key, at);
               const idx = b.columns.map((c) => r.columns.indexOf(c.key));
               const linkIdx = b.columns.map((c) => (c.link ? r.columns.indexOf(c.link.idCol) : -1));
               blocks.push({
@@ -519,12 +724,19 @@ export function bindReport(
             const value = asNumber(vals[i] ?? null);
             if (value !== null) points.push({ label: sanitizeCell(labels[i] ?? null), value });
           }
-          blocks.push({ type: 'bar', points, truncated: r.truncated ?? false });
+          requirePoints(r, b.valueCol, points.length, at);
+          blocks.push({
+            type: 'bar',
+            points,
+            ...unitOf(b.valueCol),
+            truncated: r.truncated ?? false,
+          });
         }
         break;
       }
       case 'flows': {
         const r = requireResult(b.resultId, at);
+        requireEuro(b.valueCol, at);
         if (r && (r.rows.length === 0 || requireCols(r, [b.fromCol, b.toCol, b.valueCol], at))) {
           const from = colValues(r, b.fromCol);
           const to = colValues(r, b.toCol);
@@ -539,6 +751,7 @@ export function bindReport(
                 valueEur,
               });
           }
+          requirePoints(r, b.valueCol, edges.length, at);
           blocks.push({ type: 'flows', edges, truncated: r.truncated ?? false });
         }
         break;
@@ -553,18 +766,25 @@ export function bindReport(
             const value = asNumber(vals[i] ?? null);
             if (value !== null) points.push({ period: sanitizeCell(period[i] ?? null), value });
           }
-          blocks.push({ type: 'timeseries', points, truncated: r.truncated ?? false });
+          requirePoints(r, b.valueCol, points.length, at);
+          blocks.push({
+            type: 'timeseries',
+            points,
+            ...unitOf(b.valueCol),
+            truncated: r.truncated ?? false,
+          });
         }
         break;
       }
     }
   });
 
-  if (!input.title.trim()) errors.push('report title is empty');
+  const title = words(input.title, 'report title');
   gateProse(
     input.title,
     'report title: material number in title — put it in a value block',
     errors,
+    label,
   );
   // The displayed question is server-owned when the route supplies the real user text (the user's own
   // question may legitimately carry numbers — it is not a model claim). Only the model-authored
@@ -575,13 +795,14 @@ export function bindReport(
       input.question,
       "report question: material number in question — the server fills it from the user's message",
       errors,
+      label,
     );
   }
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
     report: {
-      title: sanitizeProse(input.title.trim()),
+      title,
       question: sanitizeProse(serverQuestion ?? input.question),
       blocks,
       watermark: 'ai-generated',

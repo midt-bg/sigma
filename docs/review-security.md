@@ -53,22 +53,23 @@
 - Добавяйте адитивни, идемпотентни миграции (`IF NOT EXISTS`), които преживяват ship-а
   (`DELETE`+`INSERT`, не `DROP TABLE`).
 
-## AI асистент (`/assistant/chat`) — в кода, не е осигурен
+## AI асистент (`/assistant/chat`) — в кода, изключен без ключ и таван
 
-> Маршрутът `/assistant/chat` ([`assistant.chat.tsx`](../apps/web/app/routes/assistant.chat.tsx)) и
-> инструментите `run_sql` и `eop_fetch` ([`lib/assistant/`](../apps/web/app/lib/assistant/)) са в кода и
-> се деплойват. Асистентът остава изключен, като на средата не се задава `BGGPT_API_KEY`: без ключа
-> маршрутът връща 503 („Асистентът все още не е конфигуриран.“), преди да стигне до модела, D1 или
-> Vectorize. Дали ключът липсва, се проверява с `wrangler secret list --name <web worker>`.
+> Маршрутът `/assistant/chat` ([`assistant.chat.tsx`](../apps/web/app/routes/assistant.chat.tsx)), екранът
+> ([`components/assistant/`](../apps/web/app/components/assistant/)) и инструментите
+> ([`lib/assistant/`](../apps/web/app/lib/assistant/)) се деплойват винаги. Асистентът е изключен, докато на средата
+> липсва `BGGPT_API_KEY`, `BGGPT_DAILY_CALLS` или друго от
+> [`provisioning.ts`](../apps/web/app/lib/assistant/provisioning.ts): маршрутът връща 503, преди да стигне до
+> модела, D1 или Vectorize, `/assistant` връща 404 и бутон няма. Дали ключът липсва, се проверява с
+> `wrangler secret list --name <web worker>`.
 > Ключът е launch gate — не се задава в production, докато не са изпълнени условията в
-> [`lib/assistant/README.md`](../apps/web/app/lib/assistant/README.md) („Блокиращо преди прод ключ“):
-> `run_sql` срещу read-only D1, избран от собственика дневен таван, брояч в Durable Object и предел за
-> текста, който една заявка в `run_sql` може да построи. Правилата по-долу важат още сега:
-> маршрутът е публичен адрес и всяка промяна в него се преглежда по тях.
+> [`lib/assistant/README.md`](../apps/web/app/lib/assistant/README.md) („Преди публично включване“). Правилата
+> по-долу важат още сега: маршрутът е публичен адрес и всяка промяна в него се преглежда по тях.
 
 - Rate-limit **преди** embeddings/agent-loop (`apps/web/workers/assistant-rate-limit.ts`, per-IP),
   `failClosed` в production и навсякъде, където има ключ (503 при липсваща или счупена връзка). Per-IP
-  лимитът не е глобален бюджет: той е в `model-quota.ts` и всяка заявка към доставчика минава през него.
+  лимитът не е глобален бюджет: той е в `model-quota.ts` и всяка заявка към доставчика и към Workers AI минава през
+  него.
   Без дневен таван (`BGGPT_DAILY_CALLS`) маршрутът връща 503 и с ключ.
 - Маршрут, който чете кофата `REPORTS`, допуска само собствен префикс: в нея е и `model-quota/`.
 - CSRF guard ([`request-guard.ts`](../apps/web/app/lib/assistant/request-guard.ts)): само `POST`;
@@ -78,6 +79,10 @@
 - Таван на тялото (256 KB по деклариран `Content-Length` и след прочитане), на броя съобщения и на
   дължината на едно съобщение; клиентски `system`/`tool` съобщения и `tool-*` части отпадат, преди
   историята да стигне до модела.
+- До модела стига само публичното: таблиците и полетата са изброени в `PUBLIC_FIELDS` (`describe-schema.ts`) и
+  guard-ът чете всяка таблица през проекция само на тях. Поле с лични данни или контакти не се добавя там.
+- Текстът на модела е недоверен: в екрана няма `dangerouslySetInnerHTML`, няма картинки от модела, а връзка става само
+  адрес, който `safe-link.ts` приема.
 - `run_sql` с позитивен allowlist на таблици (отхвърляй `sqlite_master`, `pragma_*` във
   функционална форма, join с `on === null`) и на функции (`ALLOWED_FUNCTIONS`), и per-ход бюджет на прочетените редове
   (`D1_ROWS_READ_BUDGET`).

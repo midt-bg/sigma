@@ -13,10 +13,13 @@ export function TrendChart({
   points,
   granularity,
   compact = false,
+  label = 'Разходи за обществени поръчки във времето',
 }: {
   points: TrendPoint[];
   granularity: 'month' | 'year';
   compact?: boolean;
+  /** What the picture shows, for whoever does not see it. */
+  label?: string;
 }) {
   const W = compact ? 460 : 760;
   const H = compact ? 180 : 240;
@@ -73,7 +76,7 @@ export function TrendChart({
           className="trend-svg"
           viewBox={`-14 0 ${W + 28} ${H}`}
           role="img"
-          aria-label={`Разходи за обществени поръчки във времето${peakText ? `. ${peakText}` : ''}`}
+          aria-label={`${label}${peakText ? `. ${peakText}` : ''}`}
         >
           {ticks.map((t) => (
             <line

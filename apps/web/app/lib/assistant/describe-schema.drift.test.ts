@@ -2,7 +2,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CANONICAL_QUERIES, DATA_TRAPS, TABLES, type TableDoc } from './describe-schema';
+import {
+  CANONICAL_QUERIES,
+  DATA_TRAPS,
+  PUBLIC_FIELDS,
+  publicProjection,
+  TABLES,
+  type PublicTable,
+  type TableDoc,
+} from './describe-schema';
 
 // The dictionary is handed to the model in every prompt, so a column it names but the database does
 // not have becomes SQL that fails at run time. This suite applies ALL migrations to an in-memory
@@ -72,7 +80,7 @@ function arrowTargets(text: string): string[] {
 
 /** `table.column` mentions in prose, for the tables of the dictionary. */
 function phantomMentions(text: string): string[] {
-  const tables = new Set(TABLES.map((table) => table.name));
+  const tables = new Set<string>(TABLES.map((table) => table.name));
   return [...text.matchAll(/([a-z_]+)\.([a-z_]+)/g)]
     .filter(([, table, column]) => tables.has(table!) && !realColumns(table!).has(column!))
     .map(([mention]) => mention);
@@ -87,6 +95,22 @@ describe('describe_schema against the migrated schema', () => {
   it('names only existing columns', () => {
     expect(TABLES.flatMap((table) => namedColumns(table.columns)).length).toBeGreaterThan(100);
     expect(phantomColumns(TABLES)).toEqual([]);
+  });
+
+  it('names every table and every field that a query can read, and no other', () => {
+    expect(
+      Object.fromEntries(TABLES.map((table) => [table.name, namedColumns(table.columns)])),
+    ).toEqual(PUBLIC_FIELDS);
+  });
+
+  it('gives every field its own name in the projection that stands for the table', () => {
+    for (const table of Object.keys(PUBLIC_FIELDS) as PublicTable[]) {
+      const names = db
+        .prepare(publicProjection(table))
+        .columns()
+        .map((column) => column.name);
+      expect(names, table).toEqual([...PUBLIC_FIELDS[table]]);
+    }
   });
 
   it('points →references at existing tables', () => {

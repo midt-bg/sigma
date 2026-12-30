@@ -8,15 +8,23 @@ const PORT = 5273;
 // The production Worker redirects plain HTTP to HTTPS, so the local server speaks HTTPS with wrangler's own
 // self-signed certificate.
 const BASE_URL = `https://localhost:${PORT}`;
-// A second server with the assistant demo on: the first one shows the site as it is released, without it.
-const DEMO_PORT = 5274;
-const DEMO_URL = `https://localhost:${DEMO_PORT}`;
-const DEMO_SPEC = '**/assistant-demo.spec.ts';
-const server = (port: number, state: string, more = '') => ({
-  // The build copies a local .dev.vars into build/server, so this server has the developer's keys. No check calls
-  // the assistant today; one that does must not run with a real key.
+// A second server with the assistant on: the first one shows the site as it is released, without it. Its key is
+// made up, and its provider is the third server, e2e/provider.mjs, so no check asks a real model.
+const ASSISTANT_PORT = 5274;
+const ASSISTANT_URL = `https://localhost:${ASSISTANT_PORT}`;
+const ASSISTANT_SPEC = '**/assistant.spec.ts';
+const PROVIDER_PORT = 5275;
+const ASSISTANT_VARS = [
+  'BGGPT_API_KEY:e2e-key',
+  'BGGPT_DAILY_CALLS:10000',
+  'BGGPT_RATE_LIMIT_RPM:10000',
+  `AI_GATEWAY_BASE_URL:http://127.0.0.1:${PROVIDER_PORT}/v1`,
+];
+const server = (port: number, state: string, vars: string[]) => ({
+  // The build copies a local .dev.vars into build/server, and these win over it: a developer's own key reaches
+  // neither server.
   // --local: no remote bindings (Workers AI, Vectorize), so no Cloudflare account and no network.
-  command: `wrangler dev --config build/server/wrangler.json --local --persist-to ${state} --local-protocol https --upstream-protocol https --ip 127.0.0.1 --port ${port}${more}`,
+  command: `wrangler dev --config build/server/wrangler.json --local --persist-to ${state} --local-protocol https --upstream-protocol https --ip 127.0.0.1 --port ${port}${vars.map((value) => ` --var ${value}`).join('')}`,
   url: `https://localhost:${port}/robots.txt`,
   ignoreHTTPSErrors: true,
   // A server left from an earlier run would hold the database that e2e/prepare.mjs has just replaced.
@@ -57,18 +65,23 @@ export default defineConfig({
   projects: [
     {
       name: 'desktop',
-      testIgnore: ['**/mobile.spec.ts', DEMO_SPEC],
+      testIgnore: ['**/mobile.spec.ts', ASSISTANT_SPEC],
       use: devices['Desktop Chrome'],
     },
     { name: 'mobile', testMatch: '**/mobile.spec.ts', use: devices['Pixel 5'] },
     {
-      name: 'assistant-demo',
-      testMatch: DEMO_SPEC,
-      use: { ...devices['Desktop Chrome'], baseURL: DEMO_URL },
+      name: 'assistant',
+      testMatch: ASSISTANT_SPEC,
+      use: { ...devices['Desktop Chrome'], baseURL: ASSISTANT_URL },
     },
   ],
   webServer: [
-    server(PORT, '.wrangler/e2e-state'),
-    server(DEMO_PORT, '.wrangler/e2e-demo-state', ' --var SIGMA_ASSISTANT_DEMO_MODE:mock'),
+    server(PORT, '.wrangler/e2e-state', ['BGGPT_API_KEY:']),
+    server(ASSISTANT_PORT, '.wrangler/e2e-assistant-state', ASSISTANT_VARS),
+    {
+      command: `node e2e/provider.mjs ${PROVIDER_PORT}`,
+      url: `http://127.0.0.1:${PROVIDER_PORT}/ready`,
+      reuseExistingServer: false,
+    },
   ],
 });

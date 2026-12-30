@@ -55,6 +55,7 @@ html.a11y-textonly .site-nav{display:flex!important;flex-wrap:wrap!important;gap
 html.a11y-textonly .site-nav a{display:inline-block!important;padding:2px 0!important}
 html.a11y-textonly .site-actions{display:flex!important;flex-wrap:wrap!important;gap:18px!important;margin-top:10px!important}
 html.a11y-textonly main{margin-top:8px!important}
+html.a11y-textonly .assistant-label{position:sticky!important;top:0!important;z-index:1!important;margin:0!important;padding:8px 0!important;background:#fff!important;color:#000!important;border-bottom:1px solid #333!important;font-weight:700!important}
 html.a11y-textonly.font-resize,html.a11y-textonly .font-resize{font-size:200%!important}
 @media(min-width:48em){html.a11y-textonly.font-resize,html.a11y-textonly .font-resize{font-size:110%!important}}
 @media(min-width:62em){html.a11y-textonly.font-resize,html.a11y-textonly .font-resize{font-size:120%!important}}

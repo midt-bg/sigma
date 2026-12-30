@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-// The two switches of the assistant demo in the application: what the root loader tells the page, and /assistant.
+// Where the assistant is on and off in the application: what the root loader tells the page, /assistant and the
+// endpoint, all by the same check.
 import { act, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createRoutesStub } from 'react-router';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeD1 } from '@sigma/test-support';
 
+import { memoryBucket } from '../lib/assistant/fixtures/memory-bucket';
 import App, { loader as rootLoader } from '../root';
 import * as route from './assistant';
 import { action as chat } from './assistant.chat';
@@ -13,10 +15,20 @@ import { loader as sitemap } from './sitemap-pages';
 
 // Vitest leaves a style sheet's address empty, and React complains about an empty href.
 vi.mock('../app.css?url', () => ({ default: '/app.css' }));
-vi.mock('../styles/assistant-demo.css?url&no-inline', () => ({ default: '/assistant-demo.css' }));
+vi.mock('../styles/assistant.css?url&no-inline', () => ({ default: '/assistant.css' }));
 
-const ON = { SIGMA_ASSISTANT_DEMO_MODE: 'mock' };
-const OFF = [{}, { SIGMA_ASSISTANT_DEMO_MODE: '' }, { SIGMA_ASSISTANT_DEMO_MODE: 'MOCK' }];
+const ON = {
+  BGGPT_API_KEY: 'test-key',
+  BGGPT_DAILY_CALLS: '100',
+  REPORTS: memoryBucket().bucket,
+};
+const OFF = [
+  {},
+  ...Object.keys(ON).map((name) => ({ ...ON, [name]: undefined })),
+  { ...ON, BGGPT_DAILY_CALLS: '0' },
+  { ...ON, BGGPT_RATE_LIMIT_RPM: 'many' },
+  { ...ON, MAX_STEPS: 'many' },
+];
 const args = (env: object, url = 'https://dev.example.org/assistant', init?: RequestInit) =>
   ({
     request: new Request(url, init),
@@ -26,25 +38,26 @@ const args = (env: object, url = 'https://dev.example.org/assistant', init?: Req
     },
   }) as never;
 
-// The parts of the demo that load on demand, ready before they are drawn.
+// The parts of the assistant that load on demand, ready before they are drawn.
 beforeAll(async () => {
-  await import('../components/assistant-demo/AssistantDemoDock');
-  await import('../components/assistant-demo/AssistantDemoPage');
+  await import('../components/assistant/AssistantDock');
+  await import('../components/assistant/AssistantPage');
 });
 beforeEach(() => vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('the root of the site', () => {
-  it('says nothing about the demo unless it is on', async () => {
+  it('says that the assistant is on, and nothing about what is missing or set', async () => {
     const plain = await rootLoader(args({}));
-    expect(Object.keys(plain)).not.toContain('assistantDemo');
+    expect(Object.keys(plain)).not.toContain('assistant');
     for (const env of OFF) expect(await rootLoader(args(env))).toEqual(plain);
-    expect(await rootLoader(args(ON))).toEqual({ ...plain, assistantDemo: true });
-    const production = await rootLoader(args(ON, 'https://sigma.midt.bg/'));
-    expect(Object.keys(production)).not.toContain('assistantDemo');
+    expect(await rootLoader(args(ON))).toEqual({ ...plain, assistant: true });
   });
 
-  it('shows the button only when the demo is on', async () => {
+  it('shows the button only when the assistant is on', async () => {
     window.matchMedia = vi.fn().mockReturnValue({
       matches: false,
       addEventListener: () => {},
@@ -71,12 +84,9 @@ describe('the root of the site', () => {
 });
 
 describe('/assistant', () => {
-  it('is a 404 without the demo and on the production address', () => {
+  it('is a 404 where the assistant is off', () => {
     for (const env of OFF)
       expect(() => route.loader(args(env))).toThrow(expect.objectContaining({ status: 404 }));
-    expect(() => route.loader(args(ON, 'https://sigma.midt.bg/assistant'))).toThrow(
-      expect.objectContaining({ status: 404 }),
-    );
     expect(route.loader(args(ON))).toBeNull();
   });
 
@@ -99,16 +109,19 @@ describe('/assistant', () => {
     container.remove();
   });
 
-  it('does not open the real assistant: without a key it still answers 503', async () => {
-    const response = await chat(
-      args(ON, 'https://dev.example.org/assistant/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }],
+  it('is off together with its endpoint', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const env of OFF) {
+      const response = await chat(
+        args(env, 'https://dev.example.org/assistant/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', parts: [{ type: 'text', text: 'x' }] }],
+          }),
         }),
-      }),
-    );
-    expect(response.status).toBe(503);
+      );
+      expect(response.status).toBe(503);
+    }
   });
 });

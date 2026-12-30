@@ -10,6 +10,12 @@ describe('formatCell', () => {
     expect(formatCell('2024-01-15', 'date')).toBe(date('2024-01-15'));
   });
 
+  it('keeps the fraction of an index', () => {
+    expect(formatCell(0.42, 'number')).toBe('0,42');
+    expect(formatCell('0.0042', 'number')).toBe('0,0042');
+    expect(formatCell(12.5, 'number')).toBe('12,50');
+  });
+
   it('coerces numeric strings before formatting', () => {
     expect(formatCell('1234567', 'money')).toBe(money(1234567));
   });

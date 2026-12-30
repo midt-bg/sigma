@@ -325,37 +325,40 @@ test('refuses a web config without the fail-closed assistant limiter', () => {
 const webVars = (text) =>
   JSON.parse(text.replace(/^\s*\/\/.*$/gm, '').replace(/,(\s*[}\]])/g, '$1')).vars ?? {};
 
-test('turns the assistant demo on for dev only', () => {
-  const plain = renderWeb({ SIGMA_SHIP_ENV: 'dev' });
-  assert.equal(plain.run.status, 0, plain.run.stderr);
-  assert.ok(!('SIGMA_ASSISTANT_DEMO_MODE' in webVars(plain.read())));
+test('sets the daily cap of model calls in every environment, and nothing else', () => {
+  assert.ok(!readFileSync('apps/web/wrangler.jsonc', 'utf8').includes('"BGGPT_DAILY_CALLS"'));
+  for (const env of [
+    { SIGMA_SHIP_ENV: 'dev' },
+    { SIGMA_SHIP_ENV: 'staging' },
+    { SIGMA_SHIP_ENV: 'production' },
+    {},
+  ]) {
+    const plain = renderWeb(env);
+    assert.equal(plain.run.status, 0, plain.run.stderr);
+    assert.ok(!('BGGPT_DAILY_CALLS' in webVars(plain.read())));
 
-  const demo = renderWeb({ SIGMA_SHIP_ENV: 'dev', SIGMA_ASSISTANT_DEMO_MODE: 'mock' });
-  assert.equal(demo.run.status, 0, demo.run.stderr);
-  assert.deepEqual(webVars(demo.read()), {
-    ...webVars(plain.read()),
-    SIGMA_ASSISTANT_DEMO_MODE: 'mock',
-  });
+    for (const cap of ['1', '500', '999999999']) {
+      const capped = renderWeb({ ...env, SIGMA_BGGPT_DAILY_CALLS: cap });
+      assert.equal(capped.run.status, 0, capped.run.stderr);
+      assert.deepEqual(webVars(capped.read()), {
+        ...webVars(plain.read()),
+        BGGPT_DAILY_CALLS: cap,
+      });
+    }
+  }
+});
 
-  for (const env of [{ SIGMA_SHIP_ENV: 'staging' }, { SIGMA_SHIP_ENV: 'production' }, {}]) {
-    const refused = renderWeb({ ...env, SIGMA_ASSISTANT_DEMO_MODE: 'mock' });
-    assert.notEqual(refused.run.status, 0, JSON.stringify(env));
-    assert.match(refused.run.stderr, /SIGMA_ASSISTANT_DEMO_MODE is for SIGMA_SHIP_ENV=dev only/);
+test('refuses a daily cap the site would not accept, and writes nothing', () => {
+  for (const cap of ['0', '-1', '007', '1.5', '1e3', '1 000', ' 5', '5\n', 'many', '1000000000']) {
+    const refused = renderWeb({ SIGMA_SHIP_ENV: 'dev', SIGMA_BGGPT_DAILY_CALLS: cap });
+    assert.notEqual(refused.run.status, 0, JSON.stringify(cap));
+    assert.match(refused.run.stderr, /SIGMA_BGGPT_DAILY_CALLS must be a positive integer/);
     assert.throws(refused.read, 'nothing is written');
   }
 });
 
-test('refuses any other value of the assistant demo, in every environment', () => {
-  for (const SIGMA_SHIP_ENV of ['dev', 'staging', 'production'])
-    for (const value of ['MOCK', 'true', '1', 'live']) {
-      const refused = renderWeb({ SIGMA_SHIP_ENV, SIGMA_ASSISTANT_DEMO_MODE: value });
-      assert.notEqual(refused.run.status, 0);
-      assert.match(refused.run.stderr, /SIGMA_ASSISTANT_DEMO_MODE must be mock or unset/);
-    }
-});
-
-test('an empty assistant demo variable changes nothing in the committed config', () => {
-  const rendered = renderWeb({ SIGMA_ASSISTANT_DEMO_MODE: '' });
+test('an empty daily cap changes nothing in the committed config', () => {
+  const rendered = renderWeb({ SIGMA_BGGPT_DAILY_CALLS: '' });
   assert.equal(rendered.run.status, 0, rendered.run.stderr);
   assert.equal(
     rendered.read(),
@@ -364,5 +367,4 @@ test('an empty assistant demo variable changes nothing in the committed config',
       '11111111-2222-4333-8444-555555555555',
     ),
   );
-  assert.ok(!readFileSync('apps/web/wrangler.jsonc', 'utf8').includes('ASSISTANT_DEMO'));
 });

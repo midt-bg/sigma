@@ -15,25 +15,8 @@ import { fetchEopDay, validateEopDate, type FetchImpl } from './eop-fetch';
 import { sourceLinks } from './source-link';
 import { validateEmitShape } from './emit-report-schema';
 import { bindReport, type BindResult, type QueryResult } from './report-schema';
-import { limitSetting } from './limit-setting';
+import { DEFAULT_ROWS_READ_BUDGET } from './limit-setting';
 import { logAssistantError } from './log-safety';
-
-// Per-turn D1 rows-read budget — Denial-of-Wallet guard (issue #122). D1 bills on rows READ, not
-// returned, and `LIMIT` bounds only what is RETURNED — so a full scan of a large table costs the same
-// at any LIMIT. The table allowlist already keeps the unindexed `raw_*` mirrors out of reach; this
-// caps the cumulative scan cost of the allowlisted tables across a turn's `maxSteps` queries. Tunable
-// via the `D1_ROWS_READ_BUDGET` var; the absolute ceiling guards against a mis-set (untrusted) config.
-export const DEFAULT_ROWS_READ_BUDGET = 5_000_000;
-const MAX_ROWS_READ_BUDGET = 50_000_000;
-
-/**
- * Resolve the per-turn rows-read budget from the (untrusted) env string: the default when it is not set, at
- * most MAX_ROWS_READ_BUDGET, and undefined when it is damaged — then no turn may start.
- */
-export function resolveRowsReadBudget(raw: string | undefined): number | undefined {
-  const rows = limitSetting(raw, DEFAULT_ROWS_READ_BUDGET);
-  return rows && Math.min(rows, MAX_ROWS_READ_BUDGET);
-}
 
 /**
  * Per-turn budget shared by the tools that call another service (eop_fetch, semantic_search). The step cap
@@ -128,7 +111,7 @@ const runSqlTool: AssistantTool = {
       const { results, meta } = await ctx.db
         .prepare(sql)
         .all<Record<string, string | number | null>>();
-      // Account the scan cost (rows READ, not returned) against the turn budget; absent in unit mocks.
+      // Account the scan cost (rows READ, not returned) against the turn budget; optional, so tests may leave it out.
       // `meta.rows_read` is the LAST attempt only, so multiply by `total_attempts`: a query D1 auto-
       // retried scanned the table on every attempt, and under-billing retried full scans would let the
       // Denial-of-Wallet guard be undershot (conservative over-estimate is the safe direction — #80).

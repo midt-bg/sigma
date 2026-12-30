@@ -35,13 +35,19 @@ type ResolvedBlock =
   | { type: 'text'; md: string } // прозата е markdown БЕЗ raw HTML (вж. гаранции)
   | { type: 'callout'; title: string; md: string }
   | { type: 'totals'; items: { label: string; value: string | number | null; format: CellFormat }[] }
-  | { type: 'facts'; items: { term: string; value: string | number | null; sub?: string }[] }
+  | { type: 'facts'; items: { term: string; value: string | number | null; unit?: 'eur'; sub?: string }[] }
   | { type: 'table'; columns: ResolvedColumn[]; rows: ResolvedRow[]; truncated?: boolean }
-  | { type: 'bar'; points: { label: string | number | null; value: number }[]; truncated?: boolean }
+  | {
+      type: 'bar';
+      points: { label: string | number | null; value: number }[];
+      unit?: 'eur';
+      truncated?: boolean;
+    }
   | { type: 'flows'; edges: { from: string; to: string; valueEur: number }[]; truncated?: boolean }
   | {
       type: 'timeseries';
       points: { period: string | number | null; value: number }[];
+      unit?: 'eur';
       truncated?: boolean;
     };
 
@@ -82,11 +88,18 @@ interface ResolvedRow {
    `dangerouslySetInnerHTML` за data-cells/прозата).
 3. **Таблиците са „as-is".** `rows` са точно редовете на резултата — нито повече, нито по-малко.
 4. **Watermark винаги.** `watermark: 'ai-generated'` присъства винаги; показвай етикета + `question`.
-5. **Числа в проза:** `text`/`callout` минават детерминистична проверка „без едри числа/валута в
-   прозата" (guardrail E2) преди да станат справка — така прозата не носи неподкрепено число.
+5. **Числа в проза:** всяка цифра в текста на модела, както го вижда потребителят, се отказва (guardrail E2), преди да стане справка. Остават само
+   изброените в `HARMLESS` (`report-schema.ts`): години и дати, срокове, номера и членове, „топ 10“, и имената, които
+   ходът е прочел от базата („125 СУ“). Число с думи се хваща само за хиляди, милиони, милиарди и проценти. Същата проверка
+   пази и текста извън справките (`prose-guard.ts`): сървърът го пуска изречение по изречение и вместо изречение с
+   число праща кратка бележка.
 6. **`truncated`.** `table`/`bar`/`flows`/`timeseries` носят опционален `truncated?: boolean` — `true`,
    когато подлежащият резултат е ударил byte cap-а на `run_sql`. Renderer-ът показва индикатор
    „резултатите са отрязани", за да не се чете отрязана таблица/графика като пълна.
+7. **`unit`.** `facts`/`bar`/`timeseries` носят `unit: 'eur'`, когато колоната на стойността завършва на `eur`.
+   Без него числото се показва без валута. Формат `money` и блокът `flows` приемат само такава колона: брой или
+   `contracts.amount`, което е във валутата на реда, се отказва, за да не излезе като евро. Формат `percent`
+   приема само дял от 0 до 1, за да не излезе 71 като 7100%. Дума в колона с числов формат се отказва, вместо да излезе „—“.
 
 Fixture: [`fixtures/report.fixture.json`](../../apps/web/app/lib/assistant/fixtures/report.fixture.json).
 
@@ -103,7 +116,7 @@ interface StoredReport {
   schemaVersion: 1;
   id: string; // случаен, непогадаем (= /reports/:id сегментът; R2 ключът е собственият префикс + id)
   createdAt: string; // ISO-8601 UTC
-  model: string; // напр. "bggpt-gemma-3-27b-fp8" — за прозрачност
+  model: string; // напр. "bggpt-gemma4-31b-it-bg-gptq-w4a16" — за прозрачност
   report: ResolvedReport; // т.1 по-горе — носи целия snapshot на данните
   provenance: {
     question: string; // дублира report.question за удобство при индексиране
@@ -137,22 +150,22 @@ Vercel AI SDK (v6).
 POST /assistant/chat
 Content-Type: application/json
 
-{ "messages": UIMessage[] }   // историята + новото съобщение; виж @ai-sdk/react useChat
+{ "messages": UIMessage[] }   // историята + новото съобщение
 ```
 
-**Отговор:** `text/event-stream` (UI message stream на AI SDK). **Препоръчан начин на консумиране от
-FE: `useChat` от `@ai-sdk/react`** — той парсва протокола и попълва `message.parts`; не парсвай SSE
-ръчно. Справката пристига като tool-part за `emit_report`:
+**Отговор:** `text/event-stream` (UI message stream на AI SDK). Екранът го чете със
+собствен малък четец (`ui-stream.ts`): този на SDK-то тежи в браузъра над 580 KB. Името на инструмента идва в
+началото на извикването, а справката — в резултата му:
 
 ```ts
-// в рамките на message.parts на асистента:
-{ type: 'tool-emit_report', toolCallId: string, state: 'output-available',
+{ type: 'tool-input-available', toolCallId: string, toolName: 'emit_report', input: … }
+{ type: 'tool-output-available', toolCallId: string,
   output: { ok: true, report: ResolvedReport } | { ok: false, errors: string[] } }
 ```
 
-Renderer-ът на dock-а: при `tool-emit_report` с `output.ok === true` рендира `output.report` с block
-renderer-а (т.1) като карта; иначе показва нормалната проза/текст части. Текстовите части (`type:
-'text'`) са разговорният control-plane; продуктът е справката.
+При `output.ok === true` екранът рендира `output.report` с block renderer-а (т.1). Отказан опит не се показва: моделът
+го поправя сам. Непознати части, непознати видове блокове и повредени редове се прескачат. Текстовите части са
+разговорният control-plane; продуктът е справката.
 
 **Устойчивост и матрица на грешките (на какво да разчита FE):**
 
@@ -178,18 +191,18 @@ route. Телата им се различават по форма — зато�
 | `200` | **изчерпан общ бюджет** (за деня или за минутата) | в стрийма: `Дневният лимит на асистента е изчерпан. Опитай отново утре.` или `Асистентът е зает в момента. Опитай отново след минута.` Ако ходът вече е показал готова справка, между двете изречения стои „Готовите справки остават.“ | в SSE стрийма | — |
 
 - **First-party guard (CSRF/DoW):** ендпойнтът приема само `POST` с `Content-Type: application/json`
-  от същия произход (`useChat` праща точно това). Cross-site / `text/plain` / `<form>` заявки се
+  от същия произход (екранът праща точно това). Cross-site / `text/plain` / `<form>` заявки се
   отхвърлят с `403`/`415`/`405` **преди** платения ход, така че чужда страница не може да стартира
   BgGPT turn от браузъра на жертвата (review #80).
 - **Грешка СЛЕД като стриймът е тръгнал** не е HTTP грешка: status-ът е вече `200`, а съобщението идва
-  като четим текст в стрийма (не като счупена връзка). `useChat` го показва като нормална реплика.
+  като четим текст в стрийма (не като счупена връзка). Идва като част `error` и екранът я показва под отговора, с „Опитай отново“.
 - **`Retry-After: 60`** има само на `429` и rate-limit `503` — FE-то може да го ползва за backoff;
   route-овите `4xx`/`503` нямат заглавка за повторен опит.
 - **Език:** всички съобщения, които достигат потребител, са на български, включително общия `503` на
   непровизиран лимитер. FE-то така или иначе показва собствена приятелска реплика и оставя retry на
   потребителя.
 
-Fixture (примерна последователност от raw SSE chunk-ове, за reference): [`fixtures/sse-stream.fixture.txt`](../../apps/web/app/lib/assistant/fixtures/sse-stream.fixture.txt).
+Fixture (последователност от raw SSE chunk-ове, за reference): [`fixtures/sse-stream.fixture.txt`](../../apps/web/app/lib/assistant/fixtures/sse-stream.fixture.txt).
 
 ---
 
@@ -198,3 +211,4 @@ Fixture (примерна последователност от raw SSE chunk-о
 | Версия | Дата       | Промяна                                  |
 | ------ | ---------- | ---------------------------------------- |
 | v1     | 2026-06-21 | Първоначални три контракта (Фаза 1 → 2). |
+| v1     | 2026-12-30 | Незадължително `unit` в `facts`/`bar`/`timeseries`; собствен четец вместо `useChat`. |

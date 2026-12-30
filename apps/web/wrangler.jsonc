@@ -33,20 +33,20 @@
   // before provisioning them fails the deploy and blocks the team's CD (see app/lib/assistant/README.md →
   // „Provisioning gate").
   //
-  // The BgGPT API key is NOT needed for a deploy: without it the assistant route answers 503 and the rest of
-  // the site works. It is a SECRET, never committed, and stays unset in production until the conditions in
+  // The BgGPT API key is NOT needed for a deploy: without it the site has no assistant and the rest of
+  // it works. It is a SECRET, never committed, and stays unset in production until the conditions in
   // the same README are met.
   "ai": { "binding": "AI" },
   "vectorize": [{ "binding": "VECTORIZE", "index_name": "sigma-assistant" }],
   // Public config for the assistant. AI_GATEWAY_BASE_URL routes BgGPT through the Cloudflare AI
-  // Gateway (spec §9.5); empty string falls back to api.bggpt.ai.
+  // Gateway (spec §9.5); empty string falls back to api.mamay.ai.
   "vars": {
     "AI_GATEWAY_BASE_URL": "",
-    "BGGPT_MODEL": "bggpt-gemma-3-27b-fp8",
+    "BGGPT_MODEL": "bggpt-gemma4-31b-it-bg-gptq-w4a16",
     "MAX_STEPS": "6",
     // Model calls a minute for the whole site (app/lib/assistant/model-quota.ts). The daily cap,
-    // BGGPT_DAILY_CALLS, is deliberately not set: it is the owner's decision, and without it the assistant
-    // answers 503 even with a key.
+    // BGGPT_DAILY_CALLS, is deliberately not set here: it is the owner's decision, passed at deploy as
+    // SIGMA_BGGPT_DAILY_CALLS (docs/deploy.md), and without it there is no assistant even with a key.
     "BGGPT_RATE_LIMIT_RPM": "120",
     // Per-turn D1 rows-read budget — Denial-of-Wallet guard (issue #122). D1 bills on rows READ, not
     // returned, and LIMIT caps only returned rows; once a chat turn's cumulative rows_read crosses

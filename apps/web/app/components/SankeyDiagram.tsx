@@ -10,7 +10,18 @@ type LinkedNode = SankeyNode & { href?: string };
 // rather than shrinking labels into illegibility. Paired with the top-N table for the actual links.
 // The bars are links, so the SVG is a labelled group of links, not an image (an image's children are
 // presentational and would hide them); the ribbons and column captions are decoration for it.
-export function SankeyDiagram({ layout }: { layout: SankeyLayout }) {
+export function SankeyDiagram({
+  layout,
+  label = 'Поток на средства от институции към компании',
+  from = 'Институции',
+  to = 'Компании',
+}: {
+  layout: SankeyLayout;
+  label?: string;
+  /** The captions of the two columns. */
+  from?: string;
+  to?: string;
+}) {
   // The loader lays the geometry out in a fixed user-space height (sized for the Top-20 view), so
   // the „Топ 50" view (≈35 bars/side) crams its bars and collides labels. Stretch the geometry
   // vertically by the column count — bars + gaps grow, labels keep their font size — and grow the
@@ -31,18 +42,21 @@ export function SankeyDiagram({ layout }: { layout: SankeyLayout }) {
   return (
     <>
       <p className="flow-scroll-hint">Плъзни настрани, за да видиш цялата схема →</p>
-      <div className="flow-scroll">
-        <svg
-          className="flow-svg"
-          viewBox={viewBox}
-          role="group"
-          aria-label="Поток на средства от институции към компании"
-        >
+      {/* Without a link inside, the keyboard could not reach the drawing to scroll it. */}
+      <div
+        className="flow-scroll"
+        {...(!layout.nodes.some((n) => (n as LinkedNode).href) && {
+          role: 'region',
+          'aria-label': label,
+          tabIndex: 0,
+        })}
+      >
+        <svg className="flow-svg" viewBox={viewBox} role="group" aria-label={label}>
           <text x="135" y="12" textAnchor="end" className="cap" aria-hidden="true">
-            Институции
+            {from}
           </text>
           <text x="565" y="12" className="cap" aria-hidden="true">
-            Компании
+            {to}
           </text>
 
           <g

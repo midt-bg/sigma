@@ -1,9 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { DATA_TRAPS } from './describe-schema';
-import { ALLOWED_FUNCTIONS, ALLOWED_TABLES, guardSelect } from './sql-ast-guard';
+import { ALLOWED_FUNCTIONS, guardSelect } from './sql-ast-guard';
 import { assertReadOnlySelect, type GuardResult } from './sql-guard';
-import { CANONICAL_QUERIES } from './describe-schema';
+import { CANONICAL_QUERIES, DATA_TRAPS, isPublicTable, publicProjection } from './describe-schema';
 
 describe('guardSelect', () => {
   it('accepts every canonical query and bounds it with a LIMIT', () => {
@@ -246,9 +245,12 @@ describe('guardSelect', () => {
     // SQLite reads `main.persons` from the database even inside `WITH persons AS (…)`.
     const cte = 'WITH persons AS (SELECT 1 AS id, 2 AS name) ';
     expect(guardSelect(cte + select).ok).toBe(false);
-    // The CTE itself and an allowed table with its full name both stay readable.
+    // The CTE itself stays readable. An allowed table with its full name would go around its projection.
     expect(guardSelect(cte + 'SELECT name FROM persons').ok).toBe(true);
-    expect(guardSelect('SELECT name FROM main.authorities').ok).toBe(true);
+    expect(guardSelect('SELECT name FROM main.authorities')).toEqual({
+      ok: false,
+      reason: 'use the unqualified public table name: authorities',
+    });
   });
 
   // Each of these CTEs has one name for the parser and another for SQLite, which then reads the real table.
@@ -425,7 +427,10 @@ describe('guardSelect — joins and CTEs below the top level', () => {
     );
     expect(r).toEqual({
       ok: true,
-      sql: 'SELECT a.name FROM authorities a JOIN authority_totals t USING (authority_id) LIMIT 500',
+      sql:
+        `WITH authorities AS NOT MATERIALIZED (${publicProjection('authorities')}), ` +
+        `authority_totals AS NOT MATERIALIZED (${publicProjection('authority_totals')}) ` +
+        'SELECT a.name FROM authorities a JOIN authority_totals t USING (authority_id) LIMIT 500',
     });
   });
 
@@ -435,18 +440,14 @@ describe('guardSelect — joins and CTEs below the top level', () => {
   });
 });
 
-// The dictionary IS the allow-list, so a table listed there is a table the model can read. Every table
-// naming a person is absent on purpose — the assistant answers about institutions, companies and
-// contracts, never about named individuals. `search_index` quietly broke that: its rows carry kinds
-// 'official' and 'person', i.e. declarants by name with their post and their linked money.
-// The line is what the site publishes, not whether a row names a person: `search_index` holds the very
-// profiles the site serves, so the assistant reaching them is the same search by another door. The
-// tables below are the ones behind that door — the declared-interest surface and the internal names the
-// site never shows (ADR-0032) — and no route to them is allowed.
+// The dictionary IS the allow-list, so a table listed there is a table the model can read. Every table naming a
+// person is absent on purpose — the assistant answers about institutions, companies and contracts, never about
+// named individuals — and so is `parties`, which no page shows and which holds contacts and street addresses.
 it('reaches the published search index, and no table behind what the site publishes', () => {
-  expect(ALLOWED_TABLES.has('search_index')).toBe(true);
+  expect(isPublicTable('search_index')).toBe(true);
   expect(guardSelect('SELECT title FROM search_index LIMIT 1').ok).toBe(true);
   for (const table of [
+    'parties',
     'persons',
     'declarations',
     'declared_interests',
@@ -458,8 +459,10 @@ it('reaches the published search index, and no table behind what the site publis
     'registry_persons',
     'registry_roles',
     'person_relatives',
+    'constructor',
+    'toString',
   ]) {
-    expect(ALLOWED_TABLES.has(table), table).toBe(false);
+    expect(isPublicTable(table), table).toBe(false);
     const verdict = guardSelect(`SELECT * FROM ${table} LIMIT 1`);
     expect(verdict.ok, table).toBe(false);
     expect(verdict.ok === false && verdict.reason, table).toMatch(/table not allowed/);

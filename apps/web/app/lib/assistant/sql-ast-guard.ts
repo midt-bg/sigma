@@ -19,22 +19,16 @@
 // those are refused and the model falls back to the canonical `ORDER BY … LIMIT` pattern. Security is
 // preferred over breadth.
 //
-// Still open (tracked in the README roadmap): an unkillable per-query timeout and a §9.4 read-only D1
-// data path (the binding handed to run_sql is read-write today). Imports the SQLite-only build to keep
-// the Worker bundle small.
+// A table that passes is still not read whole: the query gets the public fields and rows of the table alone
+// (publicProjection in describe-schema.ts). Behind this guard the handle of run_sql is read-only as well
+// (getDb in @sigma/db). Still open (tracked in the README roadmap): a per-query timeout. Imports the
+// SQLite-only build to keep the Worker bundle small.
 
 import { Parser, type AST } from 'node-sql-parser/build/sqlite';
 import { enforceLimit, MAX_ROWS, type GuardResult } from './sql-guard';
-import {
-  PUBLIC_PROCUREMENT_FIELDS,
-  TABLES,
-  type ProjectedProcurementTable,
-} from './describe-schema';
+import { isPublicTable, publicProjection, type PublicTable } from './describe-schema';
 
 const parser = new Parser();
-
-/** Tables run_sql may read — the documented data dictionary (describe-schema.ts). */
-export const ALLOWED_TABLES: ReadonlySet<string> = new Set(TABLES.map((t) => t.name.toLowerCase()));
 
 /**
  * The functions run_sql may call: the SQLite built-ins an analytics query needs, whose result is one
@@ -138,7 +132,7 @@ function outerLimit(ast: LooseSelect): LimitNode {
 function denyDisallowedTable(
   node: unknown,
   cteScope: ReadonlySet<string>,
-  projections: Set<ProjectedProcurementTable>,
+  projections: Set<PublicTable>,
 ): string | null {
   if (Array.isArray(node)) {
     for (const item of node) {
@@ -163,14 +157,13 @@ function denyDisallowedTable(
     for (const f of obj.from as FromEntry[]) {
       if (f && typeof f.table === 'string' && f.table.length > 0) {
         const table = f.table.toLowerCase();
-        if (table === 'contracts' || table === 'amendments') {
-          // The public names are bound to explicit projections, so they must resolve unqualified.
-          if (f.db) return `use the unqualified public table name: ${f.table}`;
-          if (!scope.has(table)) projections.add(table);
-        }
         // `main.x` is always the real table x, also where a CTE has the same name.
-        const isCte = !f.db && scope.has(table);
-        if (!isCte && !ALLOWED_TABLES.has(table)) return `table not allowed: ${f.table}`;
+        if (f.db || !scope.has(table)) {
+          if (!isPublicTable(table)) return `table not allowed: ${f.table}`;
+          // The public names are bound to the projections, so they must resolve unqualified.
+          if (f.db) return `use the unqualified public table name: ${f.table}`;
+          projections.add(table);
+        }
       }
     }
   }
@@ -432,7 +425,7 @@ export function guardSelect(sql: string, maxRows = MAX_ROWS): GuardResult {
 
   // Positive table allowlist with lexical CTE scoping (see denyDisallowedTable): a real disallowed
   // table cannot be smuggled past the check by an out-of-scope CTE of the same name (review #80).
-  const projections = new Set<ProjectedProcurementTable>();
+  const projections = new Set<PublicTable>();
   const badTable = denyDisallowedTable(ast, new Set<string>(), projections);
   if (badTable) return deny(badTable);
 
@@ -474,13 +467,10 @@ export function guardSelect(sql: string, maxRows = MAX_ROWS): GuardResult {
   if (projections.size === 0) return { ok: true, sql: limited };
 
   // Bind the documented names at the outer WITH so projections work inside joins and subqueries.
-  // A model-defined CTE of the same name keeps its normal SQL scope. Only the fixed projection
-  // names and columns below can address the backing tables.
+  // A model-defined CTE of the same name keeps its normal SQL scope. Only the fixed projections can address
+  // the backing tables. NOT MATERIALIZED: a table named twice must still be read through its indexes.
   const ctes = [...projections]
-    .map(
-      (table) =>
-        `${table} AS (SELECT ${PUBLIC_PROCUREMENT_FIELDS[table].join(', ')} FROM main.${table})`,
-    )
+    .map((table) => `${table} AS NOT MATERIALIZED (${publicProjection(table)})`)
     .join(', ');
   if (!ast.with?.length) return { ok: true, sql: `WITH ${ctes} ${limited}` };
   const withClause = /^\s*WITH\b/i.exec(limited);

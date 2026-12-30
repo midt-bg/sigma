@@ -8,10 +8,10 @@
 //
 // Blocklists are bypassable in principle (casing/comments/stacking), so run_sql also runs the
 // stronger AST guard in sql-ast-guard.ts (node-sql-parser, SQLite grammar) — it parses the statement
-// and FAILS CLOSED unless it is a single read-only SELECT. The remaining belt-and-braces layer (still
-// open, tracked in the README roadmap) is a read-only data path: the binding handed to run_sql must
-// not have write rights to the served D1 (spec §9.4) — `env.DB` is read-write today, so a parser miss
-// would be UPDATE/DELETE on production, not a "weird report".
+// and FAILS CLOSED unless it is a single read-only SELECT. Behind both stands the read-only handle the route
+// passes to the tools (getDb in @sigma/db): it refuses to prepare a statement that writes, so a miss of the
+// two guards is a failed query and not a change in the database (spec §9.4). The binding itself can write —
+// Cloudflare has no read-only one — which is why nothing here may use `env.DB` directly.
 
 export const MAX_ROWS = 500;
 export const RESULT_BYTE_CAP = 64 * 1024; // bytes of JSON returned to the model (spec §7)

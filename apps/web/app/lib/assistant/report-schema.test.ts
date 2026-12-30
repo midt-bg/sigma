@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type EmitBlock,
   bindReport,
   findProseNumbers,
   sanitizeProse,
@@ -486,7 +487,7 @@ describe('findProseNumbers', () => {
     expect(findProseNumbers('преведоха 5000 долара')).not.toHaveLength(0);
     expect(findProseNumbers('платиха 9999 USD')).not.toHaveLength(0);
     // a genuine `3 < 5` (no tag — `<` not followed by a letter) must stay clean (no false positive)
-    expect(findProseNumbers('3 < 5 е вярно твърдение')).toHaveLength(0);
+    expect(findProseNumbers('под < прага')).toHaveLength(0);
   });
 
   it('folds alternative Unicode digit forms a reader still reads as numbers (review #80, red-team R1)', () => {
@@ -506,7 +507,7 @@ describe('findProseNumbers', () => {
     const hits = findProseNumbers(adversarial);
     expect(performance.now() - start).toBeLessThan(1000); // unbounded: >6000 ms; bounded: tens of ms
     expect(hits.length).toBeGreaterThan(0); // the €-led amount is still caught
-    expect(findProseNumbers('9 '.repeat(40_000))).toHaveLength(0); // no unit ⇒ no match, no blow-up
+    expect(findProseNumbers('9 '.repeat(40_000))).toEqual(['9']); // no blow-up
   });
 });
 
@@ -682,7 +683,7 @@ describe('bindReport — flows block', () => {
   const flowResults: QueryResult[] = [
     {
       handle: 'F1',
-      columns: ['from_name', 'to_name', 'amount'],
+      columns: ['from_name', 'to_name', 'won_eur'],
       rows: [
         ['Мин. финанси', 'Алфа ООД', 500000],
         ['Мин. финанси', 'Бета ЕООД', null], // null value → edge skipped
@@ -698,7 +699,7 @@ describe('bindReport — flows block', () => {
           resultId: 'F1',
           fromCol: 'from_name',
           toCol: 'to_name',
-          valueCol: 'amount',
+          valueCol: 'won_eur',
         },
       ]),
       flowResults,
@@ -714,7 +715,7 @@ describe('bindReport — flows block', () => {
 
   it('renders an empty flows block for a 0-row result', () => {
     const out = bindReport(
-      emit([{ type: 'flows', resultId: 'E', fromCol: 'a', toCol: 'b', valueCol: 'c' }]),
+      emit([{ type: 'flows', resultId: 'E', fromCol: 'a', toCol: 'b', valueCol: 'c_eur' }]),
       [{ handle: 'E', columns: [], rows: [] }],
     );
     expect(out.ok).toBe(true);
@@ -733,7 +734,7 @@ describe('bindReport — flows block', () => {
 
   it('rejects a chart block that references an unknown result handle', () => {
     const out = bindReport(
-      emit([{ type: 'flows', resultId: 'GHOST', fromCol: 'a', toCol: 'b', valueCol: 'c' }]),
+      emit([{ type: 'flows', resultId: 'GHOST', fromCol: 'a', toCol: 'b', valueCol: 'c_eur' }]),
       flowResults,
     );
     expect(out.ok).toBe(false);
@@ -790,7 +791,7 @@ describe('bindReport — facts sub-line and title guards', () => {
       results,
     );
     expect(out.ok).toBe(false);
-    if (!out.ok) expect(out.errors.join(' ')).toContain('title is empty');
+    if (!out.ok) expect(out.errors.join(' ')).toContain('report title: no text is left');
   });
 });
 
@@ -813,17 +814,17 @@ describe('bindReport — chart block edges', () => {
 
   it('coerces null flow endpoints to "" and keeps a null timeseries period', () => {
     const r: QueryResult[] = [
-      { handle: 'N', columns: ['f', 't', 'v', 'p'], rows: [[null, null, 100, null]] },
+      { handle: 'N', columns: ['f', 't', 'v_eur', 'p'], rows: [[null, null, 100, null]] },
     ];
     const flows = bindReport(
-      emit([{ type: 'flows', resultId: 'N', fromCol: 'f', toCol: 't', valueCol: 'v' }]),
+      emit([{ type: 'flows', resultId: 'N', fromCol: 'f', toCol: 't', valueCol: 'v_eur' }]),
       r,
     );
     expect(flows.ok).toBe(true);
     if (flows.ok && flows.report.blocks[0]!.type === 'flows')
       expect(flows.report.blocks[0]!.edges[0]).toEqual({ from: '', to: '', valueEur: 100 });
     const ts = bindReport(
-      emit([{ type: 'timeseries', resultId: 'N', periodCol: 'p', valueCol: 'v' }]),
+      emit([{ type: 'timeseries', resultId: 'N', periodCol: 'p', valueCol: 'v_eur' }]),
       r,
     );
     expect(ts.ok).toBe(true);
@@ -855,11 +856,7 @@ describe('the number gate on ordinary procurement prose', () => {
     'Бюджетна рамка 2021–2027.',
     'Учебна 2024/2025 година.',
     'През първото тримесечие на 2025 г.',
-    'Има 12 договора с един изпълнител.',
-    'Възложителят е обявил 350 поръчки.',
     'Първите 10 изпълнители по обща стойност.',
-    'Процедурата има 3 обособени позиции.',
-    'Получени са 2 оферти, едната е отхвърлена.',
     'Обособена позиция № 4 е прекратена.',
     'Анекс № 2 удължава срока с 6 месеца.',
     'Срокът е 24 месеца от подписването.',
@@ -868,16 +865,52 @@ describe('the number gate on ordinary procurement prose', () => {
     'Раздел 4.2 от документацията.',
     'Код по CPV 45 за строителни работи.',
     'Училище № 125 е сред възложителите.',
+    'През 2025 договорите са повече.',
+    'През 2025 г. възложители от цялата страна са обявили поръчки.',
+    'През 2025 са сключени договори.',
+    'Договорите от 2024 и 2025 г. са сравнени.',
+    'Подписан на 14 март 2025 г.',
+    'Топ 10 възложители по стойност.',
+    'Това са 3-те най-големи поръчки.',
+    'Какъв процент ви интересува?',
+    'По години: 2022, 2023, 2024.',
+    'Посочете година, например 2024.',
+    'Договорите в сектор 45 са за строителство.',
+    'Процентът е в таблицата.',
+    '1. Първо по стойност.\n2. После по брой.',
+    'Виж [договора](/contracts/aop:1234567) и [досието](https://example.org/tender/1234567).',
     'Повечето договори са с една оферта.',
     'Стойността е посочена в таблицата по-долу.',
     'Два пъти повече договори от предходната година.',
+    'За 2025 няма данни за договори.',
+    'Сравнение на стойността, 2023 спрямо 2024.',
+    'За 2025 броят на офертите е в таблицата.',
+    'За 2024 най-много договори има в строителството.',
+    'За 2024 повече поръчки са в сектор 45.',
+    'За 2024 всички договори са в таблицата.',
+    'Данните за 2024 показват повече договори.',
+    'Договорите за 2024 по възложители са в таблицата.',
+    'В сектор 45 няма много оферти.',
+    'В сектор 45 преобладават договори с една оферта.',
+    'Мога да сравня 2024 с 2025 по възложители.',
+    'По чл. 5 от рамковия договор.',
+    'Данните за 2025 от АОП са пълни.',
+    'За 2025 действащите договори са в таблицата.',
+    'Към 2025 водещи са строителните договори.',
+    'По т. 3 от договора и чл. 5 от договора.',
+    'В сектор 45 водят строителните фирми.',
+    'В сектор 45 лотовете са повече.',
+    'Сумите са в милиони евро.',
+    'Делът е в % от всички договори.',
+    'Това е 2-ра обособена позиция с 6-месечен срок и 24-часова поддръжка.',
+    'Виж [това](javascript:alert(1)) и [онова](/contracts/x_(12)).',
+    '![графика 2024 г.](/chart-138.svg)',
   ];
   // Harmless, and still refused. A shorter list is an improvement; a new entry needs a reason.
   const KNOWN_EXCESS = [
     'Ремонт на сто и първо училище.', // the words of a percentage in another sense
-    'През 2024 100 договора са без обявление.', // a year next to a count reads as a grouped number
-    'През 2024 1200 договора са без обявление.',
     'Поръчка № 12345 е прекратена.', // an identifier of five digits or more
+    'Най-много е купило 125 СУ.', // a name the turn has not read from the database
     'Хилядолетието не е посочено в документа.', // a word that shares its stem with „хиляда"
   ];
   const REFUSED = [
@@ -911,6 +944,74 @@ describe('the number gate on ordinary procurement prose', () => {
     'Делът е деветдесет процента.',
     'Стойността е 3,5 пъти по-висока.',
     'Стойността е 1.2e10.',
+    // A count is a figure as well.
+    'Има 12 договора с един изпълнител.',
+    'Възложителят е обявил 350 поръчки.',
+    'Процедурата има 3 обособени позиции.',
+    'Получени са 2 оферти, едната е отхвърлена.',
+    'Сключени са 138 договора.',
+    'Сключени са **138** договора.',
+    'През 2024 100 договора са без обявление.',
+    'През 2024 1200 договора са без обявление.',
+    'Намерени са 7 малки фирми.',
+    'Брой договори: **138**',
+    'Договорите са 138',
+    'Това са 138 доставчици.',
+    'Има 138 лота.',
+    'Общо: 138',
+    '138',
+    '12.',
+    'Съотношението е 3 към 1.',
+    'Сключени са 2024 договора.',
+    'За 2025 договора няма обявление.',
+    'Резултатът е 0,5.',
+    'Делът е пет процента.',
+    'Има ⑫ оферти.',
+    'Общо 138 бр. по всички години.',
+    'Виж [138 договора](/contracts).',
+    'Кодът е `[а](1234567)`.',
+    // A word that only begins like a term, an adjective before the noun, a count with an ending.
+    'Има 138 частни фирми.',
+    'Има 138 части.',
+    'Има 138 частично изпълнени договора.',
+    'За 2024 частни фирми няма данни.',
+    'Това са 2023, 2024 договора.',
+    'За 2024 малки частни фирми няма данни.',
+    'Това са 138-те договора.',
+    'Те са 138-ма.',
+    'По сектор 138 договора.',
+    'Общо по R138 договора.',
+    'Оферти за 2024 лота.',
+    'Има данни за 2024 действащи договора.',
+    'Има данни за 2024 частично изпълнени договора.',
+    'Има данни за 2024 вече приключили малки поръчки.',
+    'В сектор 138 текущи поръчки са с една оферта.',
+    'В сектор 138 от договорите са с една оферта.',
+    'В сектор 138 от обособените позиции са без оферта.',
+    'В сектор 138 от тях са с една оферта.',
+    'В сектор 138 от всички договори са с една оферта.',
+    'Има данни за 2024 малки и средни фирми.',
+    'Има данни за 2024 малки, средни и големи фирми.',
+    'Има данни за 2024 изцяло изпълнени договора.',
+    'Има данни за 2024 наскоро сключени договора.',
+    'Има данни за 2024 все още действащи договора.',
+    'Има данни за 2024 от всички сключени договори.',
+    'В сектор 138 по-малки поръчки са без оферта.',
+    'В сектор 138 лота са без оферта.',
+    'В сектор 138 обособени позиции са без оферта.',
+    'По т. 138 бр. договори.',
+    'Сумите са 12 (%).',
+    'Сумите са 12 в милиони евро.',
+    // The numbers that are signs.
+    'Брой договори: ❶❸❽',
+    'Брой договори: ➀➂➇',
+    'Общо ➊➌➑ договора.',
+    'Общо ⓵⓷ договора.',
+    'Общо 🔟 договора.',
+    'Половин процент от договорите.',
+    'Делът е процент и половина.',
+    'Виж [договорите](https://138.example/x).', // the host is shown
+    '![138 договора](/chart.svg)',
   ];
   const refused = (text: string) => findProseNumbers(text).length > 0;
 
@@ -927,7 +1028,231 @@ describe('the number gate on ordinary procurement prose', () => {
     );
   });
 
+  it('lets a name from the database keep its digits, and nothing beside it', () => {
+    const results = [
+      {
+        handle: 'R1',
+        columns: ['name', 'n'],
+        rows: [
+          ['125 СУ „Изгрев“', 138],
+          ['138', null],
+        ],
+      },
+    ];
+    expect(findProseNumbers('Първо е 125 СУ „Изгрев“.', { results })).toEqual([]);
+    expect(findProseNumbers('Първо е 125 СУ „Изгрев“ със 138.', { results })).toEqual(['138']);
+  });
+
+  it('takes such a name only as a whole, without the number that is not its own', () => {
+    const results = [{ handle: 'R1', columns: ['name'], rows: [['Тест 5'], ['12 ДГ (нова)']] }];
+    const found = (text: string) => findProseNumbers(text, { results });
+    for (const text of ['Първи е Тест 5.', 'Тест 5 е първи, а 12 ДГ (нова) — втора.'])
+      expect(found(text), text).toEqual([]);
+    expect(found('Първи е **Тест  5**.')).toEqual([]);
+    for (const text of [
+      'СуперТест 5 е първи.',
+      'Тест 5 договора.',
+      '**Тест 5** млн. евро',
+      'Тест 5 **договора**',
+      'Тест  5  договора',
+      'Тест 5 сключени договора',
+      'Тест 5 лота',
+      'Тест 5 действащи договора',
+      'Тест 5 от договорите',
+      'Тест 5 малки и средни фирми',
+      'Тест 5 бр.',
+      'Тест 5 млн. евро.',
+      'Тест 5 000 евро.',
+      'Тест 5,3.',
+      'Тест 57.',
+      'Общо 312 ДГ (нова).',
+    ])
+      expect(found(text), text).not.toEqual([]);
+  });
+
+  it('reads a label as it is shown, with its marks', () => {
+    for (const text of ['[Договори](138)', '138. Договори', '`[а](138)`']) {
+      expect(findProseNumbers(text, { label: true }), text).toEqual(['138']);
+    }
+    expect(refused('[Договори](/contracts/138)')).toBe(false);
+    for (const text of [
+      'Дял (%)',
+      'Дял, %',
+      'Дял %',
+      '%',
+      'Хиляди евро',
+      'Стойност (милиони евро)',
+    ])
+      expect(findProseNumbers(text, { label: true }), text).toEqual([]);
+    for (const text of ['Дял 71 (%)', 'Дял 71%', 'деветдесет %', 'два милиона', 'Хиляди договори'])
+      expect(findProseNumbers(text, { label: true }), text).not.toEqual([]);
+  });
+
+  it('takes a year alone only in a label', () => {
+    for (const text of ['2025', 'Договори 2025', 'Стойност, 2024–2025']) {
+      expect(findProseNumbers(text, { label: true })).toEqual([]);
+    }
+    for (const text of ['Общо: 2025', 'Договори 138', '12']) {
+      expect(findProseNumbers(text, { label: true })).not.toEqual([]);
+    }
+    expect(refused('Договорите са 2025')).toBe(true);
+  });
+
   it('refuses every sentence with a material number', () => {
     expect(REFUSED.filter((text) => !refused(text))).toEqual([]);
   });
+});
+
+describe('money is shown only from a column in euro', () => {
+  const results = [
+    {
+      handle: 'R1',
+      columns: ['buyer', 'supplier', 'contracts', 'amount', 'won_eur'],
+      rows: [['А', 'Б', 104, 900, 460]],
+    },
+  ];
+  const bind = (block: EmitBlock) =>
+    bindReport({ title: 't', question: 'q', blocks: [block] }, results);
+  const flows = (valueCol: string): EmitBlock => ({
+    type: 'flows',
+    resultId: 'R1',
+    fromCol: 'buyer',
+    toCol: 'supplier',
+    valueCol,
+  });
+  const totals = (col: string, format: 'money' | 'number' = 'money'): EmitBlock => ({
+    type: 'totals',
+    items: [{ label: 'x', ref: { resultId: 'R1', row: 0, col }, format }],
+  });
+  const table = (key: string, format: 'money' | 'number' = 'money'): EmitBlock => ({
+    type: 'table',
+    resultId: 'R1',
+    columns: [{ key, header: 'x', format }],
+  });
+
+  it('refuses a count and an amount in the currency of its row', () => {
+    for (const block of [flows, totals, table])
+      for (const col of ['contracts', 'amount'])
+        expect(bind(block(col))).toEqual({
+          ok: false,
+          errors: [expect.stringContaining(`"${col}" is not an amount in euro`)],
+        });
+  });
+
+  it('takes euro, and any figure that is not called money', () => {
+    for (const block of [
+      flows('won_eur'),
+      totals('won_eur'),
+      table('won_eur'),
+      totals('contracts', 'number'),
+      table('contracts', 'number'),
+    ])
+      expect(bind(block)).toMatchObject({ ok: true });
+  });
+});
+
+describe('a percentage is shown only from a share', () => {
+  const bind = (rows: (string | number | null)[][], block: EmitBlock) =>
+    bindReport({ title: 't', question: 'q', blocks: [block] }, [
+      { handle: 'R1', columns: ['share'], rows },
+    ]);
+  const totals: EmitBlock = {
+    type: 'totals',
+    items: [{ label: 'x', ref: { resultId: 'R1', row: 0, col: 'share' }, format: 'percent' }],
+  };
+  const table: EmitBlock = {
+    type: 'table',
+    resultId: 'R1',
+    columns: [{ key: 'share', header: 'x', format: 'percent' }],
+  };
+
+  it('refuses 71 for 71%, in any row', () => {
+    const errors = [expect.stringContaining('percent takes a share from 0 to 1')];
+    for (const value of [71, '71', 1.01, -0.2])
+      expect(bind([[value]], totals)).toEqual({ ok: false, errors });
+    expect(bind([[0.5], [null], [71]], table)).toEqual({ ok: false, errors });
+  });
+
+  it('refuses words where a number is shown, instead of an empty cell', () => {
+    for (const value of ['71%', 'няма', '<b>няма</b>'])
+      for (const format of ['percent', 'number'] as const)
+        expect(
+          bind([[value]], { ...table, columns: [{ key: 'share', header: 'x', format }] }),
+        ).toEqual({ ok: false, errors: [expect.stringContaining('is not a number')] });
+    for (const value of ['<b>71</b>', '&#55;1'])
+      for (const block of [totals, table])
+        expect(bind([[value]], block)).toEqual({
+          ok: false,
+          errors: [expect.stringContaining('percent takes a share')],
+        });
+    for (const block of [
+      { type: 'bar', resultId: 'R1', labelCol: 'share', valueCol: 'share' },
+      { type: 'timeseries', resultId: 'R1', periodCol: 'share', valueCol: 'share' },
+    ] satisfies EmitBlock[]) {
+      expect(bind([['а'], ['б']], block)).toEqual({
+        ok: false,
+        errors: [expect.stringContaining('holds no numbers')],
+      });
+      expect(bind([[null]], block).ok).toBe(true);
+    }
+  });
+
+  it('takes the name of a unit alone as a header', () => {
+    for (const header of ['%', 'Дял %', 'Хиляди евро', '€']) {
+      const columns = [{ key: 'share', header, format: 'number' as const }];
+      expect(bind([[0.5]], { ...table, columns }), header).toMatchObject({ ok: true });
+    }
+  });
+
+  it('takes a share and an empty value', () => {
+    for (const value of [0, 0.71, 1, 1.0000000000000002, '0.5', null])
+      for (const block of [totals, table]) expect(bind([[value]], block).ok).toBe(true);
+  });
+});
+
+it('does not group a year', () => {
+  const results = [{ handle: 'R1', columns: ['year', 'n'], rows: [[2025, 2025]] }];
+  const columns = ['year', 'n'].map((key) => ({ key, header: 'x', format: 'number' as const }));
+  const bound = bindReport(
+    { title: 't', question: 'q', blocks: [{ type: 'table', resultId: 'R1', columns }] },
+    results,
+  );
+  expect(bound).toMatchObject({
+    report: { blocks: [{ columns: [{ format: 'text' }, { format: 'number' }] }] },
+  });
+});
+
+it('refuses marks that show nothing', () => {
+  for (const md of [
+    '1. \u200b',
+    '1. \u2800',
+    '2) \u3164',
+    '![](/chart.svg)',
+    '[ ](/contracts)',
+    '** **',
+    '# ',
+    '- ',
+    '\u3164',
+    '\u2800',
+  ])
+    expect(
+      bindReport({ title: 't', question: 'q', blocks: [{ type: 'text', md }] }, []),
+      md,
+    ).toEqual({ ok: false, errors: [expect.stringContaining('no text is left')] });
+});
+
+it('refuses words that are gone once the tags are', () => {
+  for (const gone of ['<br/>', '<p></p>', '&#32;', ' ', '&#8203;'])
+    for (const block of [
+      { type: 'text', md: gone },
+      { type: 'callout', title: gone, md: 'Текст' },
+      { type: 'callout', title: 'Източник', md: gone },
+    ] satisfies EmitBlock[])
+      expect(bindReport({ title: 't', question: 'q', blocks: [block] }, [])).toEqual({
+        ok: false,
+        errors: [expect.stringContaining('no text is left')],
+      });
+  expect(
+    bindReport({ title: '<br/>', question: 'q', blocks: [{ type: 'text', md: 'а' }] }, []).ok,
+  ).toBe(false);
 });

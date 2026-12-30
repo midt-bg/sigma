@@ -281,4 +281,4 @@ rollback (0005), dedup на двата източника (0006).
 - [`integrity-gate.md`](integrity-gate.md) — reconciliation gate (hard asserts върху тоталите).
 - [`deploy.md`](deploy.md) — деплой към Cloudflare.
 - [`accessibility.md`](accessibility.md) — достъпност (WCAG 2.1 AA).
-- [`spec/ai-assistant.md`](spec/ai-assistant.md) — спецификация на AI асистента (планиран).
+- [`spec/ai-assistant.md`](spec/ai-assistant.md) — спецификация на AI асистента (в кода; изключен, докато средата няма ключ и дневен таван).

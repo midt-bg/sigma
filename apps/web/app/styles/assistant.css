@@ -1,5 +1,5 @@
-/* The assistant demo: its button, its panel and the conversation in both of its places. The file is loaded by
-   the demo itself, before app.css, so a rule that changes a shared component needs a more specific selector. */
+/* The assistant: its button, its panel and the conversation in both of its places. The file is loaded by the
+   assistant itself, before app.css, so a rule that changes a shared component needs a more specific selector. */
 
 .assistant-dock-button {
   position: fixed;
@@ -26,8 +26,8 @@ a.assistant-dock-button:visited {
 }
 .assistant-dock-button:focus-visible,
 .assistant-dock button:focus-visible,
-.assistant-demo button:focus-visible,
-.assistant-demo input:focus-visible {
+.assistant button:focus-visible,
+.assistant input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -103,7 +103,7 @@ a.assistant-dock-button:visited {
   padding: var(--s-4);
 }
 
-.assistant-demo-banner {
+.assistant-label {
   margin: 0;
   padding: var(--s-3) var(--s-4);
   border-block: 1px solid var(--accent);
@@ -111,29 +111,32 @@ a.assistant-dock-button:visited {
   color: var(--ink);
   font: 600 0.8125rem/1.4 var(--font-sans);
 }
-.assistant-demo-page .assistant-demo-banner {
+.assistant-page .assistant-label {
   position: sticky;
   top: 0;
   z-index: 10;
   margin: var(--s-5) 0;
 }
-/* Room for the banner after the conversation: a sticky box leaves the screen together with its container. */
-.assistant-demo-page::after {
+/* Room for the label after the conversation: a sticky box leaves the screen together with its container. */
+.assistant-page::after {
   content: '';
   display: block;
   height: 10rem;
 }
-/* What gets the focus, or a new answer, stops below the banner and not under it. */
-html:has(.assistant-demo-page) {
+/* What gets the focus, or a new answer, stops below the label and not under it. */
+html:has(.assistant-page) {
   scroll-padding-top: 8rem;
 }
 
-.assistant-demo-label {
+.assistant-hint {
   margin: 0 0 var(--s-2);
   color: var(--ink-soft);
   font: 500 0.75rem/1.3 var(--font-mono);
 }
-.assistant-demo-questions {
+.assistant-form .assistant-hint {
+  margin-top: var(--s-2);
+}
+.assistant-questions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-2);
@@ -141,10 +144,10 @@ html:has(.assistant-demo-page) {
   padding: 0;
   list-style: none;
 }
-.assistant-demo-questions li {
+.assistant-questions li {
   margin: 0;
 }
-.assistant-demo-questions button {
+.assistant-questions button {
   box-sizing: border-box;
   min-height: 44px;
   padding: var(--s-2) var(--s-3);
@@ -155,36 +158,58 @@ html:has(.assistant-demo-page) {
   text-align: left;
   cursor: pointer;
 }
-.assistant-demo-questions button:hover:enabled {
+.assistant-questions button:hover:enabled:not([aria-disabled]) {
   border-color: var(--accent);
   color: var(--accent);
 }
-.assistant-demo button:disabled {
+.assistant button:disabled,
+.assistant button[aria-disabled] {
   cursor: default;
+  opacity: 0.6;
 }
 
-.assistant-demo-turns {
+.assistant-turns {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.assistant-demo-turns > li {
+.assistant-turns > li {
   margin: 0 0 var(--s-6);
   overflow-wrap: break-word;
 }
-.assistant-demo-asked {
+.assistant-asked {
   margin: 0 0 var(--s-4);
   padding: var(--s-2) var(--s-3);
   background: var(--paper-deep);
   font-weight: 600;
 }
-.assistant-demo-turns h3 {
+.assistant-turns h3 {
   margin-bottom: var(--s-2);
 }
-.assistant-demo-sample {
-  font-weight: 600;
+.assistant-turns p {
+  margin: 0 0 var(--s-3);
+  white-space: pre-line;
 }
-.assistant-demo-turns .totals {
+.assistant-turns ul:not(.ranked-bars),
+.assistant-turns ol {
+  margin: 0 0 var(--s-3);
+  padding-left: 1.5em;
+}
+.assistant-block {
+  margin-bottom: var(--s-4);
+}
+/* What the assistant is doing, or how the answer ended, with the button for it. */
+.assistant-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-4);
+  color: var(--ink-soft);
+}
+.assistant-status p {
+  margin: 0;
+}
+.assistant-turns .totals {
   margin: var(--s-5) 0;
 }
 /* A narrow panel on a wide screen: the shared components follow the width of the screen, not of the panel. */
@@ -223,16 +248,16 @@ html:has(.assistant-demo-page) {
   }
 }
 
-.assistant-demo-form > div {
+.assistant-form > div {
   display: flex;
   gap: var(--s-2);
 }
-.assistant-demo-form label {
+.assistant-form label {
   display: block;
   margin-bottom: var(--s-2);
   font-weight: 600;
 }
-.assistant-demo-form input {
+.assistant-form input {
   box-sizing: border-box;
   flex: 1;
   min-width: 0;
@@ -243,7 +268,8 @@ html:has(.assistant-demo-page) {
   color: var(--ink);
   font: 1rem/1.3 var(--font-sans);
 }
-.assistant-demo-form button {
+.assistant-status button,
+.assistant-form button {
   box-sizing: border-box;
   min-height: 44px;
   padding: var(--s-2) var(--s-4);
@@ -253,7 +279,8 @@ html:has(.assistant-demo-page) {
   font: 500 0.875rem/1.3 var(--font-sans);
   cursor: pointer;
 }
-.assistant-demo-form button:hover:enabled {
+.assistant-status button:hover,
+.assistant-form button:hover:enabled:not([aria-disabled]) {
   border-color: var(--accent);
   background: var(--accent);
 }

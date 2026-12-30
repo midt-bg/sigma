@@ -11,9 +11,11 @@ const isVector = (value: unknown): value is number[] =>
   value.length === EMBED_DIM &&
   value.every((component) => Number.isFinite(component));
 
-export function embeddingRunnerFor(ai: Ai): EmbeddingRunner {
+/** `count` takes the call from the shared budget before it is made, or throws (model-quota.ts). */
+export function embeddingRunnerFor(ai: Ai, count: () => Promise<void>): EmbeddingRunner {
   return {
     run: async (model, { text }) => {
+      await count();
       // At runtime the answer may be anything, a text body included. The error says nothing of it: an error
       // envelope can quote the question. log-safety.ts knows this message.
       const out: unknown = await ai.run(model, { text });

@@ -48,7 +48,9 @@ describe('bindReport — missing and empty cells', () => {
       emit([
         {
           type: 'totals',
-          items: [{ label: 'Общо', ref: { resultId: 'G', row: 0, col: 'value' }, format: 'money' }],
+          items: [
+            { label: 'Общо', ref: { resultId: 'G', row: 0, col: 'value' }, format: 'number' },
+          ],
         },
       ]),
       results,
