@@ -1,7 +1,7 @@
 [mcp_servers.playwright]
 args = [
     "-y",
-    "@playwright/mcp@latest",
+    "@playwright/mcp@0.0.88",
     "--headless",
     "--isolated",
     "--browser",
